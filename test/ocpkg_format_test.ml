@@ -81,5 +81,5 @@ let () =
     assert (names = ["alcotest"; "alcotest-engine"; "alcotest-stdlib-ext"; "alcotest-stubs";
                      "angstrom"; "arc-threads"; "arc-unix"; "astring"; "base64"; "bigstringaf";
                      "bos"; "bytesrw"; "cmarkit"; "cmdliner"; "crunch"; "crunch-unix";
-                     "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "ptime"; "re"; "rresult"; "stringext"; "tyxml"; "uri"; "uutf"])
+                     "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "ptime"; "re"; "rresult"; "stringext"; "tyxml"; "uri"; "uutf"; "webs"; "zipc"])
   end

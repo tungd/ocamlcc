@@ -519,3 +519,29 @@ pkg uutf 1.0.4
   license "ISC"
   file uutf.ml <= src/uutf.ml
   file uutf.mli <= src/uutf.mli
+pkg webs 0.1.0
+  dep bytesrw
+  dep fmt
+  local ports/webs
+  tree 04062e84e23648b5547486eb7a9a4ad6a994c573cdb78e2dd29295be58595ec0
+  wrapped false
+  export Webs
+  export Webs__url
+  license "ISC"
+  file webs.ml <= webs.ml
+  file webs.mli <= webs.mli
+  file webs__url.ml <= webs__url.ml
+  file webs__url.mli <= webs__url.mli
+pkg zipc 0.2.0
+  url https://erratique.ch/software/zipc/releases/zipc-0.2.0.tbz
+  sha256 610aa4094470ac98051f4fb381f91eb76e73250e30f9371cd664d2ac3b9646dd
+  root zipc-0.2.0
+  tree aca5b3b39f130febd1d5fa14504cd8982fff519a24d33be39c14211b076bd547
+  wrapped false
+  export Zipc
+  export Zipc_deflate
+  license "ISC"
+  file zipc.ml <= src/zipc.ml
+  file zipc.mli <= src/zipc.mli
+  file zipc_deflate.ml <= src/zipc_deflate.ml
+  file zipc_deflate.mli <= src/zipc_deflate.mli
