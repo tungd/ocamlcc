@@ -1,4 +1,3 @@
-# Curated package snapshot
 schema 1
 
 pkg alcotest 1.9.1
@@ -478,6 +477,81 @@ pkg matrix 0.1.0
   file uuseg_grapheme_cluster.mli <= uuseg_grapheme_cluster.mli
   file writer.ml <= writer.ml
   file writer.mli <= writer.mli
+pkg mosaic_ui 0.1.0
+  dep cmarkit
+  dep matrix
+  dep toffee
+  local ports/mosaic_ui
+  tree 9f9076c327d80e62d45da213651d16ff313539bb8391063fd0226957027a3a26
+  wrapped Mosaic_ui
+  export Mosaic_ui
+  license "ISC"
+  file box.ml <= box.ml
+  file box.mli <= box.mli
+  file canvas.ml <= canvas.ml
+  file canvas.mli <= canvas.mli
+  file code.ml <= code.ml
+  file code.mli <= code.mli
+  file diff.ml <= diff.ml
+  file diff.mli <= diff.mli
+  file diff_patch.ml <= diff_patch.ml
+  file diff_patch.mli <= diff_patch.mli
+  file edit_buffer.ml <= edit_buffer.ml
+  file edit_buffer.mli <= edit_buffer.mli
+  file edit_surface.ml <= edit_surface.ml
+  file edit_surface.mli <= edit_surface.mli
+  file event.ml <= event.ml
+  file event.mli <= event.mli
+  file keymap.ml <= keymap.ml
+  file keymap.mli <= keymap.mli
+  file line_number.ml <= line_number.ml
+  file line_number.mli <= line_number.mli
+  file markdown.ml <= markdown.ml
+  file markdown.mli <= markdown.mli
+  file mosaic_ui.ml <= mosaic_ui.ml
+  file mosaic_ui.mli <= mosaic_ui.mli
+  file progress_bar.ml <= progress_bar.ml
+  file progress_bar.mli <= progress_bar.mli
+  file renderable.ml <= renderable.ml
+  file renderable.mli <= renderable.mli
+  file renderer.ml <= renderer.ml
+  file renderer.mli <= renderer.mli
+  file scroll_bar.ml <= scroll_bar.ml
+  file scroll_bar.mli <= scroll_bar.mli
+  file scroll_box.ml <= scroll_box.ml
+  file scroll_box.mli <= scroll_box.mli
+  file select.ml <= select.ml
+  file select.mli <= select.mli
+  file selection.ml <= selection.ml
+  file selection.mli <= selection.mli
+  file slider.ml <= slider.ml
+  file slider.mli <= slider.mli
+  file spinner.ml <= spinner.ml
+  file spinner.mli <= spinner.mli
+  file syntax_highlight.ml <= syntax_highlight.ml
+  file syntax_highlight.mli <= syntax_highlight.mli
+  file syntax_style.ml <= syntax_style.ml
+  file syntax_style.mli <= syntax_style.mli
+  file tab_select.ml <= tab_select.ml
+  file tab_select.mli <= tab_select.mli
+  file table.ml <= table.ml
+  file table.mli <= table.mli
+  file text.ml <= text.ml
+  file text.mli <= text.mli
+  file text_buffer.ml <= text_buffer.ml
+  file text_buffer.mli <= text_buffer.mli
+  file text_input.ml <= text_input.ml
+  file text_input.mli <= text_input.mli
+  file text_renderable.ml <= text_renderable.ml
+  file text_renderable.mli <= text_renderable.mli
+  file text_surface.ml <= text_surface.ml
+  file text_surface.mli <= text_surface.mli
+  file textarea.ml <= textarea.ml
+  file textarea.mli <= textarea.mli
+  file tree.ml <= tree.ml
+  file tree.mli <= tree.mli
+  file vnode.ml <= vnode.ml
+  file vnode.mli <= vnode.mli
 pkg multicore-magic 2.3.2
   local ports/multicore-magic
   tree 415dd60cf143ea9395d4930bb2012c5a17126198cba02c87f74857ca055f65be
