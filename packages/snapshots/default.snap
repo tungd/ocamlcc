@@ -688,6 +688,15 @@ pkg saturn 1.0.0
   file bounded_queue_intf.mli <= bounded_queue_intf.mli
   file bounded_queue_unsafe.ml <= bounded_queue_unsafe.ml
   file bounded_queue_unsafe.mli <= bounded_queue_unsafe.mli
+pkg str 5.5.0
+  local ports/str
+  tree daa5f577c42c5be0de8dcdcc8174791be86a4d49f5eb64ec12d226323e55dfc4
+  wrapped Str
+  export Str
+  license "LGPL-2.1-only"
+  file str.ml <= str.ml
+  file str.mli <= str.mli
+  file str_stubs.c <= str_stubs.c
 pkg stringext 1.6.0
   url https://github.com/rgrinberg/stringext/releases/download/1.6.0/stringext-1.6.0.tbz
   sha256 db41f5d52e9eab17615f110b899dfeb27dd7e7f89cd35ae43827c5119db206ea
