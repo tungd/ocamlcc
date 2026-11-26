@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <termios.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -1266,6 +1267,185 @@ value arc_unix_select(value read, value write, value except, value timeout_us)
     tuple3[1] = triples[1];
     tuple3[2] = triples[2];
     return boxed(0, (value)(uintptr_t)tuple3);
+}
+
+
+/* ---- Terminal attributes (termios) ---- */
+
+static int baud_to_int(speed_t speed)
+{
+    /* On BSD (macOS) speed_t values are the baud numbers themselves. */
+    if (speed <= 4000000u)
+        return (int)speed;
+#ifdef B57600
+    static const struct { speed_t constant; int value; } table[] = {
+        {B0, 0}, {B50, 50}, {B75, 75}, {B110, 110}, {B134, 134}, {B150, 150},
+        {B200, 200}, {B300, 300}, {B600, 600}, {B1200, 1200}, {B1800, 1800},
+        {B2400, 2400}, {B4800, 4800}, {B9600, 9600}, {B19200, 19200},
+        {B38400, 38400}, {B57600, 57600}, {B115200, 115200},
+    };
+    for (size_t i = 0; i < sizeof table / sizeof table[0]; i++)
+        if (table[i].constant == speed)
+            return table[i].value;
+#endif
+    return (int)speed;
+}
+
+static speed_t int_to_baud(int value)
+{
+#ifdef B115200
+    static const struct { int value; speed_t constant; } table[] = {
+        {0, B0}, {50, B50}, {75, B75}, {110, B110}, {134, B134}, {150, B150},
+        {200, B200}, {300, B300}, {600, B600}, {1200, B1200}, {1800, B1800},
+        {2400, B2400}, {4800, B4800}, {9600, B9600}, {19200, B19200},
+        {38400, B38400}, {57600, B57600}, {115200, B115200},
+    };
+    for (size_t i = 0; i < sizeof table / sizeof table[0]; i++)
+        if (table[i].value == value)
+            return table[i].constant;
+#endif
+    return (speed_t)value;
+}
+
+value arc_unix_tcflush(value fd, value queue_val)
+{
+    int queue = (int)number(queue_val);
+    int constant = queue == 1 ? TCOFLUSH : queue == 2 ? TCIOFLUSH : TCIFLUSH;
+    if (tcflush((int)number(fd), constant) != 0)
+        return boxed(1, integer(errno));
+    return boxed(0, integer(0));
+}
+
+value arc_unix_tcgetattr(value fd)
+{
+    struct termios tio;
+    if (tcgetattr((int)number(fd), &tio) != 0)
+        return boxed(1, integer(errno));
+    value *r = arc_alloc(0, 38, 38 * sizeof *r);
+#define TERM_BOOL(slot, mask) r[slot] = integer((tio.c_lflag & (mask)) != 0)
+#define TERM_IFLAG(slot, mask) \
+    r[slot] = integer((tio.c_iflag & (mask)) != 0)
+#define TERM_OFLAG(slot, mask) \
+    r[slot] = integer((tio.c_oflag & (mask)) != 0)
+#define TERM_CFLAG_BOOL(slot, mask) \
+    r[slot] = integer((tio.c_cflag & (mask)) != 0)
+    TERM_IFLAG(0, IGNBRK);
+    TERM_IFLAG(1, BRKINT);
+    TERM_IFLAG(2, IGNPAR);
+    TERM_IFLAG(3, PARMRK);
+    TERM_IFLAG(4, INPCK);
+    TERM_IFLAG(5, ISTRIP);
+    TERM_IFLAG(6, INLCR);
+    TERM_IFLAG(7, IGNCR);
+    TERM_IFLAG(8, ICRNL);
+    TERM_IFLAG(9, IXON);
+    TERM_IFLAG(10, IXOFF);
+    TERM_OFLAG(11, OPOST);
+    r[12] = integer(baud_to_int(cfgetospeed(&tio)));
+    r[13] = integer(baud_to_int(cfgetispeed(&tio)));
+    {
+        int csize = 8;
+        switch (tio.c_cflag & CSIZE) {
+        case CS5: csize = 5; break;
+        case CS6: csize = 6; break;
+        case CS7: csize = 7; break;
+        case CS8: csize = 8; break;
+        }
+        r[14] = integer(csize);
+    }
+    r[15] = integer((tio.c_cflag & CSTOPB) != 0 ? 2 : 1);
+    TERM_CFLAG_BOOL(16, CREAD);
+    TERM_CFLAG_BOOL(17, PARENB);
+    TERM_CFLAG_BOOL(18, PARODD);
+    TERM_CFLAG_BOOL(19, HUPCL);
+    TERM_CFLAG_BOOL(20, CLOCAL);
+    TERM_BOOL(21, ISIG);
+    TERM_BOOL(22, ICANON);
+    TERM_BOOL(23, NOFLSH);
+    TERM_BOOL(24, ECHO);
+    TERM_BOOL(25, ECHOE);
+    TERM_BOOL(26, ECHOK);
+    TERM_BOOL(27, ECHONL);
+    r[28] = integer(tio.c_cc[VINTR]);
+    r[29] = integer(tio.c_cc[VQUIT]);
+    r[30] = integer(tio.c_cc[VERASE]);
+    r[31] = integer(tio.c_cc[VKILL]);
+    r[32] = integer(tio.c_cc[VEOF]);
+    r[33] = integer(tio.c_cc[VEOL]);
+    r[34] = integer(tio.c_cc[VMIN]);
+    r[35] = integer(tio.c_cc[VTIME]);
+    r[36] = integer(tio.c_cc[VSTART]);
+    r[37] = integer(tio.c_cc[VSTOP]);
+#undef TERM_BOOL
+#undef TERM_IFLAG
+#undef TERM_OFLAG
+#undef TERM_CFLAG_BOOL
+    return boxed(0, (value)(uintptr_t)r);
+}
+
+value arc_unix_tcsetattr(value fd, value when_val, value record)
+{
+    const value *f = (const value *)(uintptr_t)record;
+    struct termios tio;
+    memset(&tio, 0, sizeof tio);
+#define TERM_GET_BOOL(slot, target, mask) \
+    do { if (number(f[slot]) != 0) (target) |= (mask); } while (0)
+    TERM_GET_BOOL(0, tio.c_iflag, IGNBRK);
+    TERM_GET_BOOL(1, tio.c_iflag, BRKINT);
+    TERM_GET_BOOL(2, tio.c_iflag, IGNPAR);
+    TERM_GET_BOOL(3, tio.c_iflag, PARMRK);
+    TERM_GET_BOOL(4, tio.c_iflag, INPCK);
+    TERM_GET_BOOL(5, tio.c_iflag, ISTRIP);
+    TERM_GET_BOOL(6, tio.c_iflag, INLCR);
+    TERM_GET_BOOL(7, tio.c_iflag, IGNCR);
+    TERM_GET_BOOL(8, tio.c_iflag, ICRNL);
+    TERM_GET_BOOL(9, tio.c_iflag, IXON);
+    TERM_GET_BOOL(10, tio.c_iflag, IXOFF);
+    TERM_GET_BOOL(11, tio.c_oflag, OPOST);
+    cfsetospeed(&tio, int_to_baud((int)number(f[12])));
+    cfsetispeed(&tio, int_to_baud((int)number(f[13])));
+    {
+        int csize = (int)number(f[14]);
+        tio.c_cflag &= ~CSIZE;
+        tio.c_cflag |= csize <= 5   ? CS5
+                       : csize == 6 ? CS6
+                       : csize == 7 ? CS7
+                                    : CS8;
+    }
+    if ((int)number(f[15]) >= 2)
+        tio.c_cflag |= CSTOPB;
+    TERM_GET_BOOL(16, tio.c_cflag, CREAD);
+    TERM_GET_BOOL(17, tio.c_cflag, PARENB);
+    TERM_GET_BOOL(18, tio.c_cflag, PARODD);
+    TERM_GET_BOOL(19, tio.c_cflag, HUPCL);
+    TERM_GET_BOOL(20, tio.c_cflag, CLOCAL);
+    TERM_GET_BOOL(21, tio.c_lflag, ISIG);
+    TERM_GET_BOOL(22, tio.c_lflag, ICANON);
+    TERM_GET_BOOL(23, tio.c_lflag, NOFLSH);
+    TERM_GET_BOOL(24, tio.c_lflag, ECHO);
+    TERM_GET_BOOL(25, tio.c_lflag, ECHOE);
+    TERM_GET_BOOL(26, tio.c_lflag, ECHOK);
+    TERM_GET_BOOL(27, tio.c_lflag, ECHONL);
+    tio.c_cc[VINTR] = (cc_t)number(f[28]);
+    tio.c_cc[VQUIT] = (cc_t)number(f[29]);
+    tio.c_cc[VERASE] = (cc_t)number(f[30]);
+    tio.c_cc[VKILL] = (cc_t)number(f[31]);
+    tio.c_cc[VEOF] = (cc_t)number(f[32]);
+    tio.c_cc[VEOL] = (cc_t)number(f[33]);
+    tio.c_cc[VMIN] = (cc_t)number(f[34]);
+    tio.c_cc[VTIME] = (cc_t)number(f[35]);
+    tio.c_cc[VSTART] = (cc_t)number(f[36]);
+    tio.c_cc[VSTOP] = (cc_t)number(f[37]);
+#undef TERM_GET_BOOL
+    int when = (int)number(when_val);
+    int code = tcsetattr((int)number(fd),
+                         when == 1 ? TCSADRAIN
+                         : when == 2 ? TCSAFLUSH
+                                     : TCSANOW,
+                         &tio);
+    if (code != 0)
+        return boxed(1, integer(errno));
+    return boxed(0, integer(0));
 }
 
 /* ---- User database ---- */

@@ -572,3 +572,78 @@ external out_channel_of_descr : file_descr -> out_channel =
 
 external in_channel_of_descr : file_descr -> in_channel =
   "ocamlcc_open_descriptor_in"
+
+(* ---- Terminal attributes ---- *)
+
+type setattr_when = TCSANOW | TCSADRAIN | TCSAFLUSH
+
+type terminal_io = {
+  mutable c_ignbrk : bool;
+  mutable c_brkint : bool;
+  mutable c_ignpar : bool;
+  mutable c_parmrk : bool;
+  mutable c_inpck : bool;
+  mutable c_istrip : bool;
+  mutable c_inlcr : bool;
+  mutable c_igncr : bool;
+  mutable c_icrnl : bool;
+  mutable c_ixon : bool;
+  mutable c_ixoff : bool;
+  mutable c_opost : bool;
+  mutable c_obaud : int;
+  mutable c_ibaud : int;
+  mutable c_csize : int;
+  mutable c_cstopb : int;
+  mutable c_cread : bool;
+  mutable c_parenb : bool;
+  mutable c_parodd : bool;
+  mutable c_hupcl : bool;
+  mutable c_clocal : bool;
+  mutable c_isig : bool;
+  mutable c_icanon : bool;
+  mutable c_noflsh : bool;
+  mutable c_echo : bool;
+  mutable c_echoe : bool;
+  mutable c_echok : bool;
+  mutable c_echonl : bool;
+  mutable c_vintr : char;
+  mutable c_vquit : char;
+  mutable c_verase : char;
+  mutable c_vkill : char;
+  mutable c_veof : char;
+  mutable c_veol : char;
+  mutable c_vmin : int;
+  mutable c_vtime : int;
+  mutable c_vstart : char;
+  mutable c_vstop : char;
+}
+
+external tcgetattr_native :
+  file_descr -> (terminal_io, int) result = "arc_unix_tcgetattr"
+
+external tcsetattr_native :
+  file_descr -> int -> terminal_io -> (unit, int) result = "arc_unix_tcsetattr"
+
+let tcgetattr fd = get "tcgetattr" (tcgetattr_native fd)
+
+let tcsetattr fd when_ termios =
+  let code =
+    match when_ with
+    | TCSANOW -> 0
+    | TCSADRAIN -> 1
+    | TCSAFLUSH -> 2
+  in
+  get "tcsetattr" (tcsetattr_native fd code termios)
+
+external tcflush_native : file_descr -> int -> (unit, int) result = "arc_unix_tcflush"
+
+type flush_queue = TCIFLUSH | TCOFLUSH | TCIOFLUSH
+
+let tcflush fd queue =
+  let code =
+    match queue with
+    | TCIFLUSH -> 0
+    | TCOFLUSH -> 1
+    | TCIOFLUSH -> 2
+  in
+  get "tcflush" (tcflush_native fd code)

@@ -115,7 +115,7 @@ pkg arc-threads 0.1.0
 
 pkg arc-unix 0.1.0
   local ports/arc-unix
-  tree 0307447eddcd0d62a158c4e5fb811f49401eb5c06ca9d631211972bfd4aeb8a3
+  tree 70727ff252e6238eff9d678f30824178a02b3bb26b6655cc5c15198ecf60bde2
   wrapped false
   export Unix
   file unix.ml <= unix.ml
@@ -406,6 +406,78 @@ pkg logs 0.7.0
   file logs.ml <= src/logs.ml
   file logs.mli <= src/logs.mli
 
+pkg matrix 0.1.0
+  dep arc-unix
+  local ports/matrix
+  tree 45600df325bb5d70d0ca7edb2b606af68ac15a79853f3137a879095985dca2e1
+  wrapped Matrix
+  export Matrix
+  license "ISC"
+  file ansi.ml <= ansi.ml
+  file ansi.mli <= ansi.mli
+  file attr.ml <= attr.ml
+  file attr.mli <= attr.mli
+  file border.ml <= border.ml
+  file border.mli <= border.mli
+  file caps.ml <= caps.ml
+  file caps.mli <= caps.mli
+  file color.ml <= color.ml
+  file color.mli <= color.mli
+  file cursor_state.ml <= cursor_state.ml
+  file cursor_state.mli <= cursor_state.mli
+  file debug_overlay.ml <= debug_overlay.ml
+  file debug_overlay.mli <= debug_overlay.mli
+  file escape.ml <= escape.ml
+  file escape.mli <= escape.mli
+  file event.ml <= event.ml
+  file event.mli <= event.mli
+  file frame_dump.ml <= frame_dump.ml
+  file frame_dump.mli <= frame_dump.mli
+  file grapheme_store.ml <= grapheme_store.ml
+  file grapheme_store.mli <= grapheme_store.mli
+  file grapheme_tracker.ml <= grapheme_tracker.ml
+  file grapheme_tracker.mli <= grapheme_tracker.mli
+  file grid.ml <= grid.ml
+  file grid.mli <= grid.mli
+  file grid_data.ml <= grid_data.ml
+  file hit_grid.ml <= hit_grid.ml
+  file hit_grid.mli <= hit_grid.mli
+  file image.ml <= image.ml
+  file image.mli <= image.mli
+  file input.ml <= input.ml
+  file input.mli <= input.mli
+  file input_parser.ml <= input_parser.ml
+  file input_parser.mli <= input_parser.mli
+  file matrix.ml <= matrix.ml
+  file matrix.mli <= matrix.mli
+  file packed_cell.ml <= packed_cell.ml
+  file parser.ml <= parser.ml
+  file parser.mli <= parser.mli
+  file primary.ml <= primary.ml
+  file primary.mli <= primary.mli
+  file screen.ml <= screen.ml
+  file screen.mli <= screen.mli
+  file segment.ml <= segment.ml
+  file segment.mli <= segment.mli
+  file sgr_state.ml <= sgr_state.ml
+  file sgr_state.mli <= sgr_state.mli
+  file style.ml <= style.ml
+  file style.mli <= style.mli
+  file terminal.ml <= terminal.ml
+  file terminal.mli <= terminal.mli
+  file terminal_stubs.c <= terminal_stubs.c
+  file text.ml <= text.ml
+  file text.mli <= text.mli
+  file unicode.ml <= unicode.ml
+  file unicode.mli <= unicode.mli
+  file unicode_data.ml <= unicode_data.ml
+  file unicode_data.mli <= unicode_data.mli
+  file uuseg_base.ml <= uuseg_base.ml
+  file uuseg_base.mli <= uuseg_base.mli
+  file uuseg_grapheme_cluster.ml <= uuseg_grapheme_cluster.ml
+  file uuseg_grapheme_cluster.mli <= uuseg_grapheme_cluster.mli
+  file writer.ml <= writer.ml
+  file writer.mli <= writer.mli
 pkg multicore-magic 2.3.2
   local ports/multicore-magic
   tree 415dd60cf143ea9395d4930bb2012c5a17126198cba02c87f74857ca055f65be

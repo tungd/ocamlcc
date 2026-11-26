@@ -82,5 +82,5 @@ let () =
                      "angstrom"; "arc-threads"; "arc-unix"; "astring"; "backoff"; "base64"; "bigstringaf";
                      "bos"; "bytesrw"; "cmarkit"; "cmdliner"; "crunch"; "crunch-unix";
                      "domain-local-await"; "domainslib";
-                     "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "multicore-magic"; "ptime"; "re"; "rresult"; "saturn"; "stringext"; "thread-table"; "toffee"; "tyxml"; "uri"; "uutf"; "webs"; "zipc"])
+                     "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "matrix"; "multicore-magic"; "ptime"; "re"; "rresult"; "saturn"; "stringext"; "thread-table"; "toffee"; "tyxml"; "uri"; "uutf"; "webs"; "zipc"])
   end
