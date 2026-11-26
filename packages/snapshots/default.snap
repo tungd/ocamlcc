@@ -139,6 +139,14 @@ pkg astring 0.8.5
   file astring_sub.ml <= src/astring_sub.ml
   file astring_unsafe.ml <= src/astring_unsafe.ml
 
+pkg backoff 0.1.1
+  local ports/backoff
+  tree 33c96c18fb455f29f3e19c482be6b18013bb2b38d5fc78b8dd2a8d9bfe88f26c
+  wrapped Backoff
+  export Backoff
+  license "ISC"
+  file backoff.ml <= backoff.ml
+  file backoff.mli <= backoff.mli
 pkg base64 3.5.1
   url https://github.com/mirage/ocaml-base64/releases/download/v3.5.1/base64-3.5.1.tbz
   sha256 d8fedaa59bd12feae7acc08b5928dd478aac523f4ca8d240470d2500651c65ed
@@ -310,6 +318,32 @@ pkg crunch-unix 0.1
   file unix.mli <= unix.mli
   file unix_stubs.c <= unix_stubs.c
 
+pkg domain-local-await 1.0.1
+  dep thread-table
+  local ports/domain-local-await
+  tree 5404c267aecc659ef02f362471ecec9b9ddb5bf457973e19f2fbf50f4c2ee8c7
+  wrapped Domain_local_await
+  export Domain_local_await
+  license "ISC"
+  file Domain_local_await.ml <= Domain_local_await.ml
+  file Domain_local_await.mli <= Domain_local_await.mli
+  file Thread_intf.ml <= Thread_intf.ml
+pkg domainslib 0.5.2
+  dep domain-local-await
+  dep saturn
+  local ports/domainslib
+  tree 33ab439e8ba8ebeb3e18c42f9c3f8c5e5bfaf5fdf58e2606bba8d07d6db0c009
+  wrapped Domainslib
+  export Domainslib
+  license "ISC"
+  file chan.ml <= chan.ml
+  file chan.mli <= chan.mli
+  file domainslib.ml <= domainslib.ml
+  file fun_queue.ml <= fun_queue.ml
+  file fun_queue.mli <= fun_queue.mli
+  file multi_channel.ml <= multi_channel.ml
+  file task.ml <= task.ml
+  file task.mli <= task.mli
 pkg fmt 0.9.0
   url https://erratique.ch/software/fmt/releases/fmt-0.9.0.tbz
   sha256 f1fb20805a22dd75a137d72704a370e7789cf6bdf63948e6817d1c226c141261
@@ -372,6 +406,20 @@ pkg logs 0.7.0
   file logs.ml <= src/logs.ml
   file logs.mli <= src/logs.mli
 
+pkg multicore-magic 2.3.2
+  local ports/multicore-magic
+  tree 415dd60cf143ea9395d4930bb2012c5a17126198cba02c87f74857ca055f65be
+  wrapped Multicore_magic
+  export Multicore_magic
+  license "MIT"
+  file multicore_magic.ml <= multicore_magic.ml
+  file Multicore_magic.mli <= Multicore_magic.mli
+  file multicore_magic_atomic_array.ml <= multicore_magic_atomic_array.ml
+  file index.ml <= index.ml
+  file cache.ml <= cache.ml
+  file cache.mli <= cache.mli
+  file padding.ml <= padding.ml
+  file transparent_atomic.ml <= transparent_atomic.ml
 pkg ptime 1.2.0
   url https://erratique.ch/software/ptime/releases/ptime-1.2.0.tbz
   sha256 9616747fdf490ec36e8024cab27ee01e3a0af577d8a23226638fa4034de73ab0
@@ -449,6 +497,51 @@ pkg rresult 0.7.0
   file rresult.ml <= src/rresult.ml
   file rresult.mli <= src/rresult.mli
 
+pkg saturn 1.0.0
+  dep backoff
+  dep multicore-magic
+  local ports/saturn
+  tree 34b91f3ede59b04eee790225e8de27d2df00dcabad7ad581231cccac39b7c9c1
+  wrapped Saturn
+  export Saturn
+  license "ISC"
+  file saturn.ml <= saturn.ml
+  file saturn.mli <= saturn.mli
+  file ArrayExtra.ml <= ArrayExtra.ml
+  file bag.ml <= bag.ml
+  file bag.mli <= bag.mli
+  file bounded_stack.ml <= bounded_stack.ml
+  file bounded_stack.mli <= bounded_stack.mli
+  file size.ml <= size.ml
+  file size.mli <= size.mli
+  file skiplist.ml <= skiplist.ml
+  file skiplist.mli <= skiplist.mli
+  file mpsc_queue.ml <= mpsc_queue.ml
+  file mpsc_queue.mli <= mpsc_queue.mli
+  file treiber_stack.ml <= treiber_stack.ml
+  file treiber_stack.mli <= treiber_stack.mli
+  file ws_deque.ml <= ws_deque.ml
+  file ws_deque.mli <= ws_deque.mli
+  file michael_scott_queue.ml <= michael_scott_queue.ml
+  file michael_scott_queue.mli <= michael_scott_queue.mli
+  file michael_scott_queue_intf.mli <= michael_scott_queue_intf.mli
+  file michael_scott_queue_unsafe.ml <= michael_scott_queue_unsafe.ml
+  file michael_scott_queue_unsafe.mli <= michael_scott_queue_unsafe.mli
+  file michael_scott_queue_unsafe_node.ml <= michael_scott_queue_unsafe_node.ml
+  file spsc_queue.ml <= spsc_queue.ml
+  file spsc_queue.mli <= spsc_queue.mli
+  file spsc_queue_intf.mli <= spsc_queue_intf.mli
+  file spsc_queue_unsafe.ml <= spsc_queue_unsafe.ml
+  file spsc_queue_unsafe.mli <= spsc_queue_unsafe.mli
+  file htbl.ml <= htbl.ml
+  file htbl.mli <= htbl.mli
+  file htbl_intf.mli <= htbl_intf.mli
+  file htbl_utils.ml <= htbl_utils.ml
+  file bounded_queue.ml <= bounded_queue.ml
+  file bounded_queue.mli <= bounded_queue.mli
+  file bounded_queue_intf.mli <= bounded_queue_intf.mli
+  file bounded_queue_unsafe.ml <= bounded_queue_unsafe.ml
+  file bounded_queue_unsafe.mli <= bounded_queue_unsafe.mli
 pkg stringext 1.6.0
   url https://github.com/rgrinberg/stringext/releases/download/1.6.0/stringext-1.6.0.tbz
   sha256 db41f5d52e9eab17615f110b899dfeb27dd7e7f89cd35ae43827c5119db206ea
@@ -459,6 +552,15 @@ pkg stringext 1.6.0
   file stringext.ml <= lib/stringext.ml
   file stringext.mli <= lib/stringext.mli
 
+pkg thread-table 1.0.0
+  local ports/thread-table
+  tree 299b4dbf505b87a039658a16748ddfdae904dd3c427b4984872bf520a016eb05
+  wrapped Thread_table
+  export Thread_table
+  license "ISC"
+  file thread_table.ml <= thread_table.ml
+  file thread_table.mli <= thread_table.mli
+  file mix.ml <= mix.ml
 pkg tyxml 4.6.0
   dep re
   dep uutf

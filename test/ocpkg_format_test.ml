@@ -79,7 +79,8 @@ let () =
     let packages = require (parse_snapshot catalog) in
     let names = List.map (fun package -> Package_name.to_string package.package.name) packages in
     assert (names = ["alcotest"; "alcotest-engine"; "alcotest-stdlib-ext"; "alcotest-stubs";
-                     "angstrom"; "arc-threads"; "arc-unix"; "astring"; "base64"; "bigstringaf";
+                     "angstrom"; "arc-threads"; "arc-unix"; "astring"; "backoff"; "base64"; "bigstringaf";
                      "bos"; "bytesrw"; "cmarkit"; "cmdliner"; "crunch"; "crunch-unix";
-                     "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "ptime"; "re"; "rresult"; "stringext"; "tyxml"; "uri"; "uutf"; "webs"; "zipc"])
+                     "domain-local-await"; "domainslib";
+                     "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "multicore-magic"; "ptime"; "re"; "rresult"; "saturn"; "stringext"; "thread-table"; "tyxml"; "uri"; "uutf"; "webs"; "zipc"])
   end
