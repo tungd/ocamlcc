@@ -1,6 +1,107 @@
 # Curated package snapshot
 schema 1
 
+pkg alcotest 1.9.1
+  dep alcotest-engine
+  dep alcotest-stubs
+  dep arc-unix
+  dep astring
+  dep fmt
+  url https://github.com/mirage/alcotest/releases/download/1.9.1/alcotest-1.9.1.tbz
+  sha256 1e29c3b41d4329062105b723dfda3aff86b8cef5e7c7500d0e491fc5fd78e482
+  root alcotest-1.9.1
+  tree 907422dc33816c93199dea10a56f9ef6f6b807bdefb76aba735bfdaf6bbfc98d
+  wrapped Alcotest
+  export Alcotest
+  license "ISC"
+  file alcotest.ml <= src/alcotest/alcotest.ml
+  file alcotest.mli <= src/alcotest/alcotest.mli
+  file terminal.ml <= src/alcotest/terminal.ml
+  file terminal.mli <= src/alcotest/terminal.mli
+pkg alcotest-engine 1.9.1
+  dep alcotest-stdlib-ext
+  dep astring
+  dep cmdliner
+  dep fmt
+  dep re
+  dep uutf
+  url https://github.com/mirage/alcotest/releases/download/1.9.1/alcotest-1.9.1.tbz
+  sha256 1e29c3b41d4329062105b723dfda3aff86b8cef5e7c7500d0e491fc5fd78e482
+  root alcotest-1.9.1
+  tree 907422dc33816c93199dea10a56f9ef6f6b807bdefb76aba735bfdaf6bbfc98d
+  wrapped Alcotest_engine
+  export Alcotest_engine
+  license "ISC"
+  file alcotest_engine.ml <= src/alcotest-engine/alcotest_engine.ml
+  file alcotest_engine.mli <= src/alcotest-engine/alcotest_engine.mli
+  file cli.ml <= src/alcotest-engine/cli.ml
+  file cli.mli <= src/alcotest-engine/cli.mli
+  file cli_intf.ml <= src/alcotest-engine/cli_intf.ml
+  file config.ml <= src/alcotest-engine/config.ml
+  file config.mli <= src/alcotest-engine/config.mli
+  file config_intf.ml <= src/alcotest-engine/config_intf.ml
+  file core.ml <= src/alcotest-engine/core.ml
+  file core.mli <= src/alcotest-engine/core.mli
+  file core_intf.ml <= src/alcotest-engine/core_intf.ml
+  file formatters.ml <= src/alcotest-engine/formatters.ml
+  file formatters.mli <= src/alcotest-engine/formatters.mli
+  file import.ml <= src/alcotest-engine/import.ml
+  file log_trap.ml <= src/alcotest-engine/log_trap.ml
+  file log_trap.mli <= src/alcotest-engine/log_trap.mli
+  file log_trap_intf.ml <= src/alcotest-engine/log_trap_intf.ml
+  file model.ml <= src/alcotest-engine/model.ml
+  file monad.ml <= src/alcotest-engine/monad.ml
+  file monad.mli <= src/alcotest-engine/monad.mli
+  file monad_intf.ml <= src/alcotest-engine/monad_intf.ml
+  file platform.ml <= src/alcotest-engine/platform.ml
+  file pp.ml <= src/alcotest-engine/pp.ml
+  file pp.mli <= src/alcotest-engine/pp.mli
+  file pp_intf.ml <= src/alcotest-engine/pp_intf.ml
+  file safe_string.ml <= src/alcotest-engine/safe_string.ml
+  file safe_string.mli <= src/alcotest-engine/safe_string.mli
+  file test.ml <= src/alcotest-engine/test.ml
+  file test.mli <= src/alcotest-engine/test.mli
+  file callsite_loc.ml <= src/alcotest-engine/callsite_loc.412.ml
+pkg alcotest-stdlib-ext 1.9.1
+  dep astring
+  dep cmdliner
+  dep uutf
+  url https://github.com/mirage/alcotest/releases/download/1.9.1/alcotest-1.9.1.tbz
+  sha256 1e29c3b41d4329062105b723dfda3aff86b8cef5e7c7500d0e491fc5fd78e482
+  root alcotest-1.9.1
+  tree 907422dc33816c93199dea10a56f9ef6f6b807bdefb76aba735bfdaf6bbfc98d
+  wrapped false
+  export Alcotest_stdlib_ext
+  license "ISC"
+  file alcotest_stdlib_ext.ml <= src/alcotest-stdlib-ext/alcotest_stdlib_ext.ml
+  file alcotest_stdlib_ext.mli <= src/alcotest-stdlib-ext/alcotest_stdlib_ext.mli
+pkg alcotest-stubs 0.1.0
+  local ports/alcotest-stubs
+  tree b4e46286ac413446eea548a481ce4013915c1cf9128f17b9ec22c9a3268f2d38
+  wrapped false
+  export Alcotest_support
+  license "ISC"
+  file alcotest_support.ml <= alcotest_support.ml
+  file alcotest_stubs.c <= alcotest_stubs.c
+pkg angstrom 0.16.1
+  url https://github.com/inhabitedtype/angstrom/archive/0.16.1.tar.gz
+  sha256 143536fb4d049574c539b9990840615e078ed3dd94e1d24888293f68349a100b
+  root angstrom-0.16.1
+  tree b651be857a0cada90d93afd1ff12b51c109c7a2bbbaff71e4b083f28aba3c35d
+  dep bigstringaf
+  wrapped false
+  export Angstrom
+  file angstrom.ml <= lib/angstrom.ml
+  file angstrom.mli <= lib/angstrom.mli
+  file buffering.ml <= lib/buffering.ml
+  file buffering.mli <= lib/buffering.mli
+  file exported_state.ml <= lib/exported_state.ml
+  file input.ml <= lib/input.ml
+  file input.mli <= lib/input.mli
+  file more.ml <= lib/more.ml
+  file more.mli <= lib/more.mli
+  file parser.ml <= lib/parser.ml
+
 pkg arc-threads 0.1.0
   local ports/arc-threads
   tree be2275c8e662d4c39630f7d1e36b81ac6b039fac1632058e5d82226d7aa0a2a2
@@ -14,7 +115,7 @@ pkg arc-threads 0.1.0
 
 pkg arc-unix 0.1.0
   local ports/arc-unix
-  tree 61f31a66b32656318a3d1cea089a61162abcb188a23a4a9400ee1f3488b556af
+  tree 0307447eddcd0d62a158c4e5fb811f49401eb5c06ca9d631211972bfd4aeb8a3
   wrapped false
   export Unix
   file unix.ml <= unix.ml
@@ -50,6 +151,57 @@ pkg base64 3.5.1
   file base64.mli <= src/base64.mli
   file unsafe.ml <= src/unsafe_stable.ml
 
+pkg bigstringaf 0.10.0
+  url https://github.com/inhabitedtype/bigstringaf/archive/0.10.0.tar.gz
+  sha256 ed92f5b05fbc11b9defcec734d59b1068f3717a9ae4f9705c16c7f7ac3729f28
+  root bigstringaf-0.10.0
+  tree 47163162b29efe3a2f1e42d7d70f416a307eb7291d49d20723881fd9ae4c00cc
+  wrapped false
+  export Bigstringaf
+  file bigstringaf.ml <= lib/bigstringaf.ml
+  file bigstringaf.mli <= lib/bigstringaf.mli
+  file bigstringaf_stubs.c <= lib/bigstringaf_stubs.c
+  cflag -DOCAMLCC_CAML_LEAF
+
+pkg bos 0.3.0
+  dep arc-unix
+  dep astring
+  dep fpath
+  dep fmt
+  dep logs
+  url https://erratique.ch/software/bos/releases/bos-0.3.0.tbz
+  sha256 089f369ed00967e92d89cc5fcd848c56bdab5c02737da4d483550bf56b5a79bc
+  root bos-0.3.0
+  tree 1e96693598331a782cfd444d849e627ff1dbad5b9a0014de5ed3a8ee71e20c0c
+  wrapped false
+  export Bos
+  export Bos_base
+  export Bos_cmd
+  export Bos_log
+  export Bos_os_arg
+  export Bos_os_cmd
+  export Bos_os_dir
+  export Bos_os_env
+  export Bos_os_file
+  export Bos_os_path
+  export Bos_os_tmp
+  export Bos_os_u
+  export Bos_pat
+  license "ISC"
+  file bos.ml <= src/bos.ml
+  file bos_base.ml <= src/bos_base.ml
+  file bos_cmd.ml <= src/bos_cmd.ml
+  file bos_log.ml <= src/bos_log.ml
+  file bos_os_arg.ml <= src/bos_os_arg.ml
+  file bos_os_cmd.ml <= src/bos_os_cmd.ml
+  file bos_os_dir.ml <= src/bos_os_dir.ml
+  file bos_os_env.ml <= src/bos_os_env.ml
+  file bos_os_file.ml <= src/bos_os_file.ml
+  file bos_os_path.ml <= src/bos_os_path.ml
+  file bos_os_tmp.ml <= src/bos_os_tmp.ml
+  file bos_os_u.ml <= src/bos_os_u.ml
+  file bos_pat.ml <= src/bos_pat.ml
+  file bos.mli <= src/bos.mli
 pkg bytesrw 0.1.0
   url https://erratique.ch/software/bytesrw/releases/bytesrw-0.1.0.tbz
   sha256 d9cc6ff9940fb0d3732b1119b95961099d282b818012d899b1860abd0c478593
@@ -66,6 +218,33 @@ pkg bytesrw 0.1.0
   file bytesrw_hex.mli <= src/bytesrw_hex.mli
   file bytesrw_utf.ml <= src/bytesrw_utf.ml
   file bytesrw_utf.mli <= src/bytesrw_utf.mli
+
+pkg cmarkit 0.4.0
+  url https://erratique.ch/software/cmarkit/releases/cmarkit-0.4.0.tbz
+  sha256 d790b56985e9e4905751e6f529ab4f5e986cfe20475d2899dad80ef0555ffe37
+  root cmarkit-0.4.0
+  tree 5e7f1872a1099a61fec2d4d01959d27ce25d20623e9b53b0a2b138129619a668
+  wrapped false
+  export Cmarkit
+  export Cmarkit_commonmark
+  export Cmarkit_html
+  export Cmarkit_latex
+  file cmarkit.ml <= src/cmarkit.ml
+  file cmarkit.mli <= src/cmarkit.mli
+  file cmarkit_base.ml <= src/cmarkit_base.ml
+  file cmarkit_base.mli <= src/cmarkit_base.mli
+  file cmarkit_commonmark.ml <= src/cmarkit_commonmark.ml
+  file cmarkit_commonmark.mli <= src/cmarkit_commonmark.mli
+  file cmarkit_data.ml <= src/cmarkit_data.ml
+  file cmarkit_data.mli <= src/cmarkit_data.mli
+  file cmarkit_data_html.ml <= src/cmarkit_data_html.ml
+  file cmarkit_data_uchar.ml <= src/cmarkit_data_uchar.ml
+  file cmarkit_html.ml <= src/cmarkit_html.ml
+  file cmarkit_html.mli <= src/cmarkit_html.mli
+  file cmarkit_latex.ml <= src/cmarkit_latex.ml
+  file cmarkit_latex.mli <= src/cmarkit_latex.mli
+  file cmarkit_renderer.ml <= src/cmarkit_renderer.ml
+  file cmarkit_renderer.mli <= src/cmarkit_renderer.mli
 
 pkg cmdliner 1.3.0
   url https://erratique.ch/software/cmdliner/releases/cmdliner-1.3.0.tbz
@@ -142,6 +321,17 @@ pkg fmt 0.9.0
   file fmt.ml <= src/fmt.ml
   file fmt.mli <= src/fmt.mli
 
+pkg fpath 0.7.3
+  url https://erratique.ch/software/fpath/releases/fpath-0.7.3.tbz
+  sha256 12b08ff192d037d9b6d69e9ca19d1d385184f20b3237c27231e437ac81ace70f
+  root fpath-0.7.3
+  tree 794a18cd91f33f033c465bc272d3fc0115a2b2a32f35fb6af3db1dc9986bd0e3
+  dep astring
+  wrapped false
+  export Fpath
+  file fpath.ml <= src/fpath.ml
+  file fpath.mli <= src/fpath.mli
+
 pkg jsonm 1.0.2
   dep uutf
   url https://erratique.ch/software/jsonm/releases/jsonm-1.0.2.tbz
@@ -170,44 +360,6 @@ pkg jsont 0.4.0
   file jsont.ml <= src/jsont.ml
   file jsont_bytesrw.mli <= src/bytesrw/jsont_bytesrw.mli
   file jsont_bytesrw.ml <= src/bytesrw/jsont_bytesrw.ml
-
-pkg tyxml 4.6.0
-  dep re
-  dep uutf
-  url https://github.com/ocsigen/tyxml/releases/download/4.6.0/tyxml-4.6.0.tbz
-  sha256 bfeb673c6b4e120a4eca4c48448add47dc3f8d02c2b40f63ffdccc4e91c902dd
-  root tyxml-4.6.0
-  tree a96bb083ec564f5b3c06aea31ebe48c24356f560a6dae6bbc61103c1766f1936
-  wrapped false
-  export Tyxml
-  export Tyxml_html
-  export Tyxml_svg
-  export Tyxml_xml
-  license "LGPL-2.1-only WITH OCaml-LGPL-linking-exception"
-  file xml_wrap.mli <= lib/xml_wrap.mli
-  file xml_wrap.ml <= lib/xml_wrap.ml
-  file xml_sigs.mli <= lib/xml_sigs.mli
-  file xml_print.mli <= lib/xml_print.mli
-  file xml_print.ml <= lib/xml_print.ml
-  file xml_iter.mli <= lib/xml_iter.mli
-  file xml_iter.ml <= lib/xml_iter.ml
-  file xml_stream.mli <= lib/xml_stream.mli
-  file xml_stream.ml <= lib/xml_stream.ml
-  file html_types.mli <= lib/html_types.mli
-  file html_sigs.mli <= lib/html_sigs.mli
-  file html_f.mli <= lib/html_f.mli
-  file html_f.ml <= lib/html_f.ml
-  file svg_types.mli <= lib/svg_types.mli
-  file svg_sigs.mli <= lib/svg_sigs.mli
-  file svg_f.mli <= lib/svg_f.mli
-  file svg_f.ml <= lib/svg_f.ml
-  file tyxml_xml.mli <= implem/tyxml_xml.mli
-  file tyxml_xml.ml <= implem/tyxml_xml.ml
-  file tyxml_html.mli <= implem/tyxml_html.mli
-  file tyxml_html.ml <= implem/tyxml_html.ml
-  file tyxml_svg.mli <= implem/tyxml_svg.mli
-  file tyxml_svg.ml <= implem/tyxml_svg.ml
-  file tyxml.ml <= implem/tyxml.ml
 
 pkg logs 0.7.0
   url https://erratique.ch/software/logs/releases/logs-0.7.0.tbz
@@ -287,75 +439,6 @@ pkg re 1.12.0
   file view.ml <= lib/view.ml
   file view.mli <= lib/view.mli
 
-pkg angstrom 0.16.1
-  url https://github.com/inhabitedtype/angstrom/archive/0.16.1.tar.gz
-  sha256 143536fb4d049574c539b9990840615e078ed3dd94e1d24888293f68349a100b
-  root angstrom-0.16.1
-  tree b651be857a0cada90d93afd1ff12b51c109c7a2bbbaff71e4b083f28aba3c35d
-  dep bigstringaf
-  wrapped false
-  export Angstrom
-  file angstrom.ml <= lib/angstrom.ml
-  file angstrom.mli <= lib/angstrom.mli
-  file buffering.ml <= lib/buffering.ml
-  file buffering.mli <= lib/buffering.mli
-  file exported_state.ml <= lib/exported_state.ml
-  file input.ml <= lib/input.ml
-  file input.mli <= lib/input.mli
-  file more.ml <= lib/more.ml
-  file more.mli <= lib/more.mli
-  file parser.ml <= lib/parser.ml
-
-pkg bigstringaf 0.10.0
-  url https://github.com/inhabitedtype/bigstringaf/archive/0.10.0.tar.gz
-  sha256 ed92f5b05fbc11b9defcec734d59b1068f3717a9ae4f9705c16c7f7ac3729f28
-  root bigstringaf-0.10.0
-  tree 47163162b29efe3a2f1e42d7d70f416a307eb7291d49d20723881fd9ae4c00cc
-  wrapped false
-  export Bigstringaf
-  file bigstringaf.ml <= lib/bigstringaf.ml
-  file bigstringaf.mli <= lib/bigstringaf.mli
-  file bigstringaf_stubs.c <= lib/bigstringaf_stubs.c
-  cflag -DOCAMLCC_CAML_LEAF
-
-pkg cmarkit 0.4.0
-  url https://erratique.ch/software/cmarkit/releases/cmarkit-0.4.0.tbz
-  sha256 d790b56985e9e4905751e6f529ab4f5e986cfe20475d2899dad80ef0555ffe37
-  root cmarkit-0.4.0
-  tree 5e7f1872a1099a61fec2d4d01959d27ce25d20623e9b53b0a2b138129619a668
-  wrapped false
-  export Cmarkit
-  export Cmarkit_commonmark
-  export Cmarkit_html
-  export Cmarkit_latex
-  file cmarkit.ml <= src/cmarkit.ml
-  file cmarkit.mli <= src/cmarkit.mli
-  file cmarkit_base.ml <= src/cmarkit_base.ml
-  file cmarkit_base.mli <= src/cmarkit_base.mli
-  file cmarkit_commonmark.ml <= src/cmarkit_commonmark.ml
-  file cmarkit_commonmark.mli <= src/cmarkit_commonmark.mli
-  file cmarkit_data.ml <= src/cmarkit_data.ml
-  file cmarkit_data.mli <= src/cmarkit_data.mli
-  file cmarkit_data_html.ml <= src/cmarkit_data_html.ml
-  file cmarkit_data_uchar.ml <= src/cmarkit_data_uchar.ml
-  file cmarkit_html.ml <= src/cmarkit_html.ml
-  file cmarkit_html.mli <= src/cmarkit_html.mli
-  file cmarkit_latex.ml <= src/cmarkit_latex.ml
-  file cmarkit_latex.mli <= src/cmarkit_latex.mli
-  file cmarkit_renderer.ml <= src/cmarkit_renderer.ml
-  file cmarkit_renderer.mli <= src/cmarkit_renderer.mli
-
-pkg fpath 0.7.3
-  url https://erratique.ch/software/fpath/releases/fpath-0.7.3.tbz
-  sha256 12b08ff192d037d9b6d69e9ca19d1d385184f20b3237c27231e437ac81ace70f
-  root fpath-0.7.3
-  tree 794a18cd91f33f033c465bc272d3fc0115a2b2a32f35fb6af3db1dc9986bd0e3
-  dep astring
-  wrapped false
-  export Fpath
-  file fpath.ml <= src/fpath.ml
-  file fpath.mli <= src/fpath.mli
-
 pkg rresult 0.7.0
   url https://erratique.ch/software/rresult/releases/rresult-0.7.0.tbz
   sha256 11aa7f5b83460e60431e3154e3e32c071d46e151ea5760cf24377805bf975540
@@ -375,6 +458,44 @@ pkg stringext 1.6.0
   export Stringext
   file stringext.ml <= lib/stringext.ml
   file stringext.mli <= lib/stringext.mli
+
+pkg tyxml 4.6.0
+  dep re
+  dep uutf
+  url https://github.com/ocsigen/tyxml/releases/download/4.6.0/tyxml-4.6.0.tbz
+  sha256 bfeb673c6b4e120a4eca4c48448add47dc3f8d02c2b40f63ffdccc4e91c902dd
+  root tyxml-4.6.0
+  tree a96bb083ec564f5b3c06aea31ebe48c24356f560a6dae6bbc61103c1766f1936
+  wrapped false
+  export Tyxml
+  export Tyxml_html
+  export Tyxml_svg
+  export Tyxml_xml
+  license "LGPL-2.1-only WITH OCaml-LGPL-linking-exception"
+  file xml_wrap.mli <= lib/xml_wrap.mli
+  file xml_wrap.ml <= lib/xml_wrap.ml
+  file xml_sigs.mli <= lib/xml_sigs.mli
+  file xml_print.mli <= lib/xml_print.mli
+  file xml_print.ml <= lib/xml_print.ml
+  file xml_iter.mli <= lib/xml_iter.mli
+  file xml_iter.ml <= lib/xml_iter.ml
+  file xml_stream.mli <= lib/xml_stream.mli
+  file xml_stream.ml <= lib/xml_stream.ml
+  file html_types.mli <= lib/html_types.mli
+  file html_sigs.mli <= lib/html_sigs.mli
+  file html_f.mli <= lib/html_f.mli
+  file html_f.ml <= lib/html_f.ml
+  file svg_types.mli <= lib/svg_types.mli
+  file svg_sigs.mli <= lib/svg_sigs.mli
+  file svg_f.mli <= lib/svg_f.mli
+  file svg_f.ml <= lib/svg_f.ml
+  file tyxml_xml.mli <= implem/tyxml_xml.mli
+  file tyxml_xml.ml <= implem/tyxml_xml.ml
+  file tyxml_html.mli <= implem/tyxml_html.mli
+  file tyxml_html.ml <= implem/tyxml_html.ml
+  file tyxml_svg.mli <= implem/tyxml_svg.mli
+  file tyxml_svg.ml <= implem/tyxml_svg.ml
+  file tyxml.ml <= implem/tyxml.ml
 
 pkg uri 4.4.0
   url https://github.com/mirage/ocaml-uri/releases/download/v4.4.0/uri-4.4.0.tbz

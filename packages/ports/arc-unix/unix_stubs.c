@@ -2,9 +2,11 @@
 #include "arc.h"
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pwd.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <spawn.h>
@@ -126,7 +128,7 @@ value arc_unix_errno(value name)
 #define CHECK(code) if (!strcmp(symbol, #code)) return integer(code)
     CHECK(EACCES); CHECK(EAGAIN); CHECK(EBADF); CHECK(EBUSY); CHECK(ECHILD); CHECK(EINTR);
     CHECK(EEXIST); CHECK(EINVAL); CHECK(EIO); CHECK(EMFILE); CHECK(ENFILE); CHECK(ENOENT);
-    CHECK(ENOMEM); CHECK(ENOSYS); CHECK(EPERM); CHECK(EPIPE); CHECK(ESRCH);
+    CHECK(ENOMEM); CHECK(ENOSYS); CHECK(EPERM); CHECK(EPIPE); CHECK(ESPIPE); CHECK(ESRCH);
     CHECK(ETIMEDOUT); CHECK(EWOULDBLOCK);
     CHECK(EADDRINUSE); CHECK(EADDRNOTAVAIL); CHECK(EAFNOSUPPORT); CHECK(EALREADY);
     CHECK(ECONNREFUSED); CHECK(ECONNRESET); CHECK(EINPROGRESS); CHECK(EISCONN);
@@ -694,6 +696,11 @@ value arc_unix_getpid(value unit)
     return integer(getpid());
 }
 
+value arc_unix_isatty(value descriptor)
+{
+    return integer(isatty(number(descriptor)) != 0);
+}
+
 static char **process_environment(void)
 {
     static char *empty[] = {NULL};
@@ -1087,4 +1094,217 @@ value arc_unix_signal_queue_next(value descriptor)
     (void)descriptor;
     return boxed(1, integer(ENOSYS));
 #endif
+}
+
+
+/* ---- Paths and symbolic links ---- */
+
+value arc_unix_symlink(value target, value linkpath)
+{
+    return integer(symlink((const char *)(uintptr_t)target,
+                           (const char *)(uintptr_t)linkpath) < 0 ? -errno : 0);
+}
+
+value arc_unix_readlink(value path)
+{
+    char buffer[4096];
+    ssize_t length = readlink((const char *)(uintptr_t)path, buffer,
+                              sizeof buffer - 1);
+    if (length < 0)
+        return boxed(1, integer(errno));
+    return boxed(0, copy_string(buffer, (size_t)length));
+}
+
+value arc_unix_link(value source, value target)
+{
+    return integer(link((const char *)(uintptr_t)source,
+                        (const char *)(uintptr_t)target) < 0 ? -errno : 0);
+}
+
+value arc_unix_link_follow(value follow, value source, value target)
+{
+    int flags = number(follow) ? AT_SYMLINK_FOLLOW : AT_SYMLINK_NOFOLLOW;
+    return integer(linkat(AT_FDCWD, (const char *)(uintptr_t)source,
+                          AT_FDCWD, (const char *)(uintptr_t)target,
+                          flags) < 0 ? -errno : 0);
+}
+
+value arc_unix_truncate(value path, value length)
+{
+    return integer(truncate((const char *)(uintptr_t)path,
+                            (off_t)number(length)) < 0 ? -errno : 0);
+}
+
+value arc_unix_chdir(value path)
+{
+    return integer(chdir((const char *)(uintptr_t)path) < 0 ? -errno : 0);
+}
+
+value arc_unix_getcwd(value unit)
+{
+    (void)unit;
+    char buffer[4096];
+    if (getcwd(buffer, sizeof buffer) == NULL)
+        return boxed(1, integer(errno));
+    return boxed(0, text(buffer));
+}
+
+value arc_unix_putenv(value name, value contents)
+{
+    return integer(setenv((const char *)(uintptr_t)name,
+                          (const char *)(uintptr_t)contents, 1) < 0 ? -errno : 0);
+}
+
+/* ---- Directory handles: an unscanned block holding the DIR pointer ---- */
+
+static value dir_box(DIR *directory)
+{
+    value *box = arc_alloc(0, 0, sizeof *box);
+    *box = (value)(uintptr_t)directory;
+    return (value)(uintptr_t)box;
+}
+
+static DIR *dir_unbox(value box)
+{
+    return *(DIR **)(uintptr_t)box;
+}
+
+value arc_unix_opendir(value path)
+{
+    DIR *directory = opendir((const char *)(uintptr_t)path);
+    if (directory == NULL)
+        return boxed(1, integer(errno));
+    return boxed(0, dir_box(directory));
+}
+
+value arc_unix_readdir(value handle)
+{
+    errno = 0;
+    struct dirent *entry = readdir(dir_unbox(handle));
+    if (entry == NULL)
+        return boxed(1, integer(errno)); /* Error 0 is end of directory */
+    return boxed(0, text(entry->d_name));
+}
+
+value arc_unix_rewinddir(value handle)
+{
+    rewinddir(dir_unbox(handle));
+    return integer(0);
+}
+
+value arc_unix_closedir(value handle)
+{
+    return integer(closedir(dir_unbox(handle)) < 0 ? -errno : 0);
+}
+
+/* ---- Polling: lists of tagged descriptors ---- */
+
+static void list_into_set(value list, fd_set *set, int *maxfd)
+{
+    while (list != integer(0)) {
+        const value *cell = (const value *)(uintptr_t)list;
+        int fd = number(cell[0]);
+        if (fd < 0 || fd >= FD_SETSIZE) {
+            *maxfd = -2;
+            return;
+        }
+        FD_SET(fd, set);
+        if (fd > *maxfd)
+            *maxfd = fd;
+        list = cell[1];
+    }
+}
+
+static value set_into_list(fd_set *set, value list)
+{
+    value result = integer(0);
+    value pending[FD_SETSIZE];
+    int count = 0;
+    while (list != integer(0)) {
+        const value *cell = (const value *)(uintptr_t)list;
+        int fd = number(cell[0]);
+        if (FD_ISSET(fd, set))
+            pending[count++] = cell[0];
+        list = cell[1];
+    }
+    for (int i = count - 1; i >= 0; i--)
+        result = pair(0, pending[i], result);
+    return result;
+}
+
+value arc_unix_select(value read, value write, value except, value timeout_us)
+{
+    fd_set rd, wr, ex;
+    FD_ZERO(&rd);
+    FD_ZERO(&wr);
+    FD_ZERO(&ex);
+    int maxfd = -1;
+    list_into_set(read, &rd, &maxfd);
+    if (maxfd != -2)
+        list_into_set(write, &wr, &maxfd);
+    if (maxfd != -2)
+        list_into_set(except, &ex, &maxfd);
+    if (maxfd == -2)
+        return boxed(1, integer(EINVAL));
+    struct timeval timeout;
+    struct timeval *timeoutp = NULL;
+    int64_t micros = number(timeout_us);
+    if (micros >= 0) {
+        timeout.tv_sec = (time_t)(micros / 1000000);
+        timeout.tv_usec = (suseconds_t)(micros % 1000000);
+        timeoutp = &timeout;
+    }
+    int ready = select(maxfd + 1, &rd, &wr, &ex, timeoutp);
+    if (ready < 0)
+        return boxed(1, integer(errno));
+    value triples[3];
+    triples[0] = set_into_list(&rd, read);
+    triples[1] = set_into_list(&wr, write);
+    triples[2] = set_into_list(&ex, except);
+    value *tuple3 = arc_alloc(0, 3, 3 * sizeof *tuple3);
+    tuple3[0] = triples[0];
+    tuple3[1] = triples[1];
+    tuple3[2] = triples[2];
+    return boxed(0, (value)(uintptr_t)tuple3);
+}
+
+/* ---- User database ---- */
+
+static value passwd_entry(struct passwd *pw)
+{
+    value *entry = arc_alloc(0, 7, 7 * sizeof *entry);
+    entry[0] = text(pw->pw_name);
+    entry[1] = text(pw->pw_passwd);
+    entry[2] = integer(pw->pw_uid);
+    entry[3] = integer(pw->pw_gid);
+    entry[4] = text(pw->pw_gecos != NULL ? pw->pw_gecos : "");
+    entry[5] = text(pw->pw_dir);
+    entry[6] = text(pw->pw_shell != NULL ? pw->pw_shell : "");
+    return (value)(uintptr_t)entry;
+}
+
+value arc_unix_getpwnam(value name)
+{
+    struct passwd entry, *found = NULL;
+    char buffer[4096];
+    int code = getpwnam_r((const char *)(uintptr_t)name, &entry, buffer,
+                          sizeof buffer, &found);
+    if (code != 0)
+        return boxed(1, integer(code));
+    if (found == NULL)
+        return boxed(1, integer(0)); /* Error 0 is Not_found */
+    return boxed(0, passwd_entry(&entry));
+}
+
+value arc_unix_getpwuid(value uid)
+{
+    struct passwd entry, *found = NULL;
+    char buffer[4096];
+    int code = getpwuid_r((uid_t)number(uid), &entry, buffer, sizeof buffer,
+                          &found);
+    if (code != 0)
+        return boxed(1, integer(code));
+    if (found == NULL)
+        return boxed(1, integer(0)); /* Error 0 is Not_found */
+    return boxed(0, passwd_entry(&entry));
 }

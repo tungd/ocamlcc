@@ -13,7 +13,7 @@ type file_descr = File_descr.t
 
 type error =
   | EACCES | EAGAIN | EBADF | EBUSY | ECHILD | EINTR | EEXIST | EINVAL | EIO | EMFILE
-  | ENFILE | ENOENT | ENOMEM | ENOSYS | EPERM | EPIPE | ESRCH | ETIMEDOUT
+  | ENFILE | ENOENT | ENOMEM | ENOSYS | EPERM | EPIPE | ESPIPE | ESRCH | ETIMEDOUT
   | EADDRINUSE | EADDRNOTAVAIL | EAFNOSUPPORT | EALREADY | ECONNREFUSED
   | ECONNRESET | EINPROGRESS | EISCONN | ENAMETOOLONG | ENOTCONN | ENOTSOCK
   | EPROTONOSUPPORT
@@ -48,12 +48,12 @@ val gettimeofday : unit -> float
 module Open_flag : sig
   type t =
     | O_RDONLY | O_WRONLY | O_RDWR | O_NONBLOCK | O_APPEND | O_CREAT
-    | O_TRUNC | O_EXCL | O_NOCTTY | O_CLOEXEC | O_KEEPEXEC
+    | O_TRUNC | O_EXCL | O_NOCTTY | O_CLOEXEC | O_KEEPEXEC | O_SHARE_DELETE
 end
 
 type open_flag = Open_flag.t =
   | O_RDONLY | O_WRONLY | O_RDWR | O_NONBLOCK | O_APPEND | O_CREAT
-  | O_TRUNC | O_EXCL | O_NOCTTY | O_CLOEXEC | O_KEEPEXEC
+  | O_TRUNC | O_EXCL | O_NOCTTY | O_CLOEXEC | O_KEEPEXEC | O_SHARE_DELETE
 
 val openfile : string -> Open_flag.t list -> int -> File_descr.t
 
@@ -258,3 +258,115 @@ module Signal_events : sig
   (** Read one pending event without blocking. Signals can coalesce.
       On [Child_exit], drain [waitpid [WNOHANG] (-1)] until no child is ready. *)
 end
+
+(** {1 Paths and symbolic links} *)
+
+type file_perm = int
+(** Permissions of a file. *)
+
+val symlink : ?to_dir:bool -> string -> string -> unit
+(** [symlink ~to_dir target link] creates [link] as a symbolic link to
+    [target]. On POSIX [~to_dir] is ignored. *)
+
+val has_symlink : unit -> bool
+(** Whether the platform supports symbolic links. Always [true] on
+    POSIX systems. *)
+
+val readlink : string -> string
+(** [readlink path] is the path stored in the symbolic link [path]. *)
+
+val link : ?follow:bool -> string -> string -> unit
+(** [link ?follow source target] creates a hard link named [target] to
+    [source]. With [~follow:true] a [source] symbolic link is followed;
+    with [~follow:false] the link refers to the symbolic link itself.
+    Without [follow] the platform default is used. *)
+
+val truncate : string -> int -> unit
+(** [truncate path length] truncates the file [path] to [length] bytes. *)
+
+val chdir : string -> unit
+(** Change the current working directory. *)
+
+val getcwd : unit -> string
+(** Return the current working directory. *)
+
+val getenv : string -> string
+(** [getenv name] is the value of the environment variable [name].
+    @raise Not_found if the variable is unbound. *)
+
+val putenv : string -> string -> unit
+(** [putenv name contents] sets the environment variable [name]. *)
+
+(** {1 Directory entries} *)
+
+type dir_handle
+(** Handle on an open directory. *)
+
+val opendir : string -> dir_handle
+(** [opendir path] opens the directory [path] for reading. *)
+
+val readdir : dir_handle -> string
+(** [readdir handle] is the next entry in [handle].
+    @raise End_of_file when the end of the directory has been
+    reached. *)
+
+val rewinddir : dir_handle -> unit
+(** Reposition the descriptor to the beginning of the directory. *)
+
+val closedir : dir_handle -> unit
+(** Close a directory descriptor. *)
+
+(** {1 Polling} *)
+
+val select :
+  file_descr list -> file_descr list -> file_descr list -> float ->
+  file_descr list * file_descr list * file_descr list
+(** [select read write except timeout] waits until one of the given
+    descriptors is ready or [timeout] seconds have passed. A negative
+    [timeout] waits without a limit. The result holds the ready subsets
+    of [read], [write] and [except]. *)
+
+val single_write_substring : file_descr -> string -> int -> int -> int
+(** [single_write_substring fd contents offset length] writes at most
+    [length] bytes of [contents] starting at [offset] in a single
+    write. Returns the number of bytes written. *)
+
+val isatty : file_descr -> bool
+(** Whether the descriptor refers to a terminal. *)
+
+(** {1 User database} *)
+
+type passwd_entry = {
+    pw_name : string;
+    pw_passwd : string;
+    pw_uid : int;
+    pw_gid : int;
+    pw_gecos : string;
+    pw_dir : string;
+    pw_shell : string;
+  }
+(** Entry in the user database. *)
+
+val getpwnam : string -> passwd_entry
+(** [getpwnam name] is the entry for user [name].
+    @raise Not_found if no such entry exists. *)
+
+val getpwuid : int -> passwd_entry
+(** [getpwuid uid] is the entry for user id [uid].
+    @raise Not_found if no such entry exists. *)
+
+(** {1 Channels} *)
+
+val descr_of_in_channel : in_channel -> file_descr
+(** The descriptor backing the input channel. *)
+
+val descr_of_out_channel : out_channel -> file_descr
+(** The descriptor backing the output channel. *)
+
+val out_channel_of_descr : file_descr -> out_channel
+(** [out_channel_of_descr fd] buffers writes to [fd] in a fresh output
+    channel. The channel takes ownership of [fd]. *)
+
+val in_channel_of_descr : file_descr -> in_channel
+(** [in_channel_of_descr fd] buffers reads from [fd] in a fresh input
+    channel. The channel takes ownership of [fd]. *)

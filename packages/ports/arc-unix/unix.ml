@@ -1,7 +1,7 @@
 module Error = struct
   type t =
     | EACCES | EAGAIN | EBADF | EBUSY | ECHILD | EINTR | EEXIST | EINVAL | EIO | EMFILE
-    | ENFILE | ENOENT | ENOMEM | ENOSYS | EPERM | EPIPE | ESRCH | ETIMEDOUT
+    | ENFILE | ENOENT | ENOMEM | ENOSYS | EPERM | EPIPE | ESPIPE | ESRCH | ETIMEDOUT
     | EADDRINUSE | EADDRNOTAVAIL | EAFNOSUPPORT | EALREADY | ECONNREFUSED
     | ECONNRESET | EINPROGRESS | EISCONN | ENAMETOOLONG | ENOTCONN | ENOTSOCK
     | EPROTONOSUPPORT
@@ -17,7 +17,7 @@ module Error = struct
       [ "EACCES", EACCES; "EAGAIN", EAGAIN; "EBADF", EBADF; "EBUSY", EBUSY; "ECHILD", ECHILD;
         "EINTR", EINTR; "EEXIST", EEXIST; "EINVAL", EINVAL; "EIO", EIO; "EMFILE", EMFILE;
         "ENFILE", ENFILE; "ENOENT", ENOENT; "ENOMEM", ENOMEM; "ENOSYS", ENOSYS;
-        "EPERM", EPERM; "EPIPE", EPIPE; "ESRCH", ESRCH; "ETIMEDOUT", ETIMEDOUT;
+        "EPERM", EPERM; "EPIPE", EPIPE; "ESPIPE", ESPIPE; "ESRCH", ESRCH; "ETIMEDOUT", ETIMEDOUT;
         "EADDRINUSE", EADDRINUSE; "EADDRNOTAVAIL", EADDRNOTAVAIL; "EAFNOSUPPORT", EAFNOSUPPORT;
         "EALREADY", EALREADY; "ECONNREFUSED", ECONNREFUSED; "ECONNRESET", ECONNRESET;
         "EINPROGRESS", EINPROGRESS; "EISCONN", EISCONN; "ENAMETOOLONG", ENAMETOOLONG;
@@ -40,7 +40,7 @@ end
 
 type error = Error.t =
   | EACCES | EAGAIN | EBADF | EBUSY | ECHILD | EINTR | EEXIST | EINVAL | EIO | EMFILE
-  | ENFILE | ENOENT | ENOMEM | ENOSYS | EPERM | EPIPE | ESRCH | ETIMEDOUT
+  | ENFILE | ENOENT | ENOMEM | ENOSYS | EPERM | EPIPE | ESPIPE | ESRCH | ETIMEDOUT
   | EADDRINUSE | EADDRNOTAVAIL | EAFNOSUPPORT | EALREADY | ECONNREFUSED
   | ECONNRESET | EINPROGRESS | EISCONN | ENAMETOOLONG | ENOTCONN | ENOTSOCK
   | EPROTONOSUPPORT
@@ -87,20 +87,21 @@ type file_descr = File_descr.t
 module Open_flag = struct
   type t =
     | O_RDONLY | O_WRONLY | O_RDWR | O_NONBLOCK | O_APPEND | O_CREAT
-    | O_TRUNC | O_EXCL | O_NOCTTY | O_CLOEXEC | O_KEEPEXEC
+    | O_TRUNC | O_EXCL | O_NOCTTY | O_CLOEXEC | O_KEEPEXEC | O_SHARE_DELETE
 
   let encode flags =
     List.fold_left (fun mask flag ->
       let bit = match flag with
         | O_RDONLY -> 0 | O_WRONLY -> 1 | O_RDWR -> 2
         | O_NONBLOCK -> 4 | O_APPEND -> 8 | O_CREAT -> 16 | O_TRUNC -> 32
-        | O_EXCL -> 64 | O_NOCTTY -> 128 | O_CLOEXEC -> 256 | O_KEEPEXEC -> 512 in
+        | O_EXCL -> 64 | O_NOCTTY -> 128 | O_CLOEXEC -> 256 | O_KEEPEXEC -> 512
+        | O_SHARE_DELETE -> 1024 in
       mask lor bit) 0 flags
 end
 
 type open_flag = Open_flag.t =
   | O_RDONLY | O_WRONLY | O_RDWR | O_NONBLOCK | O_APPEND | O_CREAT
-  | O_TRUNC | O_EXCL | O_NOCTTY | O_CLOEXEC | O_KEEPEXEC
+  | O_TRUNC | O_EXCL | O_NOCTTY | O_CLOEXEC | O_KEEPEXEC | O_SHARE_DELETE
 
 module File_kind = struct
   type t = S_REG | S_DIR | S_CHR | S_BLK | S_LNK | S_FIFO | S_SOCK
@@ -390,6 +391,8 @@ let gettimeofday () = get "gettimeofday" (Native.gettimeofday ())
 
 external getpid : unit -> int = "arc_unix_getpid"
 
+external isatty : file_descr -> bool = "arc_unix_isatty"
+
 let environment () = get "environment" (Native.environment ())
 
 let check_exec operation path argv =
@@ -456,3 +459,116 @@ module Signal_events = struct
       ignore (check "Signal_events.close" (close_queue fd)))
       (fun () -> f scope)
 end
+
+(* ---- Paths, directories, polling, passwd, and channel descriptors ---- *)
+
+type file_perm = int
+
+type passwd_entry = {
+    pw_name : string;
+    pw_passwd : string;
+    pw_uid : int;
+    pw_gid : int;
+    pw_gecos : string;
+    pw_dir : string;
+    pw_shell : string;
+  }
+
+type dir_handle
+
+external symlink_native : string -> string -> int = "arc_unix_symlink"
+external readlink_native : string -> (string, int) result = "arc_unix_readlink"
+external link_native : string -> string -> int = "arc_unix_link"
+external link_follow_native : bool -> string -> string -> int =
+  "arc_unix_link_follow"
+external truncate_native : string -> int -> int = "arc_unix_truncate"
+external chdir_native : string -> int = "arc_unix_chdir"
+external getcwd_native : unit -> (string, int) result = "arc_unix_getcwd"
+external putenv_native : string -> string -> int = "arc_unix_putenv"
+external opendir_native : string -> (dir_handle, int) result = "arc_unix_opendir"
+external readdir_native : dir_handle -> (string, int) result = "arc_unix_readdir"
+external rewinddir : dir_handle -> unit = "arc_unix_rewinddir"
+external closedir_native : dir_handle -> int = "arc_unix_closedir"
+external select_native :
+  file_descr list -> file_descr list -> file_descr list -> int ->
+  ((file_descr list * file_descr list * file_descr list), int) result =
+  "arc_unix_select"
+external getpwnam_native : string -> (passwd_entry, int) result =
+  "arc_unix_getpwnam"
+external getpwuid_native : int -> (passwd_entry, int) result =
+  "arc_unix_getpwuid"
+
+let symlink ?to_dir:_ target link =
+  check_path "symlink" target;
+  check_path "symlink" link;
+  ignore (check "symlink" (symlink_native target link))
+
+let has_symlink () = Sys.unix || Sys.cygwin
+
+let readlink path =
+  check_path "readlink" path;
+  get "readlink" ~argument:path (readlink_native path)
+
+let link ?follow source target =
+  check_path "link" source;
+  check_path "link" target;
+  ignore
+    (match follow with
+     | None -> check "link" (link_native source target)
+     | Some follow -> check "link" (link_follow_native follow source target))
+
+let truncate path length =
+  check_path "truncate" path;
+  ignore (check "truncate" (truncate_native path length))
+
+let chdir path =
+  check_path "chdir" path;
+  ignore (check "chdir" (chdir_native path))
+
+let getcwd () = get "getcwd" (getcwd_native ())
+
+let getenv = Sys.getenv
+
+let putenv name contents = ignore (check "putenv" (putenv_native name contents))
+
+let opendir path =
+  check_path "opendir" path;
+  get "opendir" ~argument:path (opendir_native path)
+
+let readdir handle =
+  match readdir_native handle with
+  | Ok name -> name
+  | Error 0 -> raise End_of_file
+  | Error code -> raise_errno "readdir" code
+
+let closedir handle = ignore (check "closedir" (closedir_native handle))
+
+let select read write except timeout =
+  let micros =
+    if timeout < 0.0 then -1
+    else int_of_float (Float.min timeout 1000.0 *. 1e6)
+  in
+  get "select" (select_native read write except micros)
+
+let single_write_substring fd contents offset length =
+  write fd (Bytes.unsafe_of_string contents) offset length
+
+let not_found operation = function
+  | Ok entry -> entry
+  | Error 0 -> raise Not_found
+  | Error code -> raise_errno operation code
+
+let getpwnam name = not_found "getpwnam" (getpwnam_native name)
+let getpwuid uid = not_found "getpwuid" (getpwuid_native uid)
+
+external descr_of_in_channel : in_channel -> file_descr =
+  "ocamlcc_channel_descriptor"
+
+external descr_of_out_channel : out_channel -> file_descr =
+  "ocamlcc_channel_descriptor"
+
+external out_channel_of_descr : file_descr -> out_channel =
+  "ocamlcc_open_descriptor_out"
+
+external in_channel_of_descr : file_descr -> in_channel =
+  "ocamlcc_open_descriptor_in"
