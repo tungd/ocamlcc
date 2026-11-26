@@ -317,6 +317,36 @@ pkg crunch-unix 0.1
   file unix.mli <= unix.mli
   file unix_stubs.c <= unix_stubs.c
 
+pkg digestif 1.3.1
+  dep eqaf
+  local ports/digestif
+  tree 4e8a9753f5fb89aec606200195fa95e1756bf38ac070ba49650fae924e997274
+  wrapped Digestif
+  export Digestif
+  license "MIT"
+  file baijiu_blake2b.ml <= baijiu_blake2b.ml
+  file baijiu_blake2s.ml <= baijiu_blake2s.ml
+  file baijiu_keccak_256.ml <= baijiu_keccak_256.ml
+  file baijiu_md5.ml <= baijiu_md5.ml
+  file baijiu_rmd160.ml <= baijiu_rmd160.ml
+  file baijiu_sha1.ml <= baijiu_sha1.ml
+  file baijiu_sha224.ml <= baijiu_sha224.ml
+  file baijiu_sha256.ml <= baijiu_sha256.ml
+  file baijiu_sha3.ml <= baijiu_sha3.ml
+  file baijiu_sha384.ml <= baijiu_sha384.ml
+  file baijiu_sha3_224.ml <= baijiu_sha3_224.ml
+  file baijiu_sha3_256.ml <= baijiu_sha3_256.ml
+  file baijiu_sha3_384.ml <= baijiu_sha3_384.ml
+  file baijiu_sha3_512.ml <= baijiu_sha3_512.ml
+  file baijiu_sha512.ml <= baijiu_sha512.ml
+  file baijiu_whirlpool.ml <= baijiu_whirlpool.ml
+  file digestif.ml <= digestif.ml
+  file digestif.mli <= digestif.mli
+  file digestif_bi.ml <= digestif_bi.ml
+  file digestif_by.ml <= digestif_by.ml
+  file digestif_conv.ml <= digestif_conv.ml
+  file digestif_eq.ml <= digestif_eq.ml
+  file xor.ml <= xor.ml
 pkg domain-local-await 1.0.1
   dep thread-table
   local ports/domain-local-await
@@ -343,6 +373,15 @@ pkg domainslib 0.5.2
   file multi_channel.ml <= multi_channel.ml
   file task.ml <= task.ml
   file task.mli <= task.mli
+pkg eqaf 0.10
+  local ports/eqaf
+  tree 80aee5729cd01245a98c94150f7fc22ea672dd23ead6edf63de451ebf510fec0
+  wrapped Eqaf
+  export Eqaf
+  license "MIT"
+  file eqaf.ml <= eqaf.ml
+  file eqaf.mli <= eqaf.mli
+  file unsafe.ml <= unsafe.ml
 pkg fmt 0.9.0
   url https://erratique.ch/software/fmt/releases/fmt-0.9.0.tbz
   sha256 f1fb20805a22dd75a137d72704a370e7789cf6bdf63948e6817d1c226c141261
