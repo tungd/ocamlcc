@@ -160,6 +160,12 @@ let open_descriptor_out fd =
   register_out ch;
   ch
 
+external register_channel_openers :
+  (int -> out_channel) -> (int -> in_channel) -> unit =
+  "ocamlcc_register_channel_openers"
+
+let () = register_channel_openers open_descriptor_out open_descriptor_in
+
 let set_channel_name (_ch : channel) (_name : string) = ()
 
 let flush_internal ch =

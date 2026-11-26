@@ -56,6 +56,13 @@ int64_t caml_fresh_oo_id(int64_t ignored)
     return tag_int(id);
 }
 
+int64_t caml_set_oo_id(int64_t obj)
+{
+    ((int64_t *)(uintptr_t)obj)[1] = caml_fresh_oo_id(1);
+    arc_retain_val(obj);
+    return obj;
+}
+
 DEFINE_IMMORTAL_STR(g_inv_arg_fn_str, "compare: functional value");
 DEFINE_IMMORTAL_STR(g_inv_arg_bytes_str, "Bytes.create");
 DEFINE_IMMORTAL_STR(g_inv_arg_array_str, "Array.make");
@@ -1067,6 +1074,48 @@ static void raise_sys_error_errno(int err)
 {
     const char *m = ocamlcc_c_strerror(err);
     raise_sys_error_cstr(m != NULL ? m : "system error");
+}
+
+/* ---- Channel descriptor bridge ----
+   Channels are CamlinternalChannel records whose first field is the fd.
+   Opening goes through closures registered by CamlinternalChannel so the
+   created channels take part in its at-exit flush bookkeeping. */
+
+int64_t ocamlcc_channel_descriptor(int64_t channel)
+{
+    return ((const int64_t *)(uintptr_t)channel)[0];
+}
+
+static int64_t g_open_descriptor_out_fn = 0;
+static int64_t g_open_descriptor_in_fn = 0;
+
+int64_t ocamlcc_register_channel_openers(int64_t out_fn, int64_t in_fn)
+{
+    arc_retain_val(out_fn);
+    arc_retain_val(in_fn);
+    int64_t prev_out = g_open_descriptor_out_fn;
+    int64_t prev_in = g_open_descriptor_in_fn;
+    g_open_descriptor_out_fn = out_fn;
+    g_open_descriptor_in_fn = in_fn;
+    if (prev_out != 0)
+        arc_release_val(prev_out);
+    if (prev_in != 0)
+        arc_release_val(prev_in);
+    return 1;
+}
+
+int64_t ocamlcc_open_descriptor_out(int64_t fd)
+{
+    if (g_open_descriptor_out_fn == 0)
+        pal_abort();
+    return ocamlcc_apply1(g_open_descriptor_out_fn, fd);
+}
+
+int64_t ocamlcc_open_descriptor_in(int64_t fd)
+{
+    if (g_open_descriptor_in_fn == 0)
+        pal_abort();
+    return ocamlcc_apply1(g_open_descriptor_in_fn, fd);
 }
 
 /* ---- Named values / exit ---- */
@@ -2419,6 +2468,26 @@ int64_t ocamlcc_public_method(int64_t obj, int64_t tag)
     static const char message[] = "object method unavailable";
     raise_failure_cstr(message, sizeof message - 1);
     return 1;
+}
+
+int64_t ocamlcc_self_method(int64_t obj, int64_t label)
+{
+    if (!is_heap_ptr(obj))
+        return 0;
+    const int64_t *self = (const int64_t *)(uintptr_t)obj;
+    const ArcHeader *object = (const ArcHeader *)self - 1;
+    if (object->tag != ARC_TAG_OBJECT || object->byte_size < sizeof *self ||
+        !is_heap_ptr(self[0]))
+        return 0;
+    const int64_t *methods = (const int64_t *)(uintptr_t)self[0];
+    const ArcHeader *table = (const ArcHeader *)methods - 1;
+    size_t words = table->byte_size / sizeof *methods;
+    size_t slot = (size_t)((uint64_t)label >> 1);
+    if (slot >= words)
+        return 0;
+    int64_t method = methods[slot];
+    arc_retain_val(method);
+    return method;
 }
 
 int64_t caml_get_continuation_callstack(int64_t cont, int64_t n)

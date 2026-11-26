@@ -84,6 +84,7 @@ let table =
     ("ocamlcc_poller_wait_adding", abi 4 true false);
     (* structural comparison / hashing *)
     ("caml_fresh_oo_id", abi 1 false false);
+    ("caml_set_oo_id", abi 1 false false);
     ("caml_equal", abi 2 true false);
     ("caml_notequal", abi 2 true false);
     ("caml_compare", abi 2 true false);
@@ -306,6 +307,7 @@ let table =
     ("caml_gc_tweak_list_active", abi 1 false false);
     ("caml_get_public_method", abi 2 false false);
     ("ocamlcc_public_method", abi 2 true false);
+    ("ocamlcc_self_method", abi 2 false false);
     ("caml_get_continuation_callstack", abi 2 false false);
     (* compiler-libs.common primitives (linked by bootstrap compiler_stubs.c) *)
     ("caml_sys_get_stdlib_dirs", abi 1 false false);

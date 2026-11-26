@@ -1,4 +1,3 @@
-self_method_send: PASS
 unknown_caml_prim: PASS
 wrong_arity_caml_prim: PASS
 missing_file: PASS

@@ -299,6 +299,16 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
   record_lambda_loc env id lam;
   let emit_cexpr ce = Let (id, ce, k ()) in
   match lam with
+  | Lsend (Self, label, receiver, args, _) ->
+      (* Self dispatch: the label is a slot index into the object's method
+         table (see GETMETHOD in the upstream interpreter); the closure
+         takes the receiver as its first argument. *)
+      conv_expr env receiver (fun receiver ->
+          conv_expr env label (fun label ->
+              conv_atoms env args (fun values ->
+                  let meth = Ident.create_local "method" in
+                  Let (meth, Ccall ("ocamlcc_self_method", [receiver; label]),
+                    emit_cexpr (App (Var meth, receiver :: values))))))
   | Lsend (((Public | Cached) as dispatch), label, receiver, args, _) ->
       conv_expr env receiver (fun receiver ->
           conv_expr env label (fun label ->

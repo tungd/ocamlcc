@@ -266,6 +266,10 @@ build $builddir/adt: cc_link $builddir/adt.s $builddir/rt/libocamlrt.a
 build $builddir/closures.ssa: occ_ssa examples/closures.ml | $builddir/bin/occ
 build $builddir/closures.s: qbe_ssa $builddir/closures.ssa | $builddir/qbe/qbe
 build $builddir/closures: cc_link $builddir/closures.s $builddir/rt/libocamlrt.a
+build $builddir/objects.ssa: occ_ssa examples/objects.ml | $builddir/bin/occ $stdlibdir/stdlib.cmi
+  flags = --nostdlib -I $stdlibdir
+build $builddir/objects.s: qbe_ssa $builddir/objects.ssa | $builddir/qbe/qbe
+build $builddir/objects: cc_link $builddir/objects.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
 
 build $builddir/loops.ssa: occ_ssa examples/loops.ml | $builddir/bin/occ
 build $builddir/loops.s: qbe_ssa $builddir/loops.ssa | $builddir/qbe/qbe
@@ -336,6 +340,8 @@ build test_adt: run_test | $builddir/adt
   name = adt
 build test_closures: run_test | $builddir/closures
   name = closures
+build test_objects: run_test | $builddir/objects
+  name = objects
 build test_loops: run_test | $builddir/loops
   name = loops
 build test_arrays_bytes: run_test | $builddir/arrays_bytes
@@ -500,7 +506,7 @@ rule run_qbe_arm64_long_branch
 
 build test_qbe_arm64_long_branch: run_qbe_arm64_long_branch tests/qbe_arm64_long_branch.sh | $builddir/qbe/qbe
 
-build test: phony test_host ocpkg_test test_qbe_arm64_long_branch test_default_stdlib test_stdlib_opt test_separate_exports test_native_ffi test_single_thread_rc test_single_thread_driver test_stdlib_runtime test_hello test_fib test_tail test_bools test_strings test_match test_mutual test_adt test_closures test_loops test_arrays_bytes test_arc_test test_exn test_weak_cycle test_cycle_collect test_mod_main test_stdlib_test test_fiber_test test_fiber_io test_fiber_wait test_qbe_pic test_pic_so test_mt_ffi test_tupled_letrec test_primitives_test test_bindgen
+build test: phony test_host ocpkg_test test_qbe_arm64_long_branch test_default_stdlib test_stdlib_opt test_separate_exports test_native_ffi test_single_thread_rc test_single_thread_driver test_stdlib_runtime test_hello test_fib test_tail test_bools test_strings test_match test_mutual test_adt test_closures test_objects test_loops test_arrays_bytes test_arc_test test_exn test_weak_cycle test_cycle_collect test_mod_main test_stdlib_test test_fiber_test test_fiber_io test_fiber_wait test_qbe_pic test_pic_so test_mt_ffi test_tupled_letrec test_primitives_test test_bindgen
 
 rule cc_rt_asan
   command = $cc $rt_cflags -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Iruntime -c $in -o $out
