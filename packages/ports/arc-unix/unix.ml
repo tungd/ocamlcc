@@ -272,6 +272,7 @@ module Native = struct
   external spawn : string -> string array -> string array option -> Stdio.t -> int =
     "arc_unix_spawn"
   external fork : unit -> int = "arc_unix_fork"
+  external _exit : int -> 'a = "arc_unix_exit"
   external setsid : unit -> int = "arc_unix_setsid"
   external execv : string -> string array -> int = "arc_unix_execv"
   external kill : int -> int -> int = "arc_unix_kill"
@@ -447,6 +448,7 @@ let spawn environment path argv stdin stdout stderr =
 let create_process = spawn None
 let create_process_env path argv env = spawn (Some env) path argv
 let fork () = check "fork" (Native.fork ())
+let _exit = Native._exit
 let setsid () = check "setsid" (Native.setsid ())
 
 let execv path argv =

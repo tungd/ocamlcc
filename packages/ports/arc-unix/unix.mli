@@ -248,6 +248,7 @@ val open_process_args_full :
 val close_process_full : in_channel * out_channel * in_channel -> process_status
 
 val fork : unit -> int
+val _exit : int -> 'a
 (** Fork from a single OS thread. Returns zero in the child. *)
 
 val setsid : unit -> int

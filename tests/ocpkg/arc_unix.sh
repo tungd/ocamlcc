@@ -304,6 +304,11 @@ let with_child f =
 
 let test_children () =
   assert (Unix.getpid () > 0);
+  (match Unix.fork () with
+  | 0 ->
+      at_exit (fun () -> failwith "child must bypass OCaml cleanup");
+      Unix._exit 29
+  | pid -> assert (Unix.waitpid [] pid = (pid, Unix.WEXITED 29)));
   assert (Unix.signal_number Sys.sigterm = sigterm ());
   assert (Unix.signal_number (sigterm ()) = sigterm ());
   assert (match Unix.signal_number min_int with

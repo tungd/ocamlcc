@@ -936,6 +936,11 @@ value arc_unix_spawn(value program, value argv, value environment, value stdio)
     return integer(error != 0 ? -error : pid);
 }
 
+_Noreturn value arc_unix_exit(value status)
+{
+    _exit(number(status));
+}
+
 value arc_unix_fork(value unit)
 {
     (void)unit;
