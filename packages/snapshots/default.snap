@@ -974,6 +974,30 @@ pkg webs 0.1.0
   file webs.mli <= webs.mli
   file webs__url.ml <= webs__url.ml
   file webs__url.mli <= webs__url.mli
+pkg yaml 3.2.0
+  local ports/yaml
+  tree e85210df831c024568774d156fba19815c0e1d99518fdf02f814dcef4c06d525
+  cflag -DHAVE_CONFIG_H
+  wrapped Yaml
+  export Yaml
+  license "ISC"
+  file stream.ml <= stream.ml
+  file types.ml <= types.ml
+  file util.ml <= util.ml
+  file yaml.ml <= yaml.ml
+  file yaml.mli <= yaml.mli
+  file yaml_stubs.c <= yaml_stubs.c
+  file api.c <= libyaml/api.c
+  file config.h <= libyaml/config.h
+  file dumper.c <= libyaml/dumper.c
+  file emitter.c <= libyaml/emitter.c
+  file loader.c <= libyaml/loader.c
+  file parser.c <= libyaml/parser.c
+  file reader.c <= libyaml/reader.c
+  file scanner.c <= libyaml/scanner.c
+  file writer.c <= libyaml/writer.c
+  file yaml.h <= libyaml/yaml.h
+  file yaml_private.h <= libyaml/yaml_private.h
 pkg zipc 0.2.0
   url https://erratique.ch/software/zipc/releases/zipc-0.2.0.tbz
   sha256 610aa4094470ac98051f4fb381f91eb76e73250e30f9371cd664d2ac3b9646dd
