@@ -18,6 +18,12 @@ sources:
   - id: mfetch
     resource: https://github.com/robur-coop/mfetch
     title: Source vendoring and locking
+  - id: console-release
+    resource: https://github.com/samoht/ocaml-console/releases/tag/0.10.1
+    title: Upstream Console 0.10.1 release
+  - id: console-check
+    resource: tests/ocpkg/console_smoke.ml
+    title: Console widget and line editor ARC smoke test
   - id: zarith-check
     resource: tests/ocpkg/zarith.sh
     title: Zarith 1.14 native integration fixture
@@ -82,6 +88,31 @@ Weak references verify that completed async callbacks and cancelled timer
 handlers release their captures. The same smoke binary passed with the
 Dispatch C stubs and ARC runtime instrumented with ASan and UBSan on macOS
 ARM64. LeakSanitizer was disabled in that run.
+
+# Unicode character properties
+
+Uucp 18.0.0 stages the modules in upstream’s `src/uucp.mllib` and
+exports `Uucp`. `ninja ocpkg_uucp` vendors the pinned archive and runs
+its public Unicode version, character category, and terminal width queries
+under the ARC runtime.
+
+Uuseg 18.0.0 depends on Uucp and Uutf and exports `Uuseg` and
+`Uuseg_string`. `ninja ocpkg_uuseg` checks that combining marks, CJK text,
+and a joined emoji split into the expected grapheme clusters under ARC.
+
+# Console widgets and input
+
+The Console 0.10.1 recipes pin a single upstream archive. The wrapped
+`console` library exports `Console` and uses `console-text`,
+`console-width`, Fmt, and Jsont. The separate `console-input` package
+exports the pure `Console_input` line editor. These recipes cover rendering
+and input state. The application owns terminal I/O and scheduling.[^console-release]
+
+`ninja ocpkg_console` runs the standard native package commands against a
+temporary workspace. It verifies styled and plain views, renders a panel
+with a table and bar, tests grapheme-aware editing and history recall,
+and checks that repeated rendering and editing return to the same
+`arc_live_objects` count after collection.[^console-check]
 
 # Verified vendoring
 

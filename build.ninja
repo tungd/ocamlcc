@@ -715,6 +715,16 @@ rule run_ocpkg_package_smoke
   description = TEST ocpkg $package
   pool = console
 
+build ocpkg_uucp: run_ocpkg_package_smoke tests/ocpkg/package_smoke.sh tests/ocpkg/uucp_smoke.ml | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
+  package = uucp
+
+build ocpkg_uuseg: run_ocpkg_package_smoke tests/ocpkg/package_smoke.sh tests/ocpkg/uuseg_smoke.ml | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
+  package = uuseg
+
+build ocpkg_console: run_ocpkg_package_smoke tests/ocpkg/package_smoke.sh tests/ocpkg/console_smoke.ml | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
+  package = console
+  extra_packages = console-input
+
 build ocpkg_dispatch: run_ocpkg_package_smoke tests/ocpkg/package_smoke.sh tests/ocpkg/dispatch_smoke.ml | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
   package = dispatch
   extra_packages = arc-unix

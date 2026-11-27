@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-27 (codex/1) — Integrate the verified Unicode and Console packages into the default catalog. [Package catalog](/concepts/package-catalog.md#console-widgets-and-input)
+
 - 2026-11-27 (codex/1) — Expose the stdlib identity primitive for unchecked Unicode scalar conversion. [Stdlib compatibility](/concepts/stdlib-compatibility.md)
 
 - 2026-11-27 (codex/1) — Integrate the tested macOS Dispatch package into the default catalog for the AutoAgent and Atlas migration. [Package catalog](/concepts/package-catalog.md#dispatch-queues-on-macos)

@@ -289,6 +289,137 @@ pkg cmdliner 1.3.0
   file cmdliner_trie.ml <= src/cmdliner_trie.ml
   file cmdliner_trie.mli <= src/cmdliner_trie.mli
 
+pkg console 0.10.1
+  url https://codeload.github.com/samoht/ocaml-console/tar.gz/refs/tags/0.10.1
+  sha256 460d9808ab4a7bfef90c8793cb4c1d0bbb8892b730568a1d0d969bd19c095f9a
+  root ocaml-console-0.10.1
+  tree 6732a918db8cb9a3741e2da22a6dc57500ea865e0f6e90a11ba1e1694a12b388
+  dep console-text
+  dep console-width
+  dep fmt
+  dep jsont
+  wrapped Console
+  license "ISC"
+  export Console
+  file bar.ml <= lib/bar.ml
+  file bar.mli <= lib/bar.mli
+  file border.ml <= lib/border.ml
+  file border.mli <= lib/border.mli
+  file border_motion.ml <= lib/border_motion.ml
+  file border_motion.mli <= lib/border_motion.mli
+  file cast.ml <= lib/cast.ml
+  file cast.mli <= lib/cast.mli
+  file color.ml <= lib/color.ml
+  file color.mli <= lib/color.mli
+  file colour.ml <= lib/colour.ml
+  file colour.mli <= lib/colour.mli
+  file console.ml <= lib/console.ml
+  file console.mli <= lib/console.mli
+  file ctx.ml <= lib/ctx.ml
+  file ctx.mli <= lib/ctx.mli
+  file decimal.ml <= lib/decimal.ml
+  file decimal.mli <= lib/decimal.mli
+  file display.ml <= lib/display.ml
+  file display.mli <= lib/display.mli
+  file display_core.ml <= lib/display_core.ml
+  file display_core.mli <= lib/display_core.mli
+  file display_driver.ml <= lib/display_driver.ml
+  file display_driver.mli <= lib/display_driver.mli
+  file env.ml <= lib/env.ml
+  file env.mli <= lib/env.mli
+  file event.ml <= lib/event.ml
+  file event.mli <= lib/event.mli
+  file frames.ml <= lib/frames.ml
+  file frames.mli <= lib/frames.mli
+  file guide.ml <= lib/guide.ml
+  file guide.mli <= lib/guide.mli
+  file inked.ml <= lib/inked.ml
+  file inked.mli <= lib/inked.mli
+  file look.ml <= lib/look.ml
+  file look.mli <= lib/look.mli
+  file panel.ml <= lib/panel.ml
+  file panel.mli <= lib/panel.mli
+  file progress.ml <= lib/progress.ml
+  file progress.mli <= lib/progress.mli
+  file progress_driver.ml <= lib/progress_driver.ml
+  file progress_driver.mli <= lib/progress_driver.mli
+  file progress_layout.ml <= lib/progress_layout.ml
+  file progress_layout.mli <= lib/progress_layout.mli
+  file progress_row.ml <= lib/progress_row.ml
+  file progress_row.mli <= lib/progress_row.mli
+  file progress_show.ml <= lib/progress_show.ml
+  file progress_show.mli <= lib/progress_show.mli
+  file progress_tree.ml <= lib/progress_tree.ml
+  file progress_tree.mli <= lib/progress_tree.mli
+  file recording.ml <= lib/recording.ml
+  file recording.mli <= lib/recording.mli
+  file room.ml <= lib/room.ml
+  file room.mli <= lib/room.mli
+  file rule.ml <= lib/rule.ml
+  file rule.mli <= lib/rule.mli
+  file sgr.ml <= lib/sgr.ml
+  file sgr.mli <= lib/sgr.mli
+  file slot.ml <= lib/slot.ml
+  file slot.mli <= lib/slot.mli
+  file spinner.ml <= lib/spinner.ml
+  file spinner.mli <= lib/spinner.mli
+  file style.ml <= lib/style.ml
+  file style.mli <= lib/style.mli
+  file table.ml <= lib/table.ml
+  file table.mli <= lib/table.mli
+  file task.ml <= lib/task.ml
+  file task.mli <= lib/task.mli
+  file task_core.ml <= lib/task_core.ml
+  file task_core.mli <= lib/task_core.mli
+  file task_driver.ml <= lib/task_driver.ml
+  file task_driver.mli <= lib/task_driver.mli
+  file task_text.ml <= lib/task_text.ml
+  file task_text.mli <= lib/task_text.mli
+  file theme.ml <= lib/theme.ml
+  file theme.mli <= lib/theme.mli
+  file tree.ml <= lib/tree.ml
+  file tree.mli <= lib/tree.mli
+  file view.ml <= lib/view.ml
+  file view.mli <= lib/view.mli
+  file view_core.ml <= lib/view_core.ml
+  file view_core.mli <= lib/view_core.mli
+  file widget.ml <= lib/widget.ml
+  file widget.mli <= lib/widget.mli
+pkg console-input 0.10.1
+  url https://codeload.github.com/samoht/ocaml-console/tar.gz/refs/tags/0.10.1
+  sha256 460d9808ab4a7bfef90c8793cb4c1d0bbb8892b730568a1d0d969bd19c095f9a
+  root ocaml-console-0.10.1
+  tree 6732a918db8cb9a3741e2da22a6dc57500ea865e0f6e90a11ba1e1694a12b388
+  dep console-text
+  dep console-width
+  wrapped false
+  license "ISC"
+  export Console_input
+  file console_input.ml <= lib/input/console_input.ml
+  file console_input.mli <= lib/input/console_input.mli
+pkg console-text 0.10.1
+  url https://codeload.github.com/samoht/ocaml-console/tar.gz/refs/tags/0.10.1
+  sha256 460d9808ab4a7bfef90c8793cb4c1d0bbb8892b730568a1d0d969bd19c095f9a
+  root ocaml-console-0.10.1
+  tree 6732a918db8cb9a3741e2da22a6dc57500ea865e0f6e90a11ba1e1694a12b388
+  dep uucp
+  wrapped false
+  license "ISC"
+  export Console_text
+  file console_text.ml <= lib/text/console_text.ml
+  file console_text.mli <= lib/text/console_text.mli
+pkg console-width 0.10.1
+  url https://codeload.github.com/samoht/ocaml-console/tar.gz/refs/tags/0.10.1
+  sha256 460d9808ab4a7bfef90c8793cb4c1d0bbb8892b730568a1d0d969bd19c095f9a
+  root ocaml-console-0.10.1
+  tree 6732a918db8cb9a3741e2da22a6dc57500ea865e0f6e90a11ba1e1694a12b388
+  dep uucp
+  dep uuseg
+  wrapped false
+  license "ISC"
+  export Console_width
+  file console_width.ml <= lib/width/console_width.ml
+  file console_width.mli <= lib/width/console_width.mli
 pkg crunch 4.1.0
   dep cmdliner
   dep crunch-unix
@@ -1020,6 +1151,119 @@ pkg uri 4.4.0
   file uri.ml <= lib/uri.ml
   file uri.mli <= lib/uri.mli
 
+pkg uucp 18.0.0
+  url https://erratique.ch/software/uucp/releases/uucp-18.0.0.tbz
+  sha256 badedc7c583a7a7b423763badb97f9fd4b969906b9345c854227c38ded6323fc
+  root uucp-18.0.0
+  tree 57c2c908a6dd42121c44e91631b4a92b37028fed37eae0e99eca7a90b1c78285
+  wrapped false
+  license "ISC"
+  export Uucp
+  file uucp.ml <= src/uucp.ml
+  file uucp.mli <= src/uucp.mli
+  file uucp__age.ml <= src/uucp__age.ml
+  file uucp__age.mli <= src/uucp__age.mli
+  file uucp_age_data.ml <= src/uucp_age_data.ml
+  file uucp__alpha.ml <= src/uucp__alpha.ml
+  file uucp__alpha.mli <= src/uucp__alpha.mli
+  file uucp_alpha_data.ml <= src/uucp_alpha_data.ml
+  file uucp__block.ml <= src/uucp__block.ml
+  file uucp__block.mli <= src/uucp__block.mli
+  file uucp_block_base.ml <= src/uucp_block_base.ml
+  file uucp_block_data.ml <= src/uucp_block_data.ml
+  file uucp__break.ml <= src/uucp__break.ml
+  file uucp__break.mli <= src/uucp__break.mli
+  file uucp_break_base.ml <= src/uucp_break_base.ml
+  file uucp_break_data.ml <= src/uucp_break_data.ml
+  file uucp__case.ml <= src/uucp__case.ml
+  file uucp__case.mli <= src/uucp__case.mli
+  file uucp_case_data.ml <= src/uucp_case_data.ml
+  file uucp__case_fold.ml <= src/uucp__case_fold.ml
+  file uucp__case_fold.mli <= src/uucp__case_fold.mli
+  file uucp_case_fold_data.ml <= src/uucp_case_fold_data.ml
+  file uucp__case_map.ml <= src/uucp__case_map.ml
+  file uucp__case_map.mli <= src/uucp__case_map.mli
+  file uucp_case_map_data.ml <= src/uucp_case_map_data.ml
+  file uucp__case_nfkc.ml <= src/uucp__case_nfkc.ml
+  file uucp__case_nfkc.mli <= src/uucp__case_nfkc.mli
+  file uucp_case_nfkc_data.ml <= src/uucp_case_nfkc_data.ml
+  file uucp__case_nfkc_simple.ml <= src/uucp__case_nfkc_simple.ml
+  file uucp__case_nfkc_simple.mli <= src/uucp__case_nfkc_simple.mli
+  file uucp_case_nfkc_simple_data.ml <= src/uucp_case_nfkc_simple_data.ml
+  file uucp__cjk.ml <= src/uucp__cjk.ml
+  file uucp__cjk.mli <= src/uucp__cjk.mli
+  file uucp_cjk_data.ml <= src/uucp_cjk_data.ml
+  file uucp_cmap.ml <= src/uucp_cmap.ml
+  file uucp_fmt.ml <= src/uucp_fmt.ml
+  file uucp__emoji.ml <= src/uucp__emoji.ml
+  file uucp__emoji.mli <= src/uucp__emoji.mli
+  file uucp_emoji_data.ml <= src/uucp_emoji_data.ml
+  file uucp__func.ml <= src/uucp__func.ml
+  file uucp__func.mli <= src/uucp__func.mli
+  file uucp_func_data.ml <= src/uucp_func_data.ml
+  file uucp__gc.ml <= src/uucp__gc.ml
+  file uucp__gc.mli <= src/uucp__gc.mli
+  file uucp_gc_base.ml <= src/uucp_gc_base.ml
+  file uucp_gc_data.ml <= src/uucp_gc_data.ml
+  file uucp__gen.ml <= src/uucp__gen.ml
+  file uucp__gen.mli <= src/uucp__gen.mli
+  file uucp_gen_data.ml <= src/uucp_gen_data.ml
+  file uucp_hangul_base.ml <= src/uucp_hangul_base.ml
+  file uucp__hangul.ml <= src/uucp__hangul.ml
+  file uucp__hangul.mli <= src/uucp__hangul.mli
+  file uucp_hangul_data.ml <= src/uucp_hangul_data.ml
+  file uucp__id.ml <= src/uucp__id.ml
+  file uucp__id.mli <= src/uucp__id.mli
+  file uucp_id_data.ml <= src/uucp_id_data.ml
+  file uucp__name.ml <= src/uucp__name.ml
+  file uucp__name.mli <= src/uucp__name.mli
+  file uucp_name_base.ml <= src/uucp_name_base.ml
+  file uucp_name_data.ml <= src/uucp_name_data.ml
+  file uucp__num.ml <= src/uucp__num.ml
+  file uucp__num.mli <= src/uucp__num.mli
+  file uucp_num_base.ml <= src/uucp_num_base.ml
+  file uucp_num_data.ml <= src/uucp_num_data.ml
+  file uucp_rmap.ml <= src/uucp_rmap.ml
+  file uucp__script.ml <= src/uucp__script.ml
+  file uucp__script.mli <= src/uucp__script.mli
+  file uucp_script_base.ml <= src/uucp_script_base.ml
+  file uucp_script_data.ml <= src/uucp_script_data.ml
+  file uucp_tmap.ml <= src/uucp_tmap.ml
+  file uucp_tmap5bytes.ml <= src/uucp_tmap5bytes.ml
+  file uucp_tmapbool.ml <= src/uucp_tmapbool.ml
+  file uucp_tmapbyte.ml <= src/uucp_tmapbyte.ml
+  file uucp_version_data.ml <= src/uucp_version_data.ml
+  file uucp__white.ml <= src/uucp__white.ml
+  file uucp__white.mli <= src/uucp__white.mli
+  file uucp_white_data.ml <= src/uucp_white_data.ml
+
+pkg uuseg 18.0.0
+  url https://erratique.ch/software/uuseg/releases/uuseg-18.0.0.tbz
+  sha256 6d7cc6005e94f871fa0744c4cef3ee076e5f0be4e531c4aeef0cb86ee74bbd10
+  root uuseg-18.0.0
+  tree 82571e534df10477ed7b2a8a74f9b0be648dc247ded5a1a175edcd41b14d5319
+  dep uucp
+  dep uutf
+  wrapped false
+  license "ISC"
+  export Uuseg
+  export Uuseg_string
+  file uuseg_base.ml <= src/uuseg_base.ml
+  file uuseg_base.mli <= src/uuseg_base.mli
+  file uuseg_buf.ml <= src/uuseg_buf.ml
+  file uuseg_buf.mli <= src/uuseg_buf.mli
+  file uuseg_grapheme_cluster.ml <= src/uuseg_grapheme_cluster.ml
+  file uuseg_grapheme_cluster.mli <= src/uuseg_grapheme_cluster.mli
+  file uuseg_word.ml <= src/uuseg_word.ml
+  file uuseg_word.mli <= src/uuseg_word.mli
+  file uuseg_sentence.ml <= src/uuseg_sentence.ml
+  file uuseg_sentence.mli <= src/uuseg_sentence.mli
+  file uuseg_line_break.ml <= src/uuseg_line_break.ml
+  file uuseg_line_break.mli <= src/uuseg_line_break.mli
+  file uuseg.ml <= src/uuseg.ml
+  file uuseg.mli <= src/uuseg.mli
+  file uuseg_string.ml <= src/uuseg_string.ml
+  file uuseg_string.mli <= src/uuseg_string.mli
 pkg uutf 1.0.4
   url https://erratique.ch/software/uutf/releases/uutf-1.0.4.tbz
   sha256 a7a578e6af9149a8894e18e3b4759c8565937a69c6c9ace7a30bbf0484619ca8
