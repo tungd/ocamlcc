@@ -83,6 +83,10 @@ Close a descriptor after every source attached to it has acknowledged
 cancellation. The pipe test sends a payload between read and write sources
 and closes both descriptors in their cancellation handlers.
 
+Vnode sources notify after registration and when a file changes. The registration
+callback lets a reader catch up on writes made before the kernel watch was active.
+The fixture writes after registration and closes the descriptor after cancellation.
+
 Signal sources share an ignored POSIX disposition while they are active and
 restore the previous disposition after the last cancellation, if the
 disposition is still ignored. The smoke test receives both SIGUSR1 and

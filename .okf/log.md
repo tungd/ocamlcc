@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-28 (codex/1) — Add Dispatch vnode sources for registration, writes, and replacement of observed files. [Package catalog](/concepts/package-catalog.md#dispatch-queues-on-macos)
+
 - 2026-11-28 (codex/1) — Add absolute wall-clock timers to Dispatch for calendar deadlines. [Package catalog](/concepts/package-catalog.md#dispatch-queues-on-macos)
 
 - 2026-11-28 (codex/1) — Keep the original easy handle alive until libcurl Multi reports completion or detaches it. [Package catalog](/concepts/package-catalog.md#libcurl-transport-options)

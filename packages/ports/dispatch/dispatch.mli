@@ -36,6 +36,13 @@ module Source : sig
   val write :
     queue -> Unix.file_descr -> ?on_cancel:(unit -> unit) -> (int -> unit) -> t
 
+  (** Watch the file associated with a descriptor. The callback runs once
+      after registration and again on writes, extension, rename, deletion or
+      revocation. Callers watching a path can check its identity on each
+      callback. Keep the descriptor open until [on_cancel]. *)
+  val vnode :
+    queue -> Unix.file_descr -> ?on_cancel:(unit -> unit) -> (unit -> unit) -> t
+
   (** Watch an OCaml signal. Its POSIX disposition is ignored while any
       source owns it. The event handler receives the number of deliveries
       since its last callback. *)

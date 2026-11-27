@@ -56,6 +56,9 @@ module Source = struct
     queue -> Unix.file_descr -> bool -> (int -> unit) -> (unit -> unit) -> t option =
     "ocaml_dispatch_fd"
 
+  external make_vnode : queue -> Unix.file_descr -> (int -> unit) -> (unit -> unit) -> t option =
+    "ocaml_dispatch_vnode"
+
   external make_signal :
     queue -> int -> (int -> unit) -> (unit -> unit) -> t option =
     "ocaml_dispatch_signal"
@@ -76,6 +79,9 @@ module Source = struct
 
   let write queue fd ?(on_cancel = ignore) callback =
     prepare "Dispatch.Source.write" (make_fd queue fd true callback on_cancel)
+
+  let vnode queue fd ?(on_cancel = ignore) callback =
+    prepare "Dispatch.Source.vnode" (make_vnode queue fd (fun _ -> callback ()) on_cancel)
 
   let signal queue number ?(on_cancel = ignore) callback =
     prepare "Dispatch.Source.signal"

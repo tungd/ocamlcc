@@ -305,6 +305,14 @@ static void source_event(void *context)
         cancel_source(source);
 }
 
+static void source_registered(void *context)
+{
+    struct source *source = context;
+    int entered = enter_callback();
+    invoke_callback(source->event, 1);
+    leave_callback(entered);
+}
+
 static void source_cancelled(void *context)
 {
     struct source *source = context;
@@ -325,6 +333,7 @@ static void source_disposed(void *context)
 }
 
 static int64_t activate_source(dispatch_source_t native, bool one_shot, int signal,
+                               bool notify_registered,
                                int64_t event, int64_t on_cancel)
 {
     struct source *source = calloc(1, sizeof *source);
@@ -338,16 +347,18 @@ static int64_t activate_source(dispatch_source_t native, bool one_shot, int sign
 
     dispatch_set_context(native, source);
     dispatch_source_set_event_handler_f(native, source_event);
+    if (notify_registered)
+        dispatch_source_set_registration_handler_f(native, source_registered);
     dispatch_source_set_cancel_handler_f(native, source_cancelled);
     dispatch_set_finalizer_f(native, source_disposed);
     dispatch_activate(native);
     return box_pointer(source);
 }
 
-static int64_t source_option(dispatch_source_t native, int signal,
+static int64_t source_option(dispatch_source_t native, int signal, bool notify_registered,
                              int64_t event, int64_t on_cancel)
 {
-    ml_value handle = activate_source(native, false, signal, event, on_cancel);
+    ml_value handle = activate_source(native, false, signal, notify_registered, event, on_cancel);
 #ifdef OCAMLCC_DISPATCH_STOCK
     CAMLparam1(handle);
     ml_value some = caml_alloc_small(1, 0);
@@ -372,7 +383,22 @@ ml_value ocaml_dispatch_fd(ml_value queue, ml_value fd, ml_value writable,
         dispatch_source_create(type, (uintptr_t)descriptor, 0, queue_value(queue));
     if (native == NULL)
         return 1;
-    return source_option(native, 0, event, on_cancel);
+    return source_option(native, 0, false, event, on_cancel);
+}
+
+ml_value ocaml_dispatch_vnode(ml_value queue, ml_value fd,
+                               ml_value event, ml_value on_cancel)
+{
+    int64_t descriptor = immediate(fd);
+    if (descriptor < 0)
+        return 1;
+    unsigned long mask = DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND
+        | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_REVOKE;
+    dispatch_source_t native = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)descriptor, mask, queue_value(queue));
+    if (native == NULL)
+        return 1;
+    return source_option(native, 0, true, event, on_cancel);
 }
 
 ml_value ocaml_dispatch_signal(ml_value queue, ml_value number,
@@ -387,7 +413,7 @@ ml_value ocaml_dispatch_signal(ml_value queue, ml_value number,
         release_signal((int)signal);
         return 1;
     }
-    return source_option(native, (int)signal, event, on_cancel);
+    return source_option(native, (int)signal, false, event, on_cancel);
 }
 
 static dispatch_source_t create_timer(ml_value queue)
@@ -409,7 +435,7 @@ ml_value ocaml_dispatch_timer(ml_value queue, ml_value interval, ml_value leeway
     dispatch_source_set_timer(native, dispatch_time(DISPATCH_TIME_NOW, ns),
                               one_shot ? DISPATCH_TIME_FOREVER : (uint64_t)ns,
                               tolerance);
-    return activate_source(native, one_shot, 0, event, on_cancel);
+    return activate_source(native, one_shot, 0, false, event, on_cancel);
 }
 
 ml_value ocaml_dispatch_timer_bytecode(ml_value *arguments, int argc)
@@ -430,7 +456,7 @@ ml_value ocaml_dispatch_wall_timer(ml_value queue, ml_value deadline,
     };
     dispatch_source_set_timer(native, dispatch_walltime(&at, 0),
                               DISPATCH_TIME_FOREVER, 0);
-    return activate_source(native, true, 0, event, on_cancel);
+    return activate_source(native, true, 0, false, event, on_cancel);
 }
 
 ml_value ocaml_dispatch_source_cancel(ml_value value)

@@ -53,6 +53,28 @@ let test_wall_timer () =
   assert (Option.get !fired >= deadline -. 0.001);
   Option.iter Dispatch.Source.cancel !timer
 
+let test_vnode () =
+  let path = Filename.temp_file "dispatch-vnode" ".log" in
+  let fd = Unix.openfile path [Unix.O_RDWR; Unix.O_CLOEXEC] 0 in
+  let queue = Dispatch.Queue.create Utility in
+  let source = ref None in
+  let seen = ref false in
+  Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+      Dispatch.run_until_stopped (fun stop ->
+          Dispatch.async queue (fun () ->
+            source := Some (Dispatch.Source.vnode queue fd
+              ~on_cancel:(fun () -> Unix.close fd; Dispatch.stop stop)
+              (fun () ->
+                if (Unix.stat path).Unix.st_size = 0 then
+                  ignore (Unix.single_write_substring fd "x" 0 1)
+                else begin
+                  seen := true;
+                  Option.iter Dispatch.Source.cancel !source
+                end)));
+          Dispatch.after_ns queue 2_000_000_000L (fun () ->
+              Option.iter Dispatch.Source.cancel !source));
+      assert !seen)
+
 let test_pipe () =
   let input, output = Unix.pipe () in
   let queue = Dispatch.Queue.create Utility in
@@ -143,6 +165,7 @@ let () =
   test_serial_queue ();
   test_timers ();
   test_wall_timer ();
+  test_vnode ();
   test_pipe ();
   test_signals ();
   test_completed_callback_releases_capture ();
