@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 timeout_cmd=$(command -v timeout || command -v gtimeout)
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 bundle=$1
 case "$bundle" in /*) ;; *) bundle="$PWD/$bundle";; esac
 work=$2
@@ -60,4 +61,7 @@ grep -Fq "$prefix/lib/occ/rt/libocamlrt_st.a" "$work/occ-single-thread.log"
 run source-build occ build --cc cc lowlevel.ml -o source
 run source ./source
 test "$(cat "$work/source.log")" = 42
+run add-local ocpkg add tree_sitter_json
+cp "$here/tree_sitter_smoke.ml" src/main.ml
+run tree-sitter-smoke ocpkg run -j 1
 printf 'status=passed bundle=%s receipt=%s\n' "$bundle" "$work/receipt.txt" | tee -a "$work/receipt.txt"

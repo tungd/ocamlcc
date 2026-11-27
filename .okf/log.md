@@ -44,6 +44,8 @@
 
 - 2026-11-27 (codex/1) — Integrate the tested macOS Dispatch package into the default catalog for the AutoAgent and Atlas migration. [Package catalog](/concepts/package-catalog.md#dispatch-queues-on-macos)
 
+- 2026-11-27 (codex/1) — Corrected Tree-sitter's boxed handle accessors, added an ocpkg JSON grammar regression, cataloged Mirage Crypto's EC and Unix RNG packages, and included all local ports in the toolchain bundle.
+
 - 2026-11-27 (antigravity/1) — Fix the underlying `Saturn.Work_stealing_deque` cross-domain `tab` reallocation race by storing `tab` in `Stdlib.Atomic.t` (`caml_atomic_load_field` / `caml_atomic_exchange_field` synchronize pointer retain against release across `realloc`), wire `ninja ocpkg_saturn_ws_deque`, and expand `ninja ocpkg_domainslib` to cover `Task` lifecycle/error contracts, `parallel_for_reduce`, `parallel_scan`, `parallel_find`, cooperative `num_domains:0` `Fiber` I/O, and `Chan` while keeping Domainslib's Fiber+FIFO pool (`packages/ports/domainslib/STEALING-RACE.md`). See [Domainslib task pools](/concepts/package-catalog.md#domainslib-task-pools).
 
 - 2026-11-27 (codex/1) — Replace the Domainslib port's work-stealing path with an opt-in hosted FIFO worker pool. Started tasks stay on one Fiber scheduler; tests cover parallel work, blocking and cooperative I/O, nested waits, and zero-worker execution. See [Domainslib task pools](/concepts/package-catalog.md#domainslib-task-pools).

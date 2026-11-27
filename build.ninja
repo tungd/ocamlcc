@@ -683,7 +683,7 @@ rule dist_bundle
   description = PACKAGE occ toolchain
   pool = console
 
-build dist: dist_bundle tools/dist.sh packages/snapshots/default.snap packages/ports/arc-unix/unix.ml packages/ports/arc-unix/unix.mli packages/ports/arc-unix/unix_stubs.c packages/ports/crunch-unix/unix.ml packages/ports/crunch-unix/unix.mli packages/ports/crunch-unix/unix_stubs.c vendor/qbe/LICENSE vendor/ocaml-stdlib/LICENSE | toolchain
+build dist: dist_bundle tools/dist.sh packages/snapshots/default.snap packages/ports vendor/qbe/LICENSE vendor/ocaml-stdlib/LICENSE | toolchain
 
 rule install_toolchain
   command = sh tools/dist.sh --install "$${DESTDIR:-}$${PREFIX:-/usr/local}"
@@ -737,9 +737,9 @@ build ocpkg_dispatch: run_ocpkg_package_smoke tests/ocpkg/package_smoke.sh tests
   package = dispatch
   extra_packages = arc-unix
 
-build ocpkg_mirage_ec: run_ocpkg_test tests/ocpkg/mirage_ec.sh | tests/ocpkg/mirage_ec_smoke.ml $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
-
 build ocpkg_catalog: run_ocpkg_test tests/ocpkg/catalog_daily.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
+
+build ocpkg_mirage_ec: run_ocpkg_test tests/ocpkg/mirage_ec.sh | tests/ocpkg/mirage_ec_smoke.ml $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
 
 rule run_ocpkg_mirage
   command = sh $in $builddir/bin/ocpkg "$$MIRAGE_CRYPTO_SOURCE"
@@ -761,4 +761,4 @@ rule run_dist_smoke
   description = TEST relocated distribution
   pool = console
 
-build dist_smoke: run_dist_smoke tests/ocpkg/dist_smoke.sh | dist
+build dist_smoke: run_dist_smoke tests/ocpkg/dist_smoke.sh | tests/ocpkg/tree_sitter_smoke.ml dist

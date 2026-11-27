@@ -4,7 +4,7 @@ title: Native package catalog and workspace builder
 description: Pinned package metadata, verified vendoring, offline incremental compilation, and the Crunch integration.
 status: draft
 tags: [packages, supply-chain, build-cache, compatibility]
-generated: { by: antigravity/1, at: 2026-11-27T10:28:00Z }
+generated: { by: codex/1, at: 2026-11-27T12:05:56Z }
 sources:
   - id: user-design
     resource: conversation:ocamlcc-package-companion-2026-11-18
@@ -399,6 +399,19 @@ comparisons, and the Ptime suites and API examples. The assertion-adapter
 negative controls passed. See
 `packages/evidence/non-lwt-macos-arm64.md` for every check and the explicit
 upstream test-framework adaptation. No package or upstream test body was edited.
+
+## Native port regression tests
+
+The tree-sitter port and its JSON grammar are exercised together by
+`ninja -j1 ocpkg_tree_sitter`. The smoke covers language metadata, parsing,
+and query-based highlighting through both wrapped package interfaces.
+The relocated toolchain smoke exercises the same check after vendoring from
+the bundle's local ports.
+
+The default snapshot includes the Mirage Crypto 2.4.1 core, EC, and RNG
+packages. The Unix RNG ports Tterm's leaf-call adapter for OS entropy.
+`ninja -j1 ocpkg_mirage_ec` covers the Unix RNG and P-256 key generation,
+public-key serialization, signing and verification.
 
 ## Tree-sitter ARC handle regression
 
