@@ -61,6 +61,7 @@ type tm = {
 }
 
 val localtime : float -> tm
+val mktime : tm -> float * tm
 
 module Open_flag : sig
   type t =

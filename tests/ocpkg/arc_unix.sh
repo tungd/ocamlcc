@@ -427,6 +427,20 @@ let test_process_channels () =
   let calendar = Unix.localtime (Unix.time ()) in
   assert (calendar.Unix.tm_mon >= 0 && calendar.Unix.tm_mon <= 11)
 
+let test_local_calendar () =
+  Unix.putenv "TZ" "UTC0";
+  let epoch = Unix.localtime 0. in
+  let before_epoch =
+    { epoch with tm_year = 69; tm_mon = 11; tm_mday = 31;
+                 tm_hour = 23; tm_min = 59; tm_sec = 59; tm_isdst = true }
+  in
+  let seconds, normalized = Unix.mktime before_epoch in
+  assert (seconds = -1.);
+  assert (normalized = Unix.localtime seconds);
+  let seconds, normalized = Unix.mktime { epoch with tm_mday = 32 } in
+  assert (seconds = 31. *. 86400.);
+  assert (normalized.tm_mon = 1 && normalized.tm_mday = 1)
+
 let () =
   let reader, writer = Unix.pipe ~cloexec:true () in
   assert (cloexec reader && cloexec writer);
@@ -464,6 +478,8 @@ let () =
   print_endline "ARC Unix subprocesses: PASS";
   test_process_channels ();
   print_endline "ARC Unix process channels and local clock: PASS";
+  test_local_calendar ();
+  print_endline "ARC Unix local calendar normalization: PASS";
   test_signal_events ()
 ML
 system=$(uname -s)

@@ -405,9 +405,11 @@ type tm = {
 }
 
 external localtime_native : float -> (tm, int) result = "arc_unix_localtime"
+external mktime_native : tm -> (float * tm, int) result = "arc_unix_mktime"
 external gethostname_native : unit -> (string, int) result = "arc_unix_gethostname"
 
 let localtime seconds = get "localtime" (localtime_native seconds)
+let mktime calendar = get "mktime" (mktime_native calendar)
 let gethostname () = get "gethostname" (gethostname_native ())
 
 external getpid : unit -> int = "arc_unix_getpid"

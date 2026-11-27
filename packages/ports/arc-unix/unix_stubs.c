@@ -670,6 +670,21 @@ value arc_unix_gethostname(value unit)
     return boxed(0, text(hostname));
 }
 
+static value calendar_value(const struct tm *calendar)
+{
+    value *fields = arc_alloc(0, 9, 9 * sizeof *fields);
+    fields[0] = integer(calendar->tm_sec);
+    fields[1] = integer(calendar->tm_min);
+    fields[2] = integer(calendar->tm_hour);
+    fields[3] = integer(calendar->tm_mday);
+    fields[4] = integer(calendar->tm_mon);
+    fields[5] = integer(calendar->tm_year);
+    fields[6] = integer(calendar->tm_wday);
+    fields[7] = integer(calendar->tm_yday);
+    fields[8] = integer(calendar->tm_isdst > 0);
+    return (value)(uintptr_t)fields;
+}
+
 value arc_unix_localtime(value timestamp)
 {
     double seconds = floor(*(const double *)(uintptr_t)timestamp);
@@ -684,17 +699,31 @@ value arc_unix_localtime(value timestamp)
     errno = 0;
     if (localtime_r(&clock, &calendar) == NULL)
         return boxed(1, integer(errno != 0 ? errno : EOVERFLOW));
-    value *fields = arc_alloc(0, 9, 9 * sizeof *fields);
-    fields[0] = integer(calendar.tm_sec);
-    fields[1] = integer(calendar.tm_min);
-    fields[2] = integer(calendar.tm_hour);
-    fields[3] = integer(calendar.tm_mday);
-    fields[4] = integer(calendar.tm_mon);
-    fields[5] = integer(calendar.tm_year);
-    fields[6] = integer(calendar.tm_wday);
-    fields[7] = integer(calendar.tm_yday);
-    fields[8] = integer(calendar.tm_isdst > 0);
-    return boxed(0, (value)(uintptr_t)fields);
+    return boxed(0, calendar_value(&calendar));
+}
+
+value arc_unix_mktime(value timestamp)
+{
+    const value *fields = (const value *)(uintptr_t)timestamp;
+    for (size_t i = 0; i < 6; ++i) {
+        int64_t field = fields[i] >> 1;
+        if (field < INT_MIN || field > INT_MAX)
+            return boxed(1, integer(EOVERFLOW));
+    }
+    struct tm calendar = {
+        .tm_sec = number(fields[0]),
+        .tm_min = number(fields[1]),
+        .tm_hour = number(fields[2]),
+        .tm_mday = number(fields[3]),
+        .tm_mon = number(fields[4]),
+        .tm_year = number(fields[5]),
+        .tm_isdst = -1,
+    };
+    errno = 0;
+    time_t seconds = mktime(&calendar);
+    if (seconds == (time_t)-1 && errno != 0)
+        return boxed(1, integer(errno));
+    return boxed(0, pair(0, ocamlcc_alloc_float((double)seconds), calendar_value(&calendar)));
 }
 
 /* Indices are the negated Sys.sig* constants. Zero means unavailable. */

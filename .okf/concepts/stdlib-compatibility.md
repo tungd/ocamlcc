@@ -364,3 +364,9 @@ All 72 interfaces and implementations compile, and all 11 API fixtures pass on s
 # After allocation-driven finalizer delivery
 
 On the same macOS arm64 toolchain, all 72 modules compile and all 119 upstream files retain their previous status. The 11 repository fixtures pass on both compilers. The finalizer fixture runs an alarm from a loop with no explicit collection, suppresses it after deletion, and catches a last-finalizer exception during tail recursion. It also passes linked against the ASan/UBSan runtime.
+
+## ARC Unix local calendar conversion
+
+`Unix.mktime` converts local calendar fields through libc and returns the
+normalized calendar. Both ARC modes verify date overflow normalization and
+the valid timestamp one second before the epoch.
