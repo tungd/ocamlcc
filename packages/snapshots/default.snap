@@ -899,6 +899,68 @@ pkg toffee 0.1.0
   file track_sizing_function.mli <= track_sizing_function.mli
   file tree.ml <= tree.ml
   file tree.mli <= tree.mli
+pkg tree_sitter 0.1.0
+  local ports/tree_sitter
+  tree 3be71bbbd26a3fee4a4e28ef4ef1c3a38d7e3b8bf2c4d448ee3a72c5650da137
+  wrapped Tree_sitter
+  export Tree_sitter
+  license "MIT"
+  file alloc.h <= alloc.h
+  file alloc_impl.h <= alloc_impl.h
+  file api.h <= api.h
+  file array.h <= array.h
+  file atomic.h <= atomic.h
+  file clock.h <= clock.h
+  file endian.h <= endian.h
+  file error_costs.h <= error_costs.h
+  file get_changed_ranges.h <= get_changed_ranges.h
+  file get_changed_ranges_impl.h <= get_changed_ranges_impl.h
+  file host.h <= host.h
+  file language.h <= language.h
+  file language_impl.h <= language_impl.h
+  file length.h <= length.h
+  file lexer.h <= lexer.h
+  file lexer_impl.h <= lexer_impl.h
+  file lib_impl.h <= lib_impl.h
+  file node_impl.h <= node_impl.h
+  file parser.h <= parser.h
+  file parser_impl.h <= parser_impl.h
+  file point.h <= point.h
+  file query_impl.h <= query_impl.h
+  file reduce_action.h <= reduce_action.h
+  file reusable_node.h <= reusable_node.h
+  file stack.h <= stack.h
+  file stack_impl.h <= stack_impl.h
+  file subtree.h <= subtree.h
+  file subtree_impl.h <= subtree_impl.h
+  file tree.h <= tree.h
+  file tree_cursor.h <= tree_cursor.h
+  file tree_cursor_impl.h <= tree_cursor_impl.h
+  file tree_impl.h <= tree_impl.h
+  file tree_sitter.ml <= tree_sitter.ml
+  file tree_sitter.mli <= tree_sitter.mli
+  file tree_sitter_runtime.c <= tree_sitter_runtime.c
+  file tree_sitter_stubs.c <= tree_sitter_stubs.c
+  file ts_assert.h <= ts_assert.h
+  file unicode.h <= unicode.h
+  file wasm_store.h <= wasm_store.h
+  file wasm_store_impl.h <= wasm_store_impl.h
+pkg tree_sitter_json 0.1.0
+  dep tree_sitter
+  local ports/tree_sitter_json
+  tree f74d995aa223bce2115ec632a64b8ba3dc200755c9e1677e4894e2f29ce62c69
+  wrapped Tree_sitter_json
+  export Tree_sitter_json
+  license "MIT"
+  file alloc.h <= alloc.h
+  file api.h <= api.h
+  file array.h <= array.h
+  file endian.h <= endian.h
+  file parser.c <= parser.c
+  file parser.h <= parser.h
+  file tree_sitter_json.ml <= tree_sitter_json.ml
+  file tree_sitter_json.mli <= tree_sitter_json.mli
+  file tree_sitter_json_stubs.c <= tree_sitter_json_stubs.c
 pkg tyxml 4.6.0
   dep re
   dep uutf
