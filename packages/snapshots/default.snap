@@ -317,6 +317,17 @@ pkg crunch-unix 0.1
   file unix.mli <= unix.mli
   file unix_stubs.c <= unix_stubs.c
 
+pkg curl 0.10.0
+  dep arc-unix
+  local ports/curl
+  tree 68751febe866108a1f71996ea5803b3f60b636de584a50f6bb347ac95fc46c83
+  ldflag -lcurl
+  wrapped Curl
+  export Curl
+  license "MIT"
+  file curl.ml <= curl.ml
+  file curl.mli <= curl.mli
+  file curl_helper.c <= curl_helper.c
 pkg digestif 1.3.1
   dep eqaf
   local ports/digestif

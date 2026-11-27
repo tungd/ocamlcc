@@ -152,6 +152,8 @@ void    ocamlcc_exit_val(int64_t val) __attribute__((noreturn));
 
 int64_t ocamlcc_alloc_float(double d);
 void ocamlcc_store_boxed_float(int64_t *slot, double value);
+int64_t ocamlcc_ba_uint8_copy(const void *data, uint64_t len);
+
 int64_t ocamlcc_alloc_custom(uint32_t kind, uint64_t bits);
 
 /* Named values: the OCaml side registers through the stdlib's

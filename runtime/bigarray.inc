@@ -203,6 +203,21 @@ OcamlccBigarrayView *ocamlcc_bigarray_view_import(const OcamlccBigarrayInfo *src
     return a;
 }
 
+/* Copy a foreign byte buffer into a fresh uint8 1-d bigarray (the
+   C_STUB-facing equivalent of Bigarray.create + blit). */
+int64_t ocamlcc_ba_uint8_copy(const void *data, uintnat len)
+{
+    ArcBigarrayBuffer *b = ba_backing();
+    b->owner = NULL;
+    b->bytes = len ? len : 1;
+    b->data = pal_page_alloc(b->bytes);
+    if (b->data == NULL) pal_abort();
+    if (len) pal_memcpy(b->data, data, len);
+    int64_t dims[1] = {(int64_t)len};
+    /* kind 3 = int8_unsigned, layout 0 = C layout */
+    return (int64_t)(uintptr_t)ba_wrap(b, b->data, 3, 0, 1, dims);
+}
+
 int64_t caml_ba_create(int64_t kind, int64_t layout, int64_t dimensions)
 {
     int n = arr_len_of(dimensions), k = kind >> 1, l = layout >> 1;
