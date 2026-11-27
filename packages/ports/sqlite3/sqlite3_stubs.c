@@ -772,7 +772,7 @@ typedef struct callback_with_exn {
 static inline int exec_callback(void *cbx_, int num_columns, char **row,
                                 char **header) {
   callback_with_exn *cbx = cbx_;
-  value v_row, v_header, v_ret;
+  value v_row, v_header;
 
 
   v_row = copy_string_option_array((const char **)row, num_columns);
@@ -780,8 +780,7 @@ static inline int exec_callback(void *cbx_, int num_columns, char **row,
   v_header = safe_copy_header_strings((const char **)header, num_columns);
 
   {
-    value args = caml_alloc_2(v_row, v_header);
-    v_ret = ocamlcc_apply1(*cbx->cbp, args);
+    (void)ocamlcc_apply2(*cbx->cbp, v_row, v_header);
     value exn = ocamlcc_get_exn();
     if (exn != 0) {
       ocamlcc_set_exn(0);
@@ -882,7 +881,7 @@ value ocaml_sqlite3_exec_no_headers(value v_db, value v_cb,
 static inline int exec_not_null_callback(void *cbx_, int num_columns,
                                          char **row, char **header) {
   callback_with_exn *cbx = cbx_;
-  value v_row, v_header, v_ret;
+  value v_row, v_header;
 
 
   v_row = copy_not_null_string_array((const char **)row, num_columns);
@@ -894,8 +893,7 @@ static inline int exec_not_null_callback(void *cbx_, int num_columns,
   v_header = safe_copy_header_strings((const char **)header, num_columns);
 
   {
-    value args = caml_alloc_2(v_row, v_header);
-    v_ret = ocamlcc_apply1(*cbx->cbp, args);
+    (void)ocamlcc_apply2(*cbx->cbp, v_row, v_header);
     value exn = ocamlcc_get_exn();
     if (exn != 0) {
       ocamlcc_set_exn(0);

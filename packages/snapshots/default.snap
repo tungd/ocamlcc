@@ -1004,7 +1004,7 @@ pkg saturn 1.0.0
   file bounded_queue_unsafe.mli <= bounded_queue_unsafe.mli
 pkg sqlite3 5.4.2
   local ports/sqlite3
-  tree f2f7158e0530b44138fec018a5e7a44f01ad9583bd60b5238eb917b5ae6292dd
+  tree caf854e0115d8eb67cc1ff853c27f6c8ba9fe45453363beecc35583c8c8a4bef
   ldflag -lsqlite3
   wrapped Sqlite3
   export Sqlite3

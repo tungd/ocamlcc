@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-27 (codex/1) — Deliver SQLite row and header arguments to ARC callbacks and verify both nullable and non-null rows. [SQLite port](../packages/ports/sqlite3/README.md)
+
 - 2026-11-27 (codex/1) — Package Mirage Crypto in the default catalog and stage the pinned WebAuthn dependency overlay. [Package catalog](/concepts/package-catalog.md#webauthn-dependency-overlay)
 
 - 2026-11-27 (codex/1) — Verify ARC Unix child channels, local clock and socket options for AutoAgent and Atlas. [Stdlib compatibility](/concepts/stdlib-compatibility.md)

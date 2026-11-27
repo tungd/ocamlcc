@@ -23,4 +23,7 @@ ARC adaptations in the stub:
   externals bind to the _bc entry points, which take and return tagged
   values.
 
+Row callbacks receive the row and headers as separate OCaml arguments.
+The callback regression is `ninja -j1 ocpkg_sqlite3_callbacks`.
+
 Links the system SQLite3 library (ldflag -lsqlite3).

@@ -708,7 +708,8 @@ build ocpkg_parallel_progress: run_ocpkg_test tests/ocpkg/parallel_progress.sh |
 build ocpkg_debug_release: run_ocpkg_test tests/ocpkg/debug_release.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
 build ocpkg_domainslib: run_ocpkg_test tests/ocpkg/domainslib.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a $builddir/rt-single/libocamlrt_st.a packages/snapshots/default.snap
 build ocpkg_saturn_ws_deque: run_ocpkg_test tests/ocpkg/saturn_ws_deque.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
-build ocpkg_test: phony ocpkg_native_cli ocpkg_workspace_incremental ocpkg_wrapped_packages ocpkg_publish ocpkg_native_library ocpkg_arc_unix ocpkg_threads ocpkg_parallel_progress ocpkg_debug_release ocpkg_domainslib ocpkg_saturn_ws_deque
+build ocpkg_sqlite3_callbacks: run_ocpkg_test tests/ocpkg/sqlite3_callbacks.sh | tests/ocpkg/sqlite3_callbacks.ml $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
+build ocpkg_test: phony ocpkg_native_cli ocpkg_workspace_incremental ocpkg_wrapped_packages ocpkg_publish ocpkg_native_library ocpkg_arc_unix ocpkg_threads ocpkg_parallel_progress ocpkg_debug_release ocpkg_domainslib ocpkg_saturn_ws_deque ocpkg_sqlite3_callbacks
 
 rule run_ocpkg_package_smoke
   command = sh tests/ocpkg/package_smoke.sh $builddir/bin/ocpkg $package $extra_packages
