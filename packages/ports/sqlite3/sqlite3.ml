@@ -572,12 +572,15 @@ end
 
 (* Initialisation *)
 
-external init : unit -> unit = "ocaml_sqlite3_init"
+external init : exn -> exn -> exn -> unit = "ocaml_sqlite3_init"
 external cleanup : unit -> unit = "ocaml_sqlite3_cleanup"
 
 let () =
-  Callback.register_exception "Sqlite3.InternalError" (InternalError "");
-  Callback.register_exception "Sqlite3.Error" (Error "");
-  Callback.register_exception "Sqlite3.RangeError" (RangeError (0, 0));
+  let internal_error = InternalError "" in
+  let error = Error "" in
+  let range_error = RangeError (0, 0) in
+  Callback.register_exception "Sqlite3.InternalError" internal_error;
+  Callback.register_exception "Sqlite3.Error" error;
+  Callback.register_exception "Sqlite3.RangeError" range_error;
   at_exit cleanup;
-  init ()
+  init internal_error error range_error

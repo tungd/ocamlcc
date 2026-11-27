@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-28 (codex/1) — Raise typed SQLite preparation errors and prepare each statement once. [Package catalog](/concepts/package-catalog.md#sqlite-row-callbacks)
+
 - 2026-11-28 (codex/1) — Add Dispatch vnode sources for registration, writes, and replacement of observed files. [Package catalog](/concepts/package-catalog.md#dispatch-queues-on-macos)
 
 - 2026-11-28 (codex/1) — Add absolute wall-clock timers to Dispatch for calendar deadlines. [Package catalog](/concepts/package-catalog.md#dispatch-queues-on-macos)

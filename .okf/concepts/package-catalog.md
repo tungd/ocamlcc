@@ -106,6 +106,8 @@ ARM64. LeakSanitizer was disabled in that run.
 The SQLite port supplies nullable and non-null row values and column headers
 as separate OCaml arguments. `ninja -j1 ocpkg_sqlite3_callbacks` exercises
 both callback forms against the system SQLite library.
+It also covers failed and empty SQL preparation, preparation of remaining
+SQL, and normal execution after a preparation error.
 
 # WebAuthn dependency overlay
 

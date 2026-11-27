@@ -358,9 +358,9 @@ static inline void maybe_raise_user_exception(int rc) {
 
 /* Exceptions */
 
-static const value *ocaml_sqlite3_InternalError = NULL;
-static const value *ocaml_sqlite3_Error = NULL;
-static const value *ocaml_sqlite3_RangeError = NULL;
+static value ocaml_sqlite3_InternalError;
+static value ocaml_sqlite3_Error;
+static value ocaml_sqlite3_RangeError;
 
 static inline void raise_with_two_args(value v_tag, value v_arg1,
                                        value v_arg2) {
@@ -377,19 +377,18 @@ static inline void raise_sqlite3_InternalError(char *msg);
 static inline void caml_raise_with_string(value tag, const char *msg) {
   value text = caml_copy_string(msg);
   value *blk = (value *)(uintptr_t)arc_alloc(0u, 2u, 16u);
-  blk[0] = tag;
-  arc_retain_val(text);
+  Store_field((value)(uintptr_t)blk, 0, tag);
   blk[1] = text;
   ocamlcc_set_exn((int64_t)(uintptr_t)blk);
 }
 
 static inline void raise_sqlite3_InternalError(char *msg) {
-  caml_raise_with_string(*ocaml_sqlite3_InternalError, msg);
+  caml_raise_with_string(ocaml_sqlite3_InternalError, msg);
 }
 
 static inline void range_check(int v, int max) {
   if (v < 0 || v >= max)
-    raise_with_two_args(*ocaml_sqlite3_RangeError, Val_int(v), Val_int(max));
+    raise_with_two_args(ocaml_sqlite3_RangeError, Val_int(v), Val_int(max));
 }
 
  static void raise_sqlite3_Error(const char *fmt,
@@ -403,7 +402,7 @@ static void raise_sqlite3_Error(const char *fmt, ...) {
   vsnprintf(buf, sizeof buf, fmt, args);
   va_end(args);
 
-  caml_raise_with_string(*ocaml_sqlite3_Error, buf);
+  caml_raise_with_string(ocaml_sqlite3_Error, buf);
 }
 
 static void raise_sqlite3_misuse_db(db_wrap *dbw, const char *fmt, ...) {
@@ -439,7 +438,7 @@ static void raise_sqlite3_misuse_stmt(const char *fmt, ...) {
   vsnprintf(buf, sizeof buf, fmt, args);
   va_end(args);
 
-  caml_raise_with_string(*ocaml_sqlite3_Error, buf);
+  caml_raise_with_string(ocaml_sqlite3_Error, buf);
 }
 
 static inline void check_stmt(stmt_wrap *stw, char *loc) {
@@ -455,10 +454,14 @@ static inline stmt_wrap *safe_get_stmtw(char *loc, value v_stmt) {
 
 /* Initialization */
 
-value ocaml_sqlite3_init(value __unused v_unit) {
-  ocaml_sqlite3_InternalError = caml_named_value("Sqlite3.InternalError");
-  ocaml_sqlite3_Error = caml_named_value("Sqlite3.Error");
-  ocaml_sqlite3_RangeError = caml_named_value("Sqlite3.RangeError");
+value ocaml_sqlite3_init(value internal_error, value error, value range_error) {
+  /* Each exception argument has a payload. Its first field is the constructor. */
+  ocaml_sqlite3_InternalError = Field(internal_error, 0);
+  ocaml_sqlite3_Error = Field(error, 0);
+  ocaml_sqlite3_RangeError = Field(range_error, 0);
+  arc_retain_val(ocaml_sqlite3_InternalError);
+  arc_retain_val(ocaml_sqlite3_Error);
+  arc_retain_val(ocaml_sqlite3_RangeError);
   pthread_key_create(&user_exception_key, destroy_user_exception);
   return Val_unit;
 }
@@ -1013,6 +1016,7 @@ static inline value prepare_it(db_wrap *dbw, const char *sql, int sql_len,
     free(stmtw->sql);
     free(stmtw);
     raise_sqlite3_current(dbw->db, loc);
+    return Val_unit;
   }
   if (!stmtw->stmt) {
     char msg[1024];
@@ -1020,6 +1024,7 @@ static inline value prepare_it(db_wrap *dbw, const char *sql, int sql_len,
     free(stmtw->sql);
     free(stmtw);
     raise_sqlite3_Error("%s", msg);
+    return Val_unit;
   }
   atomic_fetch_add(&dbw->ref_count, 1);
 #if SQLITE_STMTSTATUS_MEMUSED
@@ -1055,8 +1060,11 @@ value ocaml_sqlite3_stmt_reset(value v_stmt) {
 value ocaml_sqlite3_prepare(value v_db, value v_sql) {
   const char *loc = "prepare", *sql = String_val(v_sql);
   db_wrap *dbw = Sqlite3_val(v_db);
-  check_db(dbw, loc);
-  { arc_retain_val(prepare_it(dbw, sql, caml_string_length(v_sql), loc)); return prepare_it(dbw, sql, caml_string_length(v_sql), loc); }
+  if (!dbw->db) {
+    check_db(dbw, loc);
+    return Val_unit;
+  }
+  return prepare_it(dbw, sql, caml_string_length(v_sql), loc);
 }
 
 value ocaml_sqlite3_prepare_tail(value v_stmt) {
@@ -1065,9 +1073,14 @@ value ocaml_sqlite3_prepare_tail(value v_stmt) {
   if (stmtw->sql && stmtw->tail && *(stmtw->tail)) {
     db_wrap *dbw = stmtw->db_wrap;
     int tail_len = stmtw->sql_len - (stmtw->tail - stmtw->sql);
-    { arc_retain_val(caml_alloc_some(prepare_it(dbw, stmtw->tail, tail_len, loc))); return caml_alloc_some(prepare_it(dbw, stmtw->tail, tail_len, loc)); }
-  } else
-    { arc_retain_val(Val_none); return Val_none; }
+    value stmt = prepare_it(dbw, stmtw->tail, tail_len, loc);
+    if (stmt == Val_unit)
+      return Val_unit;
+    value some = caml_alloc_some(stmt);
+    arc_release_val(stmt);
+    return some;
+  }
+  return Val_none;
 }
 
 value ocaml_sqlite3_recompile(value v_stmt) {
