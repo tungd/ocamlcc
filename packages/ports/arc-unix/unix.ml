@@ -246,6 +246,7 @@ module Native = struct
   external close : file_descr -> int = "arc_unix_close"
   external openfile : string -> int -> int -> int = "arc_unix_openfile"
   external stat : string -> bool -> (Stats.t, int) result = "arc_unix_stat"
+  external utimes : string -> float -> float -> int = "arc_unix_utimes"
   external fstat : file_descr -> (Stats.t, int) result = "arc_unix_fstat"
   external chmod : string -> int -> int = "arc_unix_chmod"
   external fchmod : file_descr -> int -> int = "arc_unix_fchmod"
@@ -260,6 +261,7 @@ module Native = struct
   external fsync : file_descr -> int = "arc_unix_fsync"
   external lockf : file_descr -> Lock_command.t -> int -> int = "arc_unix_lockf"
   external dup : file_descr -> bool -> int = "arc_unix_dup"
+  external dup2 : file_descr -> file_descr -> bool -> int = "arc_unix_dup2"
   external set_cloexec : file_descr -> bool -> int = "arc_unix_set_cloexec"
   external set_nonblock : file_descr -> bool -> int = "arc_unix_set_nonblock"
   external read : file_descr -> bytes -> int -> int -> int = "arc_unix_read"
@@ -302,6 +304,9 @@ let stderr = 2
 let pipe ?(cloexec = false) () = get "pipe" (Native.pipe cloexec)
 let close fd = ignore (check "close" (Native.close fd))
 let dup ?(cloexec = false) fd = check "dup" (Native.dup fd cloexec)
+let dup2 ?(cloexec = false) source target =
+  ignore (check "dup2" (Native.dup2 source target cloexec))
+
 let set_close_on_exec fd = ignore (check "set_close_on_exec" (Native.set_cloexec fd true))
 let clear_close_on_exec fd = ignore (check "clear_close_on_exec" (Native.set_cloexec fd false))
 
@@ -316,6 +321,10 @@ let path_stat operation follow path =
 let stat = path_stat "stat" true
 let lstat = path_stat "lstat" false
 let fstat fd = get "fstat" (Native.fstat fd)
+
+let utimes path atime mtime =
+  check_path "utimes" path;
+  ignore (check ~argument:path "utimes" (Native.utimes path atime mtime))
 
 let path_status operation call path =
   check_path operation path;

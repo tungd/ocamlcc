@@ -116,6 +116,13 @@ let test_files () =
   let duplicate = Unix.dup ~cloexec:true adopted in
   Unix.close adopted;
   assert (cloexec duplicate);
+  let replaced = Unix.openfile "/dev/null" [Unix.O_WRONLY] 0 in
+  Unix.dup2 ~cloexec:true duplicate replaced;
+  assert (cloexec replaced);
+  Unix.dup2 duplicate replaced;
+  assert (not (cloexec replaced));
+  assert ((Unix.fstat replaced).st_ino = (Unix.fstat duplicate).st_ino);
+  Unix.close replaced;
   Unix.clear_close_on_exec duplicate;
   assert (not (cloexec duplicate));
   Unix.set_close_on_exec duplicate;
@@ -162,6 +169,15 @@ let test_metadata () =
   assert (followed.st_ino = opened.st_ino && followed.st_size = 4);
   assert (Filename.basename (Unix.realpath link) = "after");
   Unix.access second [Unix.R_OK; Unix.F_OK];
+  Unix.utimes second 1234.25 6789.125;
+  let timed = Unix.stat second in
+  assert (timed.st_atime = 1234.25 && timed.st_mtime = 6789.125);
+  Unix.utimes second (-1e-20) 6789.125;
+  assert ((Unix.stat second).st_atime = 0.);
+  let before = Unix.gettimeofday () in
+  Unix.utimes second 0. 0.;
+  let updated = (Unix.stat second).st_mtime in
+  assert (updated >= floor before && updated <= Unix.gettimeofday ());
   Unix.unlink link;
   assert ((Unix.stat second).st_kind = Unix.S_REG);
   Unix.unlink second;

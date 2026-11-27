@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-28 (codex/1) — Add ARC Unix descriptor replacement and file timestamp updates for the Raven suites. [Stdlib compatibility](/concepts/stdlib-compatibility.md#arc-unix-descriptor-and-timestamp-updates)
+
 - 2026-11-28 (codex/1) — Raise typed SQLite preparation errors and prepare each statement once. [Package catalog](/concepts/package-catalog.md#sqlite-row-callbacks)
 
 - 2026-11-28 (codex/1) — Add Dispatch vnode sources for registration, writes, and replacement of observed files. [Package catalog](/concepts/package-catalog.md#dispatch-queues-on-macos)

@@ -37,6 +37,7 @@ val stderr : file_descr
 val pipe : ?cloexec:bool -> unit -> file_descr * file_descr
 val close : file_descr -> unit
 val dup : ?cloexec:bool -> file_descr -> file_descr
+val dup2 : ?cloexec:bool -> file_descr -> file_descr -> unit
 val set_close_on_exec : file_descr -> unit
 val clear_close_on_exec : file_descr -> unit
 val set_nonblock : file_descr -> unit
@@ -121,6 +122,7 @@ type access_permission = Access_permission.t = R_OK | W_OK | X_OK | F_OK
 val stat : string -> Stats.t
 val lstat : string -> Stats.t
 val fstat : File_descr.t -> Stats.t
+val utimes : string -> float -> float -> unit
 val chmod : string -> int -> unit
 val fchmod : File_descr.t -> int -> unit
 val mkdir : string -> int -> unit

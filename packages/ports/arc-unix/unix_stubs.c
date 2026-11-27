@@ -254,6 +254,37 @@ value arc_unix_stat(value path, value follow)
     return result < 0 ? boxed(1, integer(errno)) : stat_result(&info);
 }
 
+static int file_time(double timestamp, struct timeval *time)
+{
+    double seconds;
+    double fraction = modf(timestamp, &seconds);
+    if (!(seconds >= -0x1p63 && seconds < 0x1p63))
+        return -1;
+    int64_t whole = (int64_t)seconds;
+    suseconds_t micros = (suseconds_t)(fraction * 1000000.0);
+    if (micros < 0) {
+        whole--;
+        micros += 1000000;
+    }
+    time->tv_sec = (time_t)whole;
+    time->tv_usec = micros;
+    return (int64_t)time->tv_sec == whole ? 0 : -1;
+}
+
+value arc_unix_utimes(value path, value atime, value mtime)
+{
+    double access = *(const double *)(uintptr_t)atime;
+    double modify = *(const double *)(uintptr_t)mtime;
+    const char *name = (const char *)(uintptr_t)path;
+    if (access == 0.0 && modify == 0.0)
+        return integer(utimes(name, NULL) < 0 ? -errno : 0);
+
+    struct timeval times[2];
+    if (file_time(access, &times[0]) < 0 || file_time(modify, &times[1]) < 0)
+        return integer(-EOVERFLOW);
+    return integer(utimes(name, times) < 0 ? -errno : 0);
+}
+
 value arc_unix_fstat(value fd)
 {
     struct stat info;
@@ -367,6 +398,22 @@ value arc_unix_dup(value descriptor, value cloexec)
     int fd = number(descriptor);
     int copy = number(cloexec) ? fcntl(fd, F_DUPFD_CLOEXEC, 0) : dup(fd);
     return integer(copy < 0 ? -errno : copy);
+}
+
+value arc_unix_dup2(value source, value target, value cloexec)
+{
+    int from = number(source);
+    int to = number(target);
+    int close_on_exec = number(cloexec);
+#if defined(__linux__)
+    if (close_on_exec && from != to)
+        return integer(dup3(from, to, O_CLOEXEC) < 0 ? -errno : 0);
+#endif
+    if (dup2(from, to) < 0)
+        return integer(-errno);
+    if (close_on_exec && set_cloexec(to, 1) < 0)
+        return integer(-errno);
+    return integer(0);
 }
 
 value arc_unix_set_cloexec(value descriptor, value cloexec)

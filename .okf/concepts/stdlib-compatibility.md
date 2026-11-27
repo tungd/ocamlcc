@@ -370,3 +370,10 @@ On the same macOS arm64 toolchain, all 72 modules compile and all 119 upstream f
 `Unix.mktime` converts local calendar fields through libc and returns the
 normalized calendar. Both ARC modes verify date overflow normalization and
 the valid timestamp one second before the epoch.
+
+## ARC Unix descriptor and timestamp updates
+
+`Unix.dup2` replaces a target descriptor and accepts a close-on-exec flag.
+`Unix.utimes` sets access and modification times with microsecond resolution,
+with two zero arguments selecting the current time. The `ocpkg_arc_unix`
+fixture exercises both operations in both ARC runtime modes.
