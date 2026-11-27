@@ -93,6 +93,17 @@ handlers release their captures. The same smoke binary passed with the
 Dispatch C stubs and ARC runtime instrumented with ASan and UBSan on macOS
 ARM64. LeakSanitizer was disabled in that run.
 
+# WebAuthn dependency overlay
+
+The default catalog provides Mirage Crypto 2.4.1, including EC and the Unix
+RNG port. `ninja -j1 ocpkg_mirage_ec` exercises entropy and P-256 signing.
+
+`tools/stage-webauthn.py` adds WebAuthn 0.2.0 and its pinned dependencies to a
+consumer's local snapshot. It uses the host toolchain to stage Yojson, Endian,
+and WebAuthn's generated JSON codecs. The overlay uses the shared Zarith
+adapter and system GMP. AutoAgent's native Hub fixture checks registration
+challenge generation and rejection of an unknown token.
+
 # Unicode character properties
 
 Uucp 18.0.0 stages the modules in upstream’s `src/uucp.mllib` and

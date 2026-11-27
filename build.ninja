@@ -729,6 +729,8 @@ build ocpkg_dispatch: run_ocpkg_package_smoke tests/ocpkg/package_smoke.sh tests
   package = dispatch
   extra_packages = arc-unix
 
+build ocpkg_mirage_ec: run_ocpkg_test tests/ocpkg/mirage_ec.sh | tests/ocpkg/mirage_ec_smoke.ml $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
+
 build ocpkg_catalog: run_ocpkg_test tests/ocpkg/catalog_daily.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
 
 rule run_ocpkg_mirage

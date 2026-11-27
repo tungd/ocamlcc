@@ -1,0 +1,182 @@
+pkg asn1-combinators 0.3.3
+  url https://github.com/mirleft/ocaml-asn1-combinators/releases/download/v0.3.3/asn1-combinators-0.3.3.tbz
+  sha256 f4d159a8bda7c3b186a4801448e879cced136799c68aec51fb373ce4e1284b11
+  root asn1-combinators-0.3.3
+  tree ef56313a2fb4ba4cd170f7fd203796fc83248dddfb45ade16f2038ccdf15537d
+  dep ptime
+  wrapped false
+  export Asn
+  license ISC
+  file asn.ml <= src/asn.ml
+  file asn.mli <= src/asn.mli
+  file asn_ber_der.ml <= src/asn_ber_der.ml
+  file asn_cache.ml <= src/asn_cache.ml
+  file asn_cache.mli <= src/asn_cache.mli
+  file asn_combinators.ml <= src/asn_combinators.ml
+  file asn_core.ml <= src/asn_core.ml
+  file asn_oid.ml <= src/asn_oid.ml
+  file asn_oid.mli <= src/asn_oid.mli
+  file asn_prim.ml <= src/asn_prim.ml
+  file asn_random.ml <= src/asn_random.ml
+  file asn_writer.ml <= src/asn_writer.ml
+  file asn_writer.mli <= src/asn_writer.mli
+
+pkg cbor 0.5
+  url https://ygrek.org/p/release/ocaml-cbor/ocaml-cbor-0.5.tar.gz
+  sha256 e26a66fdfbfd5f9b854503bc5ea0613a9c58c19ade12d2777b123037a62e94a3
+  root ocaml-cbor-0.5
+  tree 8ac0c815f9f13e259d265da2bf73559d530bc603e75354347a47286fc4edb893
+  dep ocplib-endian
+  wrapped false
+  export CBOR
+  license MIT
+  file CBOR.ml <= src/CBOR.ml
+  file CBOR.mli <= src/CBOR.mli
+
+pkg domain-name 0.5.0
+  url https://github.com/hannesm/domain-name/releases/download/v0.5.0/domain-name-0.5.0.tbz
+  sha256 9ec7ae2c22772c150b84cfa3f21d9bf25fae14a796f31e20df52d86f46499d89
+  root domain-name-0.5.0
+  tree 498200456a3aeb4007e7473cedb9cd412f701e14964202b679c0ffe02941f6ed
+  wrapped false
+  export Domain_name
+  license ISC
+  file domain_name.ml <= domain_name.ml
+  file domain_name.mli <= domain_name.mli
+
+pkg gmap 0.3.0
+  url https://github.com/hannesm/gmap/releases/download/0.3.0/gmap-0.3.0.tbz
+  sha256 04dd9e6226ac8f8fb4ccb6021048702e34a482fb9c1d240d3852829529507c1c
+  root gmap-0.3.0
+  tree 4620feb588b452970402ca137ffa6b4e32a74fab839113d497630916150924e2
+  wrapped false
+  export Gmap
+  license ISC
+  file gmap.ml <= gmap.ml
+  file gmap.mli <= gmap.mli
+
+pkg ipaddr 5.6.2
+  url https://github.com/mirage/ocaml-ipaddr/releases/download/v5.6.2/ipaddr-5.6.2.tbz
+  sha256 08a3fa6e6411490b6661e5b10229ea9ec6b8c3738e9f6b255859b13f145be136
+  root ipaddr-5.6.2
+  tree f8a7c20b17d5f1834ebb7f0df2c47d58f447cd7a2feb167e83d52195427f5f06
+  dep domain-name
+  wrapped false
+  export Ipaddr
+  export Macaddr
+  license ISC
+  file ipaddr.ml <= lib/ipaddr.ml
+  file ipaddr.mli <= lib/ipaddr.mli
+  file macaddr.ml <= lib/macaddr.ml
+  file macaddr.mli <= lib/macaddr.mli
+
+pkg kdf 1.1.1
+  url https://github.com/robur-coop/kdf/releases/download/v1.1.1/kdf-1.1.1.tbz
+  sha256 922efdf80d35b8fcb0ec7d0143400f45bb986cb1c715d717d5402f111cf8f8e5
+  root kdf-1.1.1
+  tree fb39b61223976879315d75291f12d3c17ef157024431e4eb9dccebf47fa87cb0
+  dep digestif
+  dep mirage-crypto
+  wrapped false
+  export Pbkdf
+  license BSD-2-Clause
+  file pbkdf.ml <= pbkdf/pbkdf.ml
+  file pbkdf.mli <= pbkdf/pbkdf.mli
+
+pkg mirage-crypto-pk 2.4.1
+  url https://github.com/mirage/mirage-crypto/releases/download/v2.4.1/mirage-crypto-2.4.1.tbz
+  sha256 332886c365c6035077e3ce676a63da8f7500c15a1628b3c07e139b0e551f1f6f
+  root mirage-crypto-2.4.1
+  tree c6a3bcbb871dc558c2d3fab96bcfd2239505d6537ab11859be660c3f40ae071b
+  dep eqaf
+  dep mirage-crypto
+  dep mirage-crypto-rng
+  dep zarith
+  wrapped Mirage_crypto_pk
+  export Mirage_crypto_pk
+  license ISC
+  file common.ml <= pk/common.ml
+  file dh.ml <= pk/dh.ml
+  file dsa.ml <= pk/dsa.ml
+  file mirage_crypto_pk.ml <= pk/mirage_crypto_pk.ml
+  file mirage_crypto_pk.mli <= pk/mirage_crypto_pk.mli
+  file rsa.ml <= pk/rsa.ml
+  file z_extra.ml <= pk/z_extra.ml
+
+pkg ohex 0.2.0
+  url https://github.com/ocaml/opam-source-archives/raw/main/ohex-0.2.0.tar.gz
+  sha256 a6b57badba34b00c774b6b7862d8e7889115ab8dee2d72bc64cb2aa0cce7d8ec
+  root ohex
+  tree 7eeb18d207609101ffda32e252bc001418201f241a7dab1c3c576041f6d72107
+  wrapped false
+  export Ohex
+  license BSD-2-Clause
+  file ohex.ml <= ohex.ml
+  file ohex.mli <= ohex.mli
+
+pkg ppx_deriving 6.2.0
+  url https://github.com/ocaml-ppx/ppx_deriving/releases/download/6.2.0/ppx_deriving-6.2.0.tbz
+  sha256 93fd48d5ac52bb0d0eda8d4fb7037808be57dafc5981db4e662eb916c70df9b1
+  root ppx_deriving-6.2.0
+  tree 91f131f62a273b0e4041bca2b388a70634a5d376f1f9cd5e475de55151d815be
+  wrapped false
+  export Ppx_deriving_runtime
+  license MIT
+  file ppx_deriving_runtime.ml <= src/runtime/ppx_deriving_runtime.ml
+  file ppx_deriving_runtime.mli <= src/runtime/ppx_deriving_runtime.mli
+
+pkg ppx_deriving_yojson 3.10.0
+  url https://github.com/ocaml-ppx/ppx_deriving_yojson/releases/download/v3.10.0/ppx_deriving_yojson-3.10.0.tbz
+  sha256 ced3d265e4287f1f18b09df6446a24444fad52b2a3054cbcbe0c9494d0e89b3f
+  root ppx_deriving_yojson-3.10.0
+  tree 7eed2bd8d07f372182fc87dcf965cfb736bf840f2daa6ff299bd10dd32043364
+  dep ppx_deriving
+  wrapped false
+  export Ppx_deriving_yojson_runtime
+  license MIT
+  file ppx_deriving_yojson_runtime.ml <= src/ppx_deriving_yojson_runtime.ml
+  file ppx_deriving_yojson_runtime.mli <= src/ppx_deriving_yojson_runtime.mli
+
+pkg x509 1.2.0
+  url https://github.com/mirleft/ocaml-x509/releases/download/v1.2.0/x509-1.2.0.tbz
+  sha256 483f529096a1fcedc3f9827b826819d6a294f97aba08f903eb6bf89fb0f61674
+  root x509-1.2.0
+  tree c019d7acbbce11d363e5cf2511a0997796de32c497fd3665ac5a9da480cf8c88
+  dep asn1-combinators
+  dep fmt
+  dep ptime
+  dep mirage-crypto
+  dep mirage-crypto-pk
+  dep gmap
+  dep domain-name
+  dep base64
+  dep logs
+  dep mirage-crypto-ec
+  dep kdf
+  dep mirage-crypto-rng
+  dep ipaddr
+  dep ohex
+  wrapped X509
+  export X509
+  license BSD-2-Clause
+  file algorithm.ml <= lib/algorithm.ml
+  file asn_grammars.ml <= lib/asn_grammars.ml
+  file authenticator.ml <= lib/authenticator.ml
+  file certificate.ml <= lib/certificate.ml
+  file crl.ml <= lib/crl.ml
+  file distinguished_name.ml <= lib/distinguished_name.ml
+  file extension.ml <= lib/extension.ml
+  file general_name.ml <= lib/general_name.ml
+  file host.ml <= lib/host.ml
+  file key_type.ml <= lib/key_type.ml
+  file ocsp.ml <= lib/ocsp.ml
+  file p12.ml <= lib/p12.ml
+  file pem.ml <= lib/pem.ml
+  file private_key.ml <= lib/private_key.ml
+  file public_key.ml <= lib/public_key.ml
+  file rc2.ml <= lib/rc2.ml
+  file registry.ml <= lib/registry.ml
+  file signing_request.ml <= lib/signing_request.ml
+  file validation.ml <= lib/validation.ml
+  file x509.ml <= lib/x509.ml
+  file x509.mli <= lib/x509.mli

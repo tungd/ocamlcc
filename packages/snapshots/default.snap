@@ -665,6 +665,132 @@ pkg matrix 0.1.0
   file uuseg_grapheme_cluster.mli <= uuseg_grapheme_cluster.mli
   file writer.ml <= writer.ml
   file writer.mli <= writer.mli
+pkg mirage-crypto 2.4.1
+  url https://github.com/mirage/mirage-crypto/releases/download/v2.4.1/mirage-crypto-2.4.1.tbz
+  sha256 332886c365c6035077e3ce676a63da8f7500c15a1628b3c07e139b0e551f1f6f
+  root mirage-crypto-2.4.1
+  tree c6a3bcbb871dc558c2d3fab96bcfd2239505d6537ab11859be660c3f40ae071b
+  dep eqaf
+  wrapped Mirage_crypto
+  export Mirage_crypto
+  license ISC
+  cflag -DOCAMLCC_CAML_LEAF
+  cflag -O3
+  file aead.ml <= src/aead.ml
+  file ccm.ml <= src/ccm.ml
+  file chacha20.ml <= src/chacha20.ml
+  file cipher_block.ml <= src/cipher_block.ml
+  file cipher_stream.ml <= src/cipher_stream.ml
+  file mirage_crypto.ml <= src/mirage_crypto.ml
+  file mirage_crypto.mli <= src/mirage_crypto.mli
+  file native.ml <= src/native.ml
+  file poly1305.ml <= src/poly1305.ml
+  file uncommon.ml <= src/uncommon.ml
+  file aes_aesni.c <= src/native/aes_aesni.c
+  file aes_generic.c <= src/native/aes_generic.c
+  file bitfn.h <= src/native/bitfn.h
+  file chacha.c <= src/native/chacha.c
+  file chacha_generic.c <= src/native/chacha_generic.c
+  file des_generic.c <= src/native/des_generic.c
+  file detect_cpu_features.c <= src/native/detect_cpu_features.c
+  file entropy_cpu_stubs.c <= src/native/entropy_cpu_stubs.c
+  file ghash_ctmul.c <= src/native/ghash_ctmul.c
+  file ghash_generic.c <= src/native/ghash_generic.c
+  file ghash_pclmul.c <= src/native/ghash_pclmul.c
+  file mirage_crypto.h <= src/native/mirage_crypto.h
+  file misc.c <= src/native/misc.c
+  file misc_sse.c <= src/native/misc_sse.c
+  file poly1305-donna-32.h <= src/native/poly1305-donna-32.h
+  file poly1305-donna-64.h <= src/native/poly1305-donna-64.h
+  file poly1305-donna.c <= src/native/poly1305-donna.c
+
+pkg mirage-crypto-ec 2.4.1
+  url https://github.com/mirage/mirage-crypto/releases/download/v2.4.1/mirage-crypto-2.4.1.tbz
+  sha256 332886c365c6035077e3ce676a63da8f7500c15a1628b3c07e139b0e551f1f6f
+  root mirage-crypto-2.4.1
+  tree c6a3bcbb871dc558c2d3fab96bcfd2239505d6537ab11859be660c3f40ae071b
+  dep eqaf
+  dep mirage-crypto-rng
+  dep digestif
+  wrapped Mirage_crypto_ec
+  export Mirage_crypto_ec
+  license MIT
+  cflag -DOCAMLCC_CAML_LEAF
+  cflag -O3
+  cflag -DNDEBUG
+  file mirage_crypto_ec.ml <= ec/mirage_crypto_ec.ml
+  file mirage_crypto_ec.mli <= ec/mirage_crypto_ec.mli
+  file curve25519_32.h <= ec/native/curve25519_32.h
+  file curve25519_64.h <= ec/native/curve25519_64.h
+  file curve25519_stubs.c <= ec/native/curve25519_stubs.c
+  file curve25519_tables.h <= ec/native/curve25519_tables.h
+  file inversion_template.h <= ec/native/inversion_template.h
+  file np256_32.h <= ec/native/np256_32.h
+  file np256_64.h <= ec/native/np256_64.h
+  file np256_stubs.c <= ec/native/np256_stubs.c
+  file np384_32.h <= ec/native/np384_32.h
+  file np384_64.h <= ec/native/np384_64.h
+  file np384_stubs.c <= ec/native/np384_stubs.c
+  file np521_32.h <= ec/native/np521_32.h
+  file np521_64.h <= ec/native/np521_64.h
+  file np521_stubs.c <= ec/native/np521_stubs.c
+  file p256_32.h <= ec/native/p256_32.h
+  file p256_64.h <= ec/native/p256_64.h
+  file p256_stubs.c <= ec/native/p256_stubs.c
+  file p256_tables_32.h <= ec/native/p256_tables_32.h
+  file p256_tables_64.h <= ec/native/p256_tables_64.h
+  file p384_32.h <= ec/native/p384_32.h
+  file p384_64.h <= ec/native/p384_64.h
+  file p384_stubs.c <= ec/native/p384_stubs.c
+  file p384_tables_32.h <= ec/native/p384_tables_32.h
+  file p384_tables_64.h <= ec/native/p384_tables_64.h
+  file p521_32.h <= ec/native/p521_32.h
+  file p521_64.h <= ec/native/p521_64.h
+  file p521_stubs.c <= ec/native/p521_stubs.c
+  file p521_tables_32.h <= ec/native/p521_tables_32.h
+  file p521_tables_64.h <= ec/native/p521_tables_64.h
+  file point_operations.h <= ec/native/point_operations.h
+  file mirage_crypto.h <= src/native/mirage_crypto.h
+  file bitfn.h <= src/native/bitfn.h
+
+pkg mirage-crypto-rng 2.4.1
+  url https://github.com/mirage/mirage-crypto/releases/download/v2.4.1/mirage-crypto-2.4.1.tbz
+  sha256 332886c365c6035077e3ce676a63da8f7500c15a1628b3c07e139b0e551f1f6f
+  root mirage-crypto-2.4.1
+  tree c6a3bcbb871dc558c2d3fab96bcfd2239505d6537ab11859be660c3f40ae071b
+  dep mirage-crypto
+  dep digestif
+  dep logs
+  wrapped Mirage_crypto_rng
+  export Mirage_crypto_rng
+  license BSD-2-Clause
+  file entropy.ml <= rng/entropy.ml
+  file entropy_test.ml <= rng/entropy_test.ml
+  file fortuna.ml <= rng/fortuna.ml
+  file hmac_drbg.ml <= rng/hmac_drbg.ml
+  file mirage_crypto_rng.ml <= rng/mirage_crypto_rng.ml
+  file mirage_crypto_rng.mli <= rng/mirage_crypto_rng.mli
+  file rng.ml <= rng/rng.ml
+
+pkg mirage-crypto-rng-unix 2.4.1
+  local ports/mirage-crypto-rng-unix
+  tree c7d0324d359e3ebb9cb669995a55cc7317113a7425f1ba7e341a892ce9e5da9b
+  wrapped Mirage_crypto_rng_unix
+  export Mirage_crypto_rng_unix
+  license BSD-2-Clause
+  dep arc-unix
+  dep mirage-crypto-rng
+  dep logs
+  cflag -DOCAMLCC_CAML_LEAF
+  file bitfn.h <= bitfn.h
+  file entropy_arc.c <= entropy_arc.c
+  file getentropy.ml <= getentropy.ml
+  file mc_getrandom_body.h <= mc_getrandom_body.h
+  file mirage_crypto.h <= mirage_crypto.h
+  file mirage_crypto_rng_unix.ml <= mirage_crypto_rng_unix.ml
+  file mirage_crypto_rng_unix.mli <= mirage_crypto_rng_unix.mli
+  file urandom.ml <= urandom.ml
+
 pkg mosaic_ui 0.1.0
   dep cmarkit
   dep matrix

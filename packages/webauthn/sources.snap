@@ -1,0 +1,31 @@
+schema 1
+
+pkg yojson-source 3.0.0
+  url https://github.com/ocaml-community/yojson/releases/download/3.0.0/yojson-3.0.0.tbz
+  sha256 99414da7609b92a02474ef4b49ecda15edc8cbba5229341b124e7e4695c39610
+  root yojson-3.0.0
+  tree b45894221cef55442f4d26215107ed5b6ef72d9311d5ede74d7a168462a6732d
+  wrapped false
+  license BSD-3-Clause
+
+pkg webauthn-source 0.2.0
+  url https://github.com/robur-coop/webauthn/releases/download/v0.2.0/webauthn-0.2.0.tbz
+  sha256 74a13e1cb421c3e06b18c09e01097edafebd3b5169d600cf1da5449bf013c622
+  root webauthn-0.2.0
+  tree 936d60b9b3f991f973ffc5494f5563c700a6a9d2433f10415cefbd63d57675e8
+  wrapped false
+  license BSD-2-Clause
+
+pkg ocplib-endian-source 1.2
+  url https://github.com/OCamlPro/ocplib-endian/archive/refs/tags/1.2.tar.gz
+  sha256 97ae74e8aeead46a0475df14af637ce78e2372c07258619ad8967506f2d4b320
+  root ocplib-endian-1.2
+  tree 270d163841b972fe984cb4d0a5805f4ab0313dba659f5efb8e3c4bcae0b7071d
+  wrapped false
+
+pkg zarith-source 1.14
+  url https://github.com/ocaml/Zarith/archive/release-1.14.tar.gz
+  sha256 5db9dcbd939153942a08581fabd846d0f3f2b8c67fe68b855127e0472d4d1859
+  root Zarith-release-1.14
+  tree cc4af6232b1805ec5bb2fb923b7b5e448ccb0ee21cdeb3edf08fcbeefc6253e8
+  wrapped false

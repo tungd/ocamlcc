@@ -82,5 +82,6 @@ let () =
                      "angstrom"; "arc-threads"; "arc-unix"; "astring"; "backoff"; "base64"; "bigstringaf";
                      "bos"; "bytesrw"; "cmarkit"; "cmdliner"; "console"; "console-input"; "console-text"; "console-width"; "crunch"; "crunch-unix"; "curl"; "digestif"; "dispatch";
                      "domain-local-await"; "domainslib"; "eqaf";
-                     "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "matrix"; "mosaic_ui"; "multicore-magic"; "ptime"; "re"; "rresult"; "saturn"; "sqlite3"; "str"; "stringext"; "thread-table"; "toffee"; "tree_sitter"; "tree_sitter_json"; "tyxml"; "uri"; "uucp"; "uuseg"; "uutf"; "webs"; "yaml"; "zipc"])
+                     "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "matrix"; "mirage-crypto"; "mirage-crypto-ec";
+                     "mirage-crypto-rng"; "mirage-crypto-rng-unix"; "mosaic_ui"; "multicore-magic"; "ptime"; "re"; "rresult"; "saturn"; "sqlite3"; "str"; "stringext"; "thread-table"; "toffee"; "tree_sitter"; "tree_sitter_json"; "tyxml"; "uri"; "uucp"; "uuseg"; "uutf"; "webs"; "yaml"; "zipc"])
   end
