@@ -1870,8 +1870,9 @@ static void *thread_worker(void *p)
 {
     int64_t block = (int64_t)(uintptr_t)p;
     OcamlccThreadCtx *ctx = (OcamlccThreadCtx *)(uintptr_t)unbox_custom_i64(block);
+    int entered = arc_mutator_enter();
     tls_thread_block = block;
-    int64_t r = ocamlcc_apply1(ctx->fn, 1); /* Val_unit */
+    int64_t r = ocamlcc_apply1_raw(ctx->fn, 1); /* Val_unit */
     int64_t ex = ocamlcc_get_exn();
     if (ex != 0) {
         ocamlcc_set_exn(0);
@@ -1881,7 +1882,9 @@ static void *thread_worker(void *p)
     }
     arc_release_val(ctx->fn);
     ctx->fn = 0;
+    tls_thread_block = 0;
     arc_release_val(block); /* the worker's reference; may free the handle */
+    arc_mutator_leave(entered);
     return NULL;
 }
 

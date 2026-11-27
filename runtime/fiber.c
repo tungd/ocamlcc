@@ -97,6 +97,7 @@ static void fiber_tls_cleanup(void *arg)
         return;
     int64_t sv = s->sched_val;
     s->sched_val = 0;
+    int entered = arc_mutator_enter();
     fiber_free_buffers(&s->main_fiber);
     /* Detach TLS pointers and release OCaml scheduler state afterwards so any
      * finalizer touching arc_fiber_current() allocates fresh TLS safely. */
@@ -109,6 +110,7 @@ static void fiber_tls_cleanup(void *arg)
     free(s);
     if (sv != 0)
         arc_release_val(sv);
+    arc_mutator_leave(entered);
 }
 
 static void fiber_tls_key_init(void)

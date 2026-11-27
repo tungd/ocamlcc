@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-28 (antigravity/1) — Enter the ARC mutator gate across `thread_worker` teardown and `fiber_tls_cleanup` (`runtime/primitives.c`, `runtime/fiber.c`) and clear `tls_thread_block` before releasing the thread handle so worker exit does not race `collect_cycles()` on ASan/TSan.
+
 - 2026-11-28 (codex/1) — Record the four native product build targets, Console and Dispatch cutover, and the 83 native suite compile commands in the package handoff.
 
 - 2026-11-28 (codex/1) — Correct Str match array ownership and verify stable ARC live objects across repeated successful and failed searches. [Package catalog](/concepts/package-catalog.md#str-match-result-ownership)
