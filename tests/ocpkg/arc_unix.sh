@@ -145,6 +145,17 @@ let test_files () =
   Unix.close fd;
   Sys.remove path
 
+let test_umask () =
+  let path = "arc-unix-umask" in
+  let previous = Unix.umask 0o027 in
+  Fun.protect ~finally:(fun () ->
+      ignore (Unix.umask previous);
+      if Sys.file_exists path then Sys.remove path)
+    (fun () ->
+      let fd = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_EXCL] 0o666 in
+      Unix.close fd;
+      assert ((Unix.stat path).st_perm = 0o640))
+
 let test_metadata () =
   let directory = "metadata-" ^ string_of_int (Unix.getpid ()) in
   Unix.mkdir directory 0o700;
@@ -482,6 +493,7 @@ let () =
   print_endline "ARC Unix descriptors: PASS";
   test_files ();
   print_endline "ARC Unix file descriptors: PASS";
+  test_umask ();
   test_metadata ();
   print_endline "ARC Unix file metadata: PASS";
   test_file_locking ();

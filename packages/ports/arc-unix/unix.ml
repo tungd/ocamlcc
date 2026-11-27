@@ -248,6 +248,7 @@ module Native = struct
   external stat : string -> bool -> (Stats.t, int) result = "arc_unix_stat"
   external utimes : string -> float -> float -> int = "arc_unix_utimes"
   external fstat : file_descr -> (Stats.t, int) result = "arc_unix_fstat"
+  external umask : int -> int = "arc_unix_umask"
   external chmod : string -> int -> int = "arc_unix_chmod"
   external fchmod : file_descr -> int -> int = "arc_unix_fchmod"
   external mkdir : string -> int -> int = "arc_unix_mkdir"
@@ -329,6 +330,8 @@ let utimes path atime mtime =
 let path_status operation call path =
   check_path operation path;
   ignore (check ~argument:path operation (call path))
+
+let umask = Native.umask
 
 let chmod path permissions = path_status "chmod" (fun path -> Native.chmod path permissions) path
 let fchmod fd permissions = ignore (check "fchmod" (Native.fchmod fd permissions))

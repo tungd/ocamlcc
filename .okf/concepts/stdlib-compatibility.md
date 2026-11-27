@@ -377,3 +377,5 @@ the valid timestamp one second before the epoch.
 `Unix.utimes` sets access and modification times with microsecond resolution,
 with two zero arguments selecting the current time. The `ocpkg_arc_unix`
 fixture exercises both operations in both ARC runtime modes.
+`Unix.umask` also returns the previous creation mask, and the fixture checks
+the permissions of a file opened under a temporary mask.

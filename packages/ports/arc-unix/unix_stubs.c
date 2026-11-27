@@ -291,6 +291,11 @@ value arc_unix_fstat(value fd)
     return fstat(number(fd), &info) < 0 ? boxed(1, integer(errno)) : stat_result(&info);
 }
 
+value arc_unix_umask(value permissions)
+{
+    return integer(umask((mode_t)number(permissions)));
+}
+
 value arc_unix_chmod(value path, value permissions)
 {
     int result = chmod((const char *)(uintptr_t)path, (mode_t)number(permissions));

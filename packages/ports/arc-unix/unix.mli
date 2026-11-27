@@ -123,6 +123,7 @@ val stat : string -> Stats.t
 val lstat : string -> Stats.t
 val fstat : File_descr.t -> Stats.t
 val utimes : string -> float -> float -> unit
+val umask : int -> int
 val chmod : string -> int -> unit
 val fchmod : File_descr.t -> int -> unit
 val mkdir : string -> int -> unit
