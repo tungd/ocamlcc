@@ -36,6 +36,13 @@ manages the project manifest, curated dependency closure, vendor tree,
 and incremental builds. Both binaries find their bundled resources
 relative to the installation prefix under `lib/occ/`.
 
+# Str match result ownership
+
+Each Str search returns an owned match array. Failed searches allocate a fresh
+empty array, and successful searches transfer the array allocated by the matcher.
+The package regression exercises repeated successful and failed searches and
+checks that ARC live objects return to the warmed baseline.
+
 # Content digests
 
 `Sha256` streams file bytes and hashes directory trees using the existing

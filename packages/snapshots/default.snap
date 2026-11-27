@@ -1014,7 +1014,7 @@ pkg sqlite3 5.4.2
   file sqlite3_stubs.c <= sqlite3_stubs.c
 pkg str 5.5.0
   local ports/str
-  tree daa5f577c42c5be0de8dcdcc8174791be86a4d49f5eb64ec12d226323e55dfc4
+  tree a6c4131b40ff776ac997f4ad071fef4b4bad09d83cde6412bd792e92b7db583c
   wrapped Str
   export Str
   license "LGPL-2.1-only"

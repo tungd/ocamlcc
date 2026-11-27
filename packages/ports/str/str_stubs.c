@@ -453,17 +453,9 @@ static value re_match(value re,
 /* String matching and searching.  All functions return the empty array
    on failure, and an array of positions on success. */
 
-static value empty_array;
-
 static value match_result(value res)
 {
-    if (res == 0) {
-        if (empty_array == 0)
-            empty_array = alloc_block(0);
-        return empty_array;
-    }
-    arc_retain_val(res);
-    return res;
+    return res == 0 ? alloc_block(0) : res;
 }
 
 value re_string_match(value re, value str, value pos)
