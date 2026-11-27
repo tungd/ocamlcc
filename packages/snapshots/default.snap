@@ -492,7 +492,7 @@ pkg digestif 1.3.1
 pkg dispatch 0.1.0
   dep arc-unix
   local ports/dispatch
-  tree 025e500df06eec4b23821a87d168cd212b4e86a8cdc9e81507e4d2304b85cf3e
+  tree c8a0858d332ea37144f80565a200848942ccec6e3f10b9c6112a0af5a4b3b6c4
   wrapped false
   license "ISC"
   export Dispatch

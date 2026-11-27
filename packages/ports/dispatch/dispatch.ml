@@ -50,7 +50,7 @@ module Source = struct
     "ocaml_dispatch_timer_bytecode" "ocaml_dispatch_timer"
 
   external make_fd :
-    queue -> int -> bool -> (int -> unit) -> (unit -> unit) -> t option =
+    queue -> Unix.file_descr -> bool -> (int -> unit) -> (unit -> unit) -> t option =
     "ocaml_dispatch_fd"
 
   external make_signal :
@@ -69,14 +69,14 @@ module Source = struct
         source
 
   let read queue fd ?(on_cancel = ignore) callback =
-    prepare "Dispatch.Source.read" (make_fd queue (Unix.File_descr.to_int fd) false callback on_cancel)
+    prepare "Dispatch.Source.read" (make_fd queue fd false callback on_cancel)
 
   let write queue fd ?(on_cancel = ignore) callback =
-    prepare "Dispatch.Source.write" (make_fd queue (Unix.File_descr.to_int fd) true callback on_cancel)
+    prepare "Dispatch.Source.write" (make_fd queue fd true callback on_cancel)
 
   let signal queue number ?(on_cancel = ignore) callback =
     prepare "Dispatch.Source.signal"
-      (make_signal queue (Unix.signal_number number) callback on_cancel)
+      (make_signal queue number callback on_cancel)
 
   let timer queue ~interval_ns ~leeway_ns ?(repeat = true) ?(on_cancel = ignore)
       callback =

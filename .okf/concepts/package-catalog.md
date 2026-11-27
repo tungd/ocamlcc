@@ -56,6 +56,10 @@ validated before they enter the parsed model.
 
 # Dispatch queues on macOS
 
+The same C binding also supports stock OCaml for the direct Ninja builds.
+Native callbacks acquire the stock runtime and retain closures in generational
+roots until callbacks complete or cancellation is delivered.
+
 The local `dispatch` package exposes main, global, and owned queues.
 `async` and `after_ns` retain their OCaml closure until the native callback
 finishes and report uncaught callback exceptions to stderr. A stoppable
