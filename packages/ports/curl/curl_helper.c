@@ -183,37 +183,29 @@ static value make_exception_result(value exn)
     ({ value exn_ = pending_exn_slot; pending_exn_slot = 0;                   \
        arc_release_val(exn_); exn_; })
 
-static value caml_callback_exn(value f, value arg)
+static value capture_callback_result(value result)
 {
-    value res = ocamlcc_apply1(f, arg);
     value exn = ocamlcc_get_exn();
     if (exn != 0) {
         ocamlcc_set_exn(0);
         return make_exception_result(exn);
     }
-    return res;
+    return result;
+}
+
+static value caml_callback_exn(value f, value arg)
+{
+    return capture_callback_result(ocamlcc_apply1(f, arg));
 }
 
 static value caml_callback2_exn(value f, value a, value b)
 {
-    int64_t *blk = (int64_t *)(uintptr_t)arc_alloc(0u, 2u, 16u);
-    arc_retain_val(a);
-    arc_retain_val(b);
-    blk[0] = a;
-    blk[1] = b;
-    return caml_callback_exn(f, (value)(uintptr_t)blk);
+    return capture_callback_result(ocamlcc_apply2(f, a, b));
 }
 
 static value caml_callback3_exn(value f, value a, value b, value c)
 {
-    int64_t *blk = (int64_t *)(uintptr_t)arc_alloc(0u, 3u, 24u);
-    arc_retain_val(a);
-    arc_retain_val(b);
-    arc_retain_val(c);
-    blk[0] = a;
-    blk[1] = b;
-    blk[2] = c;
-    return caml_callback_exn(f, (value)(uintptr_t)blk);
+    return capture_callback_result(ocamlcc_apply3(f, a, b, c));
 }
 
 static value caml_callback(value f, value arg)
@@ -228,13 +220,7 @@ static value caml_callback2(value f, value a, value b)
 
 static value caml_callbackN_exn(value f, int nargs, value *args)
 {
-    int64_t *blk = (int64_t *)(uintptr_t)arc_alloc(0u, (uint16_t)nargs,
-                                                  (uint32_t)(nargs * 8));
-    for (int i = 0; i < nargs; i++) {
-        arc_retain_val(args[i]);
-        blk[i] = args[i];
-    }
-    return caml_callback_exn(f, (value)(uintptr_t)blk);
+    return capture_callback_result(ocamlcc_apply_n(f, nargs, args));
 }
 
 static void caml_raise_with_string(value tag, const char *msg)
@@ -298,7 +284,20 @@ static void arc_release_val_at(value *slot)
 #ifdef HAVE_CONFIG_H
 #include "config.h"
 #else
-#pragma message("No config file given.")
+/* ocpkg uses the SDK's libcurl headers without an autoconf probe. */
+#if LIBCURL_VERSION_NUM >= 0x070a00
+#define HAVE_DECL_CURLOPT_NOSIGNAL 1
+#endif
+#if LIBCURL_VERSION_NUM >= 0x070f02
+#define HAVE_DECL_CURLOPT_CONNECT_ONLY 1
+#endif
+#if LIBCURL_VERSION_NUM >= 0x071002
+#define HAVE_DECL_CURLOPT_TIMEOUT_MS 1
+#define HAVE_DECL_CURLOPT_CONNECTTIMEOUT_MS 1
+#endif
+#if LIBCURL_VERSION_NUM >= 0x072000
+#define HAVE_DECL_CURLOPT_XFERINFOFUNCTION 1
+#endif
 #endif
 
 #if OCAML_VERSION < 41200
@@ -1236,6 +1235,7 @@ static int cb_PROGRESSFUNCTION(void *data,
 
     result = caml_callbackN_exn(Field(conn->ocamlValues, Ocaml_PROGRESSFUNCTION),
                        4, callbackData);
+    for (int i = 0; i < 4; ++i) arc_release_val(callbackData[i]);
 
     int r = Is_exception_result(result) ? 1 : Bool_val(result);
 
@@ -1262,6 +1262,7 @@ static int cb_XFERINFOFUNCTION(void *data,
 
     result = caml_callbackN_exn(Field(conn->ocamlValues, Ocaml_XFERINFOFUNCTION),
                        4, callbackData);
+    for (int i = 0; i < 4; ++i) arc_release_val(callbackData[i]);
 
     int r = Is_exception_result(result) ? 1 : Bool_val(result);
 

@@ -717,6 +717,9 @@ rule run_ocpkg_package_smoke
   description = TEST ocpkg $package
   pool = console
 
+build ocpkg_curl: run_ocpkg_package_smoke tests/ocpkg/package_smoke.sh tests/ocpkg/curl_smoke.ml | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
+  package = curl
+
 build ocpkg_uucp: run_ocpkg_package_smoke tests/ocpkg/package_smoke.sh tests/ocpkg/uucp_smoke.ml | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
   package = uucp
 

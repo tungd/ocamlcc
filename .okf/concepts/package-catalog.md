@@ -391,3 +391,10 @@ same basename in one package. OCaml compilation inputs remain flat.
 
 `ninja -j1 ocpkg_tree_sitter` verifies language metadata, parsing, and query
 highlighting through the wrapped Tree-sitter and JSON grammar packages.
+
+## libcurl transport options
+
+The Curl port selects transfer options from the SDK version when there is no
+autoconf config header. `ninja -j1 ocpkg_curl` checks the timeouts,
+connect-only and no-signal options, and exercises response body and curried
+progress callbacks during a local transfer.

@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-28 (codex/1) — Enable the Curl options used by AutoAgent and pass curried callback arguments through the ARC closure API. [Package catalog](/concepts/package-catalog.md#libcurl-transport-options)
+
 - 2026-11-27 (codex/1) — Add Unix.mktime for AutoAgent schedule conversion and verify normalized local dates under both ARC runtime modes. [Stdlib compatibility](/concepts/stdlib-compatibility.md#arc-unix-local-calendar-conversion)
 
 - 2026-11-27 (codex/1) — Preserve C and header subdirectories in native package recipes and verify a nested C source and header through the package build. [Package catalog](/concepts/package-catalog.md#tree-sitter-arc-handle-regression)
