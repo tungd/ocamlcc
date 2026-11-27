@@ -76,8 +76,8 @@ pkg fixture 1
   local native
   tree 3cc94a3200a77399742d7482bca0fa78f8f9275d5c7b4ea9b64b52b81549237c
   file fixture.ml <= fixture.ml
-  file fixture-stubs.c <= fixture-stubs.c
-  file fixture-value.h <= fixture-value.h
+  file stubs/fixture-stubs.c <= fixture-stubs.c
+  file stubs/fixture-value.h <= fixture-value.h
   cflag -DOFFSET=1
   ldflag -L./support
   ldflag -locpkgfixture

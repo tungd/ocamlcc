@@ -110,6 +110,7 @@ let prepare_package_task tools ~vendor ~held ~prior recipe =
             let files = List.map (fun item ->
                 let source = Rel_path.resolve ~root:source_root (Comp_input.source item) in
                 let target = Filename.concat staging (Comp_input.name item) in
+                mkdir_p (Filename.dirname target);
                 write_file target (read_file source);
                 target) recipe.files in
             let sources = module_sources files in

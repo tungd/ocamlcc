@@ -36,14 +36,17 @@ module Comp_input = struct
   type t = { name : string; source : Rel_path.t }
 
   let create ~name ~source =
-    let base = Filename.remove_extension name in
-    let valid_basename =
-      match Filename.extension name with
-      | ".ml" | ".mli" -> String.for_all identifier base
+    let* path = Rel_path.of_string name in
+    let name = Rel_path.to_string path in
+    let basename = Filename.basename name in
+    let base = Filename.remove_extension basename in
+    let valid =
+      match Filename.extension basename with
+      | ".ml" | ".mli" -> name = basename && String.for_all identifier base
       | ".c" | ".h" -> String.for_all (function '-' -> true | c -> identifier c) base
       | _ -> false
     in
-    if base = "" || not (initial base.[0]) || not valid_basename
+    if base = "" || not (initial base.[0]) || not valid
     then Error ("invalid compilation input name: " ^ name)
     else
       let* source = Rel_path.of_string source in

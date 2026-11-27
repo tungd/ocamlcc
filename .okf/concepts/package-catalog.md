@@ -385,5 +385,9 @@ upstream test-framework adaptation. No package or upstream test body was edited.
 
 ## Tree-sitter ARC handle regression
 
+Native C and header compilation inputs may keep relative subdirectories. This
+preserves grammar-specific include paths and allows multiple parsers with the
+same basename in one package. OCaml compilation inputs remain flat.
+
 `ninja -j1 ocpkg_tree_sitter` verifies language metadata, parsing, and query
 highlighting through the wrapped Tree-sitter and JSON grammar packages.

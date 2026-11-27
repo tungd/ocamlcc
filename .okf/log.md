@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-27 (codex/1) — Preserve C and header subdirectories in native package recipes and verify a nested C source and header through the package build. [Package catalog](/concepts/package-catalog.md#tree-sitter-arc-handle-regression)
+
 - 2026-11-27 (codex/1) — Fix Tree-sitter boxed handle accessors and verify parsing and highlighting through the JSON grammar. [Package catalog](/concepts/package-catalog.md#tree-sitter-arc-handle-regression)
 
 - 2026-11-27 (codex/1) — Deliver SQLite row and header arguments to ARC callbacks and verify both nullable and non-null rows. [SQLite row callbacks](/concepts/package-catalog.md#sqlite-row-callbacks)
