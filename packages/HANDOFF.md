@@ -147,24 +147,23 @@ or (b) expand the needed derivers ahead of time into committed
 sources.  Survey `grep -rn 'deriving\|ppx' /Users/tung/Projects/tungd/code/lib bin`
 first.
 
-## WS6 — rewire code/build.graph.ninja to occ
+## WS6 — build code with the sibling toolchain
 
-Validated rule shapes (from the earlier spike):
+The default debug and release Ninja graphs in `code` compile `aa`, `rv`,
+`atlas`, and `atlas_server` with `occ` through `ocpkg`. The normal
+`make install` target installs that AutoAgent executable. Host tools remain
+responsible for asset generation and Jsont PPX expansion.
 
-```
-occ_compile:  occ compile --nostdlib -I $occ_stdlib <flags> -c-equivalent
-              with --cmi-prefix / --mod / --open per the spike notes
-occ_compile_mli: the mli-first variant
-link:         occ build with .o + package ext archives
-              (-lcurl/-lsqlite3/-ltree-sitter style ldflags come from
-              the package recipes' ldflag lines)
-```
+AutoAgent uses Console widgets, Console Input, and the in-repo terminal driver.
+Dispatch queues and event sources drive terminal input, providers, servers,
+background work, schedules, and serialized Python execution. Raven uses Dispatch
+indexing workers. AutoAgent's dependency closure excludes Matrix, Mosaic, Toffee,
+Iomux, and Domainslib.
 
-Tasks: replace the `ocamlfind ocamlopt` rules with occ equivalents,
-generate per-pack aliases for the 17 wrapped libs, wire the generated
-grammar-pack rules (above), and keep the emacs module / crunch rules
-working.  The ocpkg workspaces prove the end-to-end semantics; the
-ninja file is the checked-in authority (no build-file generator).
+All 83 library and integration suite compile commands use the sibling toolchain.
+The Console CLI PTY fixture covers streaming, schedules, pipe output, remote
+submit, Hub shutdown, terminal restoration, and isolated tmux scrollback.
+The migration plan is `code/docs/plans/2026-11-27-console-libdispatch-rebuild.md`.
 
 ## WS7 — whole-graph green
 

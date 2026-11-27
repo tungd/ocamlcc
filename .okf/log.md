@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-28 (codex/1) — Record the four native product build targets, Console and Dispatch cutover, and the 83 native suite compile commands in the package handoff.
+
 - 2026-11-28 (codex/1) — Correct Str match array ownership and verify stable ARC live objects across repeated successful and failed searches. [Package catalog](/concepts/package-catalog.md#str-match-result-ownership)
 
 - 2026-11-28 (codex/1) — Add ARC Unix immediate child exit and verify that forked children bypass OCaml cleanup. [Stdlib compatibility](/concepts/stdlib-compatibility.md#arc-unix-descriptor-and-timestamp-updates)
