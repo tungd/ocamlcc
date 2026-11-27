@@ -205,7 +205,7 @@ module Shutdown_command = struct
 end
 
 module Socket_bool_option = struct
-  type t = SO_REUSEADDR
+  type t = SO_REUSEADDR | TCP_NODELAY
 end
 
 module Socket_int_option = struct
@@ -221,7 +221,7 @@ type socket_type = Socket_type.t = SOCK_STREAM | SOCK_DGRAM
 type inet_addr = Inet_addr.t
 type sockaddr = Sockaddr.t = ADDR_UNIX of string | ADDR_INET of inet_addr * int
 type shutdown_command = Shutdown_command.t = SHUTDOWN_RECEIVE | SHUTDOWN_SEND | SHUTDOWN_ALL
-type socket_bool_option = Socket_bool_option.t = SO_REUSEADDR
+type socket_bool_option = Socket_bool_option.t = SO_REUSEADDR | TCP_NODELAY
 type socket_int_option = Socket_int_option.t = SO_SNDBUF | SO_RCVBUF
 type socket_float_option = Socket_float_option.t = SO_RCVTIMEO | SO_SNDTIMEO
 
@@ -288,7 +288,8 @@ module Native = struct
   external socket_name : file_descr -> bool -> (Sockaddr.t, int) result =
     "arc_unix_socket_name"
   external shutdown : file_descr -> Shutdown_command.t -> int = "arc_unix_shutdown"
-  external setsockopt_reuseaddr : file_descr -> bool -> int = "arc_unix_setsockopt_reuseaddr"
+  external setsockopt_bool : file_descr -> Socket_bool_option.t -> bool -> int =
+    "arc_unix_setsockopt_bool"
   external setsockopt_int : file_descr -> Socket_int_option.t -> int -> int =
     "arc_unix_setsockopt_int"
   external setsockopt_timeout : file_descr -> Socket_float_option.t -> int -> int -> int =
@@ -364,8 +365,8 @@ let getsockname fd = get "getsockname" (Native.socket_name fd false)
 let getpeername fd = get "getpeername" (Native.socket_name fd true)
 let shutdown fd command = ignore (check "shutdown" (Native.shutdown fd command))
 
-let setsockopt fd Socket_bool_option.SO_REUSEADDR enabled =
-  ignore (check "setsockopt" (Native.setsockopt_reuseaddr fd enabled))
+let setsockopt fd option enabled =
+  ignore (check "setsockopt" (Native.setsockopt_bool fd option enabled))
 
 let setsockopt_int fd opt value =
   ignore (check "setsockopt" (Native.setsockopt_int fd opt value))
@@ -387,7 +388,27 @@ let transfer name call fd buffer pos len =
 
 let read = transfer "read" Native.read
 let write = transfer "write" Native.write
+let single_write = write
 let gettimeofday () = get "gettimeofday" (Native.gettimeofday ())
+let time () = floor (gettimeofday ())
+
+type tm = {
+  tm_sec : int;
+  tm_min : int;
+  tm_hour : int;
+  tm_mday : int;
+  tm_mon : int;
+  tm_year : int;
+  tm_wday : int;
+  tm_yday : int;
+  tm_isdst : bool;
+}
+
+external localtime_native : float -> (tm, int) result = "arc_unix_localtime"
+external gethostname_native : unit -> (string, int) result = "arc_unix_gethostname"
+
+let localtime seconds = get "localtime" (localtime_native seconds)
+let gethostname () = get "gethostname" (gethostname_native ())
 
 external getpid : unit -> int = "arc_unix_getpid"
 
@@ -572,6 +593,105 @@ external out_channel_of_descr : file_descr -> out_channel =
 
 external in_channel_of_descr : file_descr -> in_channel =
   "ocamlcc_open_descriptor_in"
+
+module Process_channels = struct
+  type t = Input of in_channel | Full of in_channel * out_channel * in_channel
+
+  let mutex = Mutex.create ()
+  let children = ref []
+
+  let same left right =
+    match left, right with
+    | Input a, Input b -> a == b
+    | Full (a, b, c), Full (x, y, z) -> a == x && b == y && c == z
+    | _ -> false
+
+  let register channels pid =
+    Mutex.protect mutex (fun () -> children := (channels, pid) :: !children)
+
+  let take operation channels =
+    Mutex.protect mutex (fun () ->
+      let matches, remaining =
+        List.partition (fun (entry, _) -> same entry channels) !children
+      in
+      match matches with
+      | [_, pid] -> children := remaining; pid
+      | _ -> raise (Unix_error (EBADF, operation, "")))
+
+  let rec wait pid =
+    match waitpid [] pid with
+    | _, status -> status
+    | exception Unix_error (EINTR, _, _) -> wait pid
+
+  type setup = {
+    mutable descriptors : file_descr list;
+    mutable close_channels : (unit -> unit) list;
+  }
+
+  let with_setup f =
+    let setup = { descriptors = []; close_channels = [] } in
+    Fun.protect
+      ~finally:(fun () ->
+        List.iter (fun fd -> ignore (Native.close fd)) setup.descriptors;
+        List.iter (fun close_channel -> close_channel ()) setup.close_channels)
+      (fun () -> f setup)
+
+  let new_pipe setup =
+    let reader, writer = pipe ~cloexec:true () in
+    setup.descriptors <- reader :: writer :: setup.descriptors;
+    reader, writer
+
+  let adopt_channel setup create close fd =
+    let channel = create fd in
+    setup.descriptors <- List.filter ((<>) fd) setup.descriptors;
+    setup.close_channels <- (fun () -> close channel) :: setup.close_channels;
+    channel
+
+  let input setup = adopt_channel setup in_channel_of_descr close_in_noerr
+  let output setup = adopt_channel setup out_channel_of_descr close_out_noerr
+
+  let started setup channels pid =
+    register channels pid;
+    setup.close_channels <- []
+end
+
+let open_process_args_in program argv =
+  let open Process_channels in
+  with_setup (fun setup ->
+    let reader, writer = new_pipe setup in
+    let channel = input setup reader in
+    let pid = create_process program argv stdin writer stderr in
+    started setup (Input channel) pid;
+    channel)
+
+let open_process_args_full program argv environment =
+  let open Process_channels in
+  with_setup (fun setup ->
+    let stdout_reader, stdout_writer = new_pipe setup in
+    let stdin_reader, stdin_writer = new_pipe setup in
+    let stderr_reader, stderr_writer = new_pipe setup in
+    let stdout = input setup stdout_reader in
+    let stdin = output setup stdin_writer in
+    let stderr = input setup stderr_reader in
+    let pid =
+      create_process_env program argv environment stdin_reader stdout_writer stderr_writer
+    in
+    started setup (Full (stdout, stdin, stderr)) pid;
+    stdout, stdin, stderr)
+
+let close_process_in channel =
+  let open Process_channels in
+  let pid = take "close_process_in" (Input channel) in
+  close_in_noerr channel;
+  wait pid
+
+let close_process_full (stdout, stdin, stderr) =
+  let open Process_channels in
+  let pid = take "close_process_full" (Full (stdout, stdin, stderr)) in
+  close_out_noerr stdin;
+  close_in_noerr stdout;
+  close_in_noerr stderr;
+  wait pid
 
 (* ---- Terminal attributes ---- *)
 

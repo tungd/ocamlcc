@@ -74,6 +74,12 @@ test outcomes.[^runner]
 
 # POSIX Unix compatibility
 
+ARC Unix exposes process channels with the stock APIs `open_process_args_in`
+and `open_process_args_full`. Their close functions close the pipes and reap
+the registered child. The package also exports local time, hostname, and
+TCP_NODELAY for Atlas. `ninja -j1 ocpkg_arc_unix` covers child I/O, exit status
+and local time in both reference-counting modes.
+
 `ocpkg add arc-unix` provides POSIX `Unix` descriptors, sockets, process
 status and wall-clock operations used by terminal applications on macOS and Linux. The ML interface
 keeps descriptors abstract in `Unix.File_descr`, exposes their borrowed

@@ -406,6 +406,27 @@ let test_signal_events () =
   assert (term_signals () = 1);
   print_endline "ARC Unix signal readiness: PASS"
 
+let test_process_channels () =
+  let input = Unix.open_process_args_in "/bin/sh" [| "sh"; "-c"; "printf output; exit 7" |] in
+  assert (In_channel.input_all input = "output");
+  assert (Unix.close_process_in input = Unix.WEXITED 7);
+  let channels =
+    Unix.open_process_args_full "/bin/sh"
+      [| "sh"; "-c"; "read word; printf '%s:%s' \"$word\" \"$FIXTURE\"; printf error >&2" |]
+      [| "FIXTURE=environment" |] in
+  let stdout, stdin, stderr = channels in
+  output_string stdin "stdin\n";
+  close_out stdin;
+  assert (In_channel.input_all stdout = "stdin:environment");
+  assert (In_channel.input_all stderr = "error");
+  assert (Unix.close_process_full channels = Unix.WEXITED 0);
+  assert (match Unix.close_process_full channels with
+    | exception Unix.Unix_error (Unix.EBADF, _, _) -> true
+    | _ -> false);
+  assert (String.length (Unix.gethostname ()) > 0);
+  let calendar = Unix.localtime (Unix.time ()) in
+  assert (calendar.Unix.tm_mon >= 0 && calendar.Unix.tm_mon <= 11)
+
 let () =
   let reader, writer = Unix.pipe ~cloexec:true () in
   assert (cloexec reader && cloexec writer);
@@ -441,6 +462,8 @@ let () =
   print_endline "ARC Unix child status: PASS";
   test_supervisor ();
   print_endline "ARC Unix subprocesses: PASS";
+  test_process_channels ();
+  print_endline "ARC Unix process channels and local clock: PASS";
   test_signal_events ()
 ML
 system=$(uname -s)

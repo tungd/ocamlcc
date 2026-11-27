@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-27 (codex/1) — Verify ARC Unix child channels, local clock and socket options for AutoAgent and Atlas. [Stdlib compatibility](/concepts/stdlib-compatibility.md)
+
 - 2026-11-27 (codex/1) — Share the Dispatch port with stock OCaml builds. [Package catalog](/concepts/package-catalog.md#dispatch-queues-on-macos)
 
 - 2026-11-27 (codex/1) — Integrate the verified Unicode and Console packages into the default catalog. [Package catalog](/concepts/package-catalog.md#console-widgets-and-input)

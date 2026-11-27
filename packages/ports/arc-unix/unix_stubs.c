@@ -6,6 +6,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
+#include <netinet/tcp.h>
 #include <pwd.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -15,6 +17,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <termios.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -575,10 +578,13 @@ static value set_socket_option(value fd, int option, const void *setting, sockle
     return integer(setsockopt(number(fd), SOL_SOCKET, option, setting, size) < 0 ? -errno : 0);
 }
 
-value arc_unix_setsockopt_reuseaddr(value fd, value enabled)
+value arc_unix_setsockopt_bool(value fd, value option, value enabled)
 {
     int setting = number(enabled);
-    return set_socket_option(fd, SO_REUSEADDR, &setting, sizeof setting);
+    if (number(option) == 0)
+        return set_socket_option(fd, SO_REUSEADDR, &setting, sizeof setting);
+    return integer(setsockopt(number(fd), IPPROTO_TCP, TCP_NODELAY,
+                              &setting, sizeof setting) < 0 ? -errno : 0);
 }
 
 value arc_unix_setsockopt_int(value fd, value option, value amount)
@@ -652,6 +658,43 @@ value arc_unix_gettimeofday(value unit)
     if (gettimeofday(&now, NULL) < 0)
         return boxed(1, integer(errno));
     return boxed(0, ocamlcc_alloc_float((double)now.tv_sec + (double)now.tv_usec / 1e6));
+}
+
+value arc_unix_gethostname(value unit)
+{
+    (void)unit;
+    char hostname[256];
+    if (gethostname(hostname, sizeof hostname) < 0)
+        return boxed(1, integer(errno));
+    hostname[sizeof hostname - 1] = '\0';
+    return boxed(0, text(hostname));
+}
+
+value arc_unix_localtime(value timestamp)
+{
+    double seconds = floor(*(const double *)(uintptr_t)timestamp);
+    if (!(seconds >= -0x1p63 && seconds < 0x1p63))
+        return boxed(1, integer(EOVERFLOW));
+    int64_t integral = (int64_t)seconds;
+    time_t clock = (time_t)integral;
+    if ((int64_t)clock != integral)
+        return boxed(1, integer(EOVERFLOW));
+
+    struct tm calendar;
+    errno = 0;
+    if (localtime_r(&clock, &calendar) == NULL)
+        return boxed(1, integer(errno != 0 ? errno : EOVERFLOW));
+    value *fields = arc_alloc(0, 9, 9 * sizeof *fields);
+    fields[0] = integer(calendar.tm_sec);
+    fields[1] = integer(calendar.tm_min);
+    fields[2] = integer(calendar.tm_hour);
+    fields[3] = integer(calendar.tm_mday);
+    fields[4] = integer(calendar.tm_mon);
+    fields[5] = integer(calendar.tm_year);
+    fields[6] = integer(calendar.tm_wday);
+    fields[7] = integer(calendar.tm_yday);
+    fields[8] = integer(calendar.tm_isdst > 0);
+    return boxed(0, (value)(uintptr_t)fields);
 }
 
 /* Indices are the negated Sys.sig* constants. Zero means unavailable. */

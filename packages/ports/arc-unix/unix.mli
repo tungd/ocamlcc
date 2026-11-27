@@ -43,7 +43,24 @@ val set_nonblock : file_descr -> unit
 val clear_nonblock : file_descr -> unit
 val read : file_descr -> bytes -> int -> int -> int
 val write : file_descr -> bytes -> int -> int -> int
+val single_write : file_descr -> bytes -> int -> int -> int
 val gettimeofday : unit -> float
+val time : unit -> float
+val gethostname : unit -> string
+
+type tm = {
+  tm_sec : int;
+  tm_min : int;
+  tm_hour : int;
+  tm_mday : int;
+  tm_mon : int;
+  tm_year : int;
+  tm_wday : int;
+  tm_yday : int;
+  tm_isdst : bool;
+}
+
+val localtime : float -> tm
 
 module Open_flag : sig
   type t =
@@ -157,7 +174,7 @@ module Shutdown_command : sig
 end
 
 module Socket_bool_option : sig
-  type t = SO_REUSEADDR
+  type t = SO_REUSEADDR | TCP_NODELAY
 end
 
 module Socket_int_option : sig
@@ -173,7 +190,7 @@ type socket_type = Socket_type.t = SOCK_STREAM | SOCK_DGRAM
 type inet_addr = Inet_addr.t
 type sockaddr = Sockaddr.t = ADDR_UNIX of string | ADDR_INET of inet_addr * int
 type shutdown_command = Shutdown_command.t = SHUTDOWN_RECEIVE | SHUTDOWN_SEND | SHUTDOWN_ALL
-type socket_bool_option = Socket_bool_option.t = SO_REUSEADDR
+type socket_bool_option = Socket_bool_option.t = SO_REUSEADDR | TCP_NODELAY
 type socket_int_option = Socket_int_option.t = SO_SNDBUF | SO_RCVBUF
 type socket_float_option = Socket_float_option.t = SO_RCVTIMEO | SO_SNDTIMEO
 
@@ -218,6 +235,13 @@ val create_process_env :
   string -> string array -> string array ->
   File_descr.t -> File_descr.t -> File_descr.t -> int
 (** Like [create_process], using the given environment in the child. *)
+
+val open_process_args_in : string -> string array -> in_channel
+val close_process_in : in_channel -> process_status
+
+val open_process_args_full :
+  string -> string array -> string array -> in_channel * out_channel * in_channel
+val close_process_full : in_channel * out_channel * in_channel -> process_status
 
 val fork : unit -> int
 (** Fork from a single OS thread. Returns zero in the child. *)
