@@ -70,3 +70,27 @@ Next step: dump the generated IR for the failing sequence
 retain/release pattern against the working three-package probe
 (recreate from this description; the throwaway probe packages were
 removed from the catalog).
+
+### IR findings (occ compile emits QBE IL directly)
+
+The generated code for the failing sequence was dumped
+(occ compile ... -o out.ssa) and main's generated code is CORRECT:
+
+- `Tree_sitter.Language.of_address addr` compiles to a dynamic
+  dispatch through the wrapped facade: load
+  `$ocamlcc_global_Tree_sitter`, load field 0, load field 0's field 0
+  (the of_address closure), then
+  `ocamlcc_apply1_raw(closure, nativeint)`.  The nativeint argument is
+  retained before the call.
+- The of_address result is carried in a register; main retains it
+  before the version call and releases it after
+  (`arc_retain(l %capp.66)` ... `arc_release(l %capp.66)` around
+  `ocamlcc_apply1_raw(version_closure, %capp.66)`).
+
+So the over-release is inside the facade closure wrappers themselves
+(the `ocamlcc_Tree_sitter.anon*` functions in the compiled package
+object, which call the stubs and appear to manage their own
+argument/result lifetimes).  Next: disassemble those anon wrappers and
+check whether the argument is released after the stub call in addition
+to the caller's release — the double release would drop the box to
+zero exactly as observed.
