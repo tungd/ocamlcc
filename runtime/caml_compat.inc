@@ -196,24 +196,45 @@ value ocamlcc_caml_install_lookup(value fn)
 
 const value *caml_named_value(const char *name)
 {
-    /* Names registered through Callback.register live in the primitives.c
-       registry (visible here: caml_compat.inc is included at the end of
-       primitives.c).  Fall back to an installed OCaml lookup closure. */
-    for (struct arc_named_value *nv = g_named_values; nv != NULL; nv = nv->next)
-        if (strcmp(nv->name, name) == 0)
-            return (const value *)(uintptr_t)&nv->v;
+    /* Names registered through Callback.register live in the CamlinternalSys
+       table, reachable through the installed OCaml lookup closure.  C stubs
+       may call this without an active CAML frame, so establish one here. */
     value lookup = atomic_load_explicit(&caml_lookup, memory_order_acquire);
     if (lookup == 0)
         return NULL;
-    value key = caml_copy_string(name);
-    arc_retain_val(key);
-    value option = ocamlcc_apply1_raw(lookup, key);
-    if (ocamlcc_get_exn() != 0)
-        unwind_caml_primitive();
+
+    static _Thread_local value cached = 0;
+
+    CamlFrame frame = {0};
+    frame.allocations = frame.inline_allocations;
+    frame.capacity = sizeof frame.inline_allocations / sizeof *frame.inline_allocations;
+    CamlFrame *previous = caml_frame;
+    caml_frame = &frame;
+
+    jmp_buf raise_to;
+    frame.raise_to = &raise_to;
+    value option = Val_unit;
+    if (setjmp(raise_to) == 0) {
+        value key = caml_copy_string(name);
+        option = ocamlcc_apply1_raw(lookup, key);
+        if (ocamlcc_get_exn() != 0)
+            unwind_caml_primitive();
+    } else {
+        caml_frame = previous;
+        return NULL; /* lookup raised: treat as absent */
+    }
+    caml_frame = previous;
+
     if (option == Val_unit)
         return NULL;
-    track_caml_allocation(option, 0);
-    return (const value *)(uintptr_t)option;
+
+    /* Keep the returned block alive until the next lookup; the caller
+       reads it synchronously. */
+    if (cached != 0)
+        arc_release_val(cached);
+    cached = option;
+    arc_retain_val(option);
+    return (const value *)(uintptr_t)&cached;
 }
 
 uint32_t caml_hash_mix_uint32(uint32_t hash, uint32_t data)

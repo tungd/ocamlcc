@@ -727,6 +727,16 @@ pkg saturn 1.0.0
   file bounded_queue_intf.mli <= bounded_queue_intf.mli
   file bounded_queue_unsafe.ml <= bounded_queue_unsafe.ml
   file bounded_queue_unsafe.mli <= bounded_queue_unsafe.mli
+pkg sqlite3 5.4.2
+  local ports/sqlite3
+  tree f2f7158e0530b44138fec018a5e7a44f01ad9583bd60b5238eb917b5ae6292dd
+  ldflag -lsqlite3
+  wrapped Sqlite3
+  export Sqlite3
+  license "MIT"
+  file sqlite3.ml <= sqlite3.ml
+  file sqlite3.mli <= sqlite3.mli
+  file sqlite3_stubs.c <= sqlite3_stubs.c
 pkg str 5.5.0
   local ports/str
   tree daa5f577c42c5be0de8dcdcc8174791be86a4d49f5eb64ec12d226323e55dfc4
