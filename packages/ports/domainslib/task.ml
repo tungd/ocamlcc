@@ -1,206 +1,217 @@
-open Effect
-open Effect.Deep
-
 type 'a task = unit -> 'a
 
-type message =
-| Work of (unit -> unit)
-  (* Invariant: the Work function does not need to run under the 'step' handler,
-     it installs its own handler or re-invokes a deep-handler continuation. *)
-| Quit
+module Wakeup = struct
+  type t = { input : int; output : int; byte : bytes }
 
-type task_chan = message Multi_channel.t
+  let create () =
+    let byte = Bytes.make 1 '\000' in
+    let input, output = Fiber.pipe () in
+    { input; output; byte }
 
-type pool_data = {
-  domains : unit Domain.t array;
-  task_chan : task_chan;
-  name: string option
+  let signal t =
+    if Fiber.fd_write t.output t.byte 0 1 <> 1 then failwith "Task: wakeup write"
+
+  let clear t =
+    if Fiber.fd_read t.input t.byte 0 1 <> 1 then failwith "Task: wakeup read"
+
+  let wait t = Fiber.fd_wait_read t.input
+  let close t = Fiber.fd_close t.input; Fiber.fd_close t.output
+end
+
+let locked mutex f =
+  Mutex.lock mutex;
+  Fun.protect ~finally:(fun () -> Mutex.unlock mutex) f
+
+module Workers = struct
+  type t = {
+    mutex : Mutex.t;
+    ready : Wakeup.t;
+    jobs : (unit -> unit) Queue.t;
+    mutable closed : bool;
+  }
+
+  let with_lock t f = locked t.mutex f
+
+  let check_open t =
+    if t.closed then invalid_arg "pool already torn down"
+
+  let submit t job =
+    with_lock t (fun () ->
+      check_open t;
+      if Queue.is_empty t.jobs then Wakeup.signal t.ready;
+      Queue.add job t.jobs)
+
+  let next t =
+    with_lock t (fun () ->
+      match Queue.take_opt t.jobs with
+      | Some job ->
+          if Queue.is_empty t.jobs && not t.closed then Wakeup.clear t.ready;
+          `Job job
+      | None -> if t.closed then `Stop else `Wait)
+
+  (* The pool's pipe is readable exactly when a job or shutdown is available.
+     Each worker polls it on its own scheduler, alongside its callbacks' FDs. *)
+  let rec run t =
+    match next t with
+    | `Job job -> ignore (Fiber.spawn job); ignore (Fiber.step_ready ()); run t
+    | `Wait -> Wakeup.wait t.ready; run t
+    | `Stop -> Fiber.run_all ()
+
+  let stop t =
+    with_lock t (fun () ->
+      check_open t;
+      if Queue.is_empty t.jobs then Wakeup.signal t.ready;
+      t.closed <- true)
+
+  let start count =
+    let mutex = Mutex.create () and jobs = Queue.create () in
+    let t = { mutex; jobs; ready = Wakeup.create (); closed = false } in
+    let started = ref [] in
+    match Array.init count (fun _ ->
+        let worker = Domain.spawn (fun () -> run t) in
+        started := worker :: !started;
+        worker) with
+    | domains -> t, domains
+    | exception e ->
+        stop t;
+        List.iter Domain.join !started;
+        Wakeup.close t.ready;
+        raise e
+
+  let join t domains =
+    stop t;
+    Fun.protect ~finally:(fun () -> Wakeup.close t.ready)
+      (fun () -> Array.iter Domain.join domains)
+end
+
+type backend = Local of bool ref | Hosted of Workers.t * unit Domain.t array
+
+type pool = { backend : backend; name : string option }
+
+module Completion = struct
+  type 'a t = {
+    mutable outcome : ('a, exn * Printexc.raw_backtrace) result option;
+    mutable waiters : Wakeup.t list;
+  }
+
+  let create () = { outcome = None; waiters = [] }
+
+  let finish workers t f =
+    let outcome =
+      try Ok (f ()) with e -> Error (e, Printexc.get_raw_backtrace ())
+    in
+    Workers.with_lock workers (fun () ->
+      t.outcome <- Some outcome;
+      List.iter Wakeup.signal t.waiters;
+      t.waiters <- [])
+
+  let await workers t =
+    let wait = Workers.with_lock workers (fun () ->
+      match t.outcome with
+      | Some outcome -> `Done outcome
+      | None ->
+          let ready = Wakeup.create () in
+          t.waiters <- ready :: t.waiters;
+          `Wait ready)
+    in
+    let result = match wait with
+      | `Done outcome -> outcome
+      | `Wait ready ->
+          Fun.protect ~finally:(fun () ->
+            Workers.with_lock workers (fun () ->
+              t.waiters <- List.filter (fun w -> w != ready) t.waiters);
+            Wakeup.close ready)
+            (fun () ->
+              Wakeup.wait ready;
+              Workers.with_lock workers (fun () -> Option.get t.outcome))
+    in
+    match result with
+    | Ok value -> value
+    | Error (e, bt) -> Printexc.raise_with_backtrace e bt
+end
+
+type 'a promise = {
+  pool : pool;
+  result : [ `Local of 'a Fiber.t | `Hosted of Workers.t * 'a Completion.t ];
 }
 
-type pool = pool_data option Atomic.t
+let check_local closed =
+  if !closed then invalid_arg "pool already torn down"
 
-type 'a promise_state =
-  Returned of 'a
-| Raised of exn * Printexc.raw_backtrace
-| Pending of (('a, unit) continuation * task_chan) list
-
-type 'a promise = 'a promise_state Atomic.t
-
-type _ t += Wait : 'a promise * task_chan -> 'a t
-
-let get_pool_data p =
-  match Atomic.get p with
-  | None -> invalid_arg "pool already torn down"
-  | Some p -> p
-
-let cont v (k, c) = Multi_channel.send c (Work (fun _ -> continue k v))
-let discont e bt (k, c) = Multi_channel.send c (Work (fun _ ->
-  discontinue_with_backtrace k e bt))
-
-let do_task (type a) (f : unit -> a) (p : a promise) : unit =
-  let action, result =
-    try
-      let v = f () in
-      cont v, Returned v
-    with e ->
-      let bt = Printexc.get_raw_backtrace () in
-      discont e bt, Raised (e, bt)
-  in
-  match Atomic.exchange p result with
-  | Pending l -> List.iter action l
-  |  _ -> failwith "Task.do_task: impossible, can only set result of task once"
-
-let await pool promise =
-  (* ARC: stackful fibers are bound to their creating OS thread, so a
-     continuation captured by the Wait handler cannot be resumed from
-     the domain that completed the task.  Awaiters spin on the promise
-     instead of suspending; see the port README. *)
-  let rec spin () =
-    match Atomic.get promise with
-    | Returned v -> v
-    | Raised (e, bt) -> Printexc.raise_with_backtrace e bt
-    | Pending _ -> Domain.cpu_relax (); spin ()
-  in
-  spin ()
-
-let step (type a) (f : a -> unit) (v : a) : unit =
-  try_with f v
-  { effc = fun (type a) (e : a t) ->
-      match e with
-      | Wait (p,c) -> Some (fun (k : (a, _) continuation) ->
-          let rec loop () =
-            let old = Atomic.get p in
-            match old with
-            | Pending l ->
-                if Atomic.compare_and_set p old (Pending ((k,c)::l)) then ()
-                else (Domain.cpu_relax (); loop ())
-            | Returned v -> continue k v
-            | Raised (e,bt) -> discontinue_with_backtrace k e bt
-          in
-          loop ())
-      | _ -> None }
+let check_open pool =
+  match pool.backend with
+  | Local closed -> check_local closed
+  | Hosted (workers, _) -> Workers.with_lock workers (fun () -> Workers.check_open workers)
 
 let async pool f =
-  let pd = get_pool_data pool in
-  let p = Atomic.make (Pending []) in
-  Multi_channel.send pd.task_chan (Work (fun _ -> step (do_task f) p));
-  p
-
-let prepare_for_await chan () =
-  let promise = Atomic.make (Pending []) in
-  let release () =
-    match Atomic.get promise with
-    | (Returned _ | Raised _) -> ()
-    | Pending _ ->
-      match Atomic.exchange promise (Returned ()) with
-      | Pending ks ->
-        ks
-        |> List.iter @@ fun (k, c) ->
-           Multi_channel.send_foreign c (Work (fun _ -> continue k ()))
-      | _ -> ()
-  and await () =
-    let rec spin () =
-      match Atomic.get promise with
-      | (Returned _ | Raised _) -> ()
-      | Pending _ -> Domain.cpu_relax (); spin ()
-    in
-    spin ()
+  let result = match pool.backend with
+    | Local closed ->
+        check_local closed;
+        `Local (Fiber.spawn f)
+    | Hosted (workers, _) ->
+        let completion = Completion.create () in
+        Workers.submit workers (fun () -> Completion.finish workers completion f);
+        `Hosted (workers, completion)
   in
-  Domain_local_await.{ release; await }
+  { pool; result }
 
-let rec worker task_chan =
-  match Multi_channel.recv task_chan with
-  | Quit -> Multi_channel.clear_local_state task_chan
-  | Work f -> f (); worker task_chan
+let await pool promise =
+  if pool != promise.pool then invalid_arg "Task.await: wrong pool";
+  match promise.result with
+  | `Local task -> Fiber.await task
+  | `Hosted (workers, completion) -> Completion.await workers completion
 
-let worker task_chan =
-  Domain_local_await.using
-    ~prepare_for_await:(prepare_for_await task_chan)
-    ~while_running:(fun () -> worker task_chan)
-
-let run (type a) pool (f : unit -> a) : a =
-  let pd = get_pool_data pool in
-  let p = Atomic.make (Pending []) in
-  step (fun _ -> do_task f p) ();
-  let rec loop () : a =
-    match Atomic.get p with
-    | Pending _ ->
-        begin
-          try
-            match Multi_channel.recv_poll pd.task_chan with
-            | Work f -> f ()
-            | Quit -> failwith "Task.run: tasks are active on pool"
-          with Exit -> Domain.cpu_relax ()
-        end;
-        loop ()
-   | Returned v -> v
-   | Raised (e, bt) -> Printexc.raise_with_backtrace e bt
-  in
-  loop ()
-
-let run pool f =
-  Domain_local_await.using
-    ~prepare_for_await:(prepare_for_await (get_pool_data pool).task_chan)
-    ~while_running:(fun () -> run pool f)
+let run pool f = check_open pool; f ()
 
 let named_pools = Hashtbl.create 8
-let named_pools_mutex = Mutex.create ()
+let names_lock = Atomic.make None
+
+let rec with_names f =
+  match Atomic.get names_lock with
+  | Some mutex -> locked mutex f
+  | None ->
+      let mutex = Mutex.create () in
+      if Atomic.compare_and_set names_lock None (Some mutex) then locked mutex f
+      else with_names f
 
 let setup_pool ?name ~num_domains () =
   if num_domains < 0 then
-    invalid_arg "Task.setup_pool: num_domains must be at least 0"
-  else
-  let task_chan = Multi_channel.make (num_domains+1) in
-  let domains = Array.init num_domains (fun _ ->
-    Domain.spawn (fun _ -> worker task_chan))
+    invalid_arg "Task.setup_pool: num_domains must be at least 0";
+  let backend =
+    if num_domains = 0 then Local (ref false)
+    else let workers, domains = Workers.start num_domains in Hosted (workers, domains)
   in
-  let p = Atomic.make (Some {domains; task_chan; name}) in
-  begin match name with
-    | None -> ()
-    | Some x ->
-        Mutex.lock named_pools_mutex;
-        Hashtbl.add named_pools x p;
-        Mutex.unlock named_pools_mutex
-  end;
-  p
+  let pool = { backend; name } in
+  Option.iter (fun name ->
+    with_names (fun () -> Hashtbl.add named_pools name pool)) name;
+  pool
 
 let teardown_pool pool =
-  let pd = get_pool_data pool in
-  for _i=1 to Array.length pd.domains do
-    Multi_channel.send pd.task_chan Quit
-  done;
-  Multi_channel.clear_local_state pd.task_chan;
-  Array.iter Domain.join pd.domains;
-  (* Remove the pool from the table *)
-  begin match pd.name with
-  | None -> ()
-  | Some n ->
-      Mutex.lock named_pools_mutex;
-      Hashtbl.remove named_pools n;
-      Mutex.unlock named_pools_mutex
-  end;
-  Atomic.set pool None
+  (match pool.backend with
+   | Local closed -> check_local closed; closed := true
+   | Hosted (workers, domains) -> Workers.join workers domains);
+  Option.iter (fun name ->
+    with_names (fun () -> Hashtbl.remove named_pools name)) pool.name
 
 let lookup_pool name =
-  Mutex.lock named_pools_mutex;
-  let p = Hashtbl.find_opt named_pools name in
-  Mutex.unlock named_pools_mutex;
-  p
+  with_names (fun () -> Hashtbl.find_opt named_pools name)
 
 let get_num_domains pool =
-  let pd = get_pool_data pool in
-  Array.length pd.domains + 1
+  check_open pool;
+  match pool.backend with
+  | Local _ -> 1
+  | Hosted (_, domains) -> Array.length domains + 1
+
+let resolve_chunk_size ~chunk_size ~start ~finish pool =
+  let n_domains = get_num_domains pool in
+  if chunk_size > 0 then chunk_size
+  else
+    let n_tasks = finish - start + 1 in
+    if n_domains = 1 then n_tasks
+    else max 1 (n_tasks / (8 * n_domains))
 
 let parallel_for_reduce ?(chunk_size=0) ~start ~finish ~body pool reduce_fun init =
-  let pd = get_pool_data pool in
-  let chunk_size = if chunk_size > 0 then chunk_size
-      else begin
-        let n_domains = (Array.length pd.domains) + 1 in
-        let n_tasks = finish - start + 1 in
-        if n_domains = 1 then n_tasks
-        else max 1 (n_tasks/(8*n_domains))
-      end
-  in
+  let chunk_size = resolve_chunk_size ~chunk_size ~start ~finish pool in
   let rec work s e =
     if e - s < chunk_size then
       let rec loop i acc =
@@ -221,15 +232,7 @@ let parallel_for_reduce ?(chunk_size=0) ~start ~finish ~body pool reduce_fun ini
   else reduce_fun init (work start finish)
 
 let parallel_for ?(chunk_size=0) ~start ~finish ~body pool =
-  let pd = get_pool_data pool in
-  let chunk_size = if chunk_size > 0 then chunk_size
-      else begin
-        let n_domains = (Array.length pd.domains) + 1 in
-        let n_tasks = finish - start + 1 in
-        if n_domains = 1 then n_tasks
-        else max 1 (n_tasks/(8*n_domains))
-      end
-  in
+  let chunk_size = resolve_chunk_size ~chunk_size ~start ~finish pool in
   let rec work pool fn s e =
     if e - s < chunk_size then
       for i = s to e do fn i done
@@ -243,9 +246,9 @@ let parallel_for ?(chunk_size=0) ~start ~finish ~body pool =
   work pool body start finish
 
 let parallel_scan pool op elements =
-  let pd = get_pool_data pool in
+  let n_domains = get_num_domains pool in
   let n = Array.length elements in
-  let p = min (n - 1) ((Array.length pd.domains) + 1) in
+  let p = min (n - 1) n_domains in
   let prefix_s = Array.copy elements in
   let scan_part op elements prefix_sum start finish =
     assert (Array.length elements > (finish - start));
@@ -292,16 +295,8 @@ let parallel_scan pool op elements =
   end
 
 let parallel_find (type a) ?(chunk_size=0) ~start ~finish ~body pool =
-  let pd = get_pool_data pool in
   let found : a option Atomic.t = Atomic.make None in
-  let chunk_size = if chunk_size > 0 then chunk_size
-      else begin
-        let n_domains = (Array.length pd.domains) + 1 in
-        let n_tasks = finish - start + 1 in
-        if n_domains = 1 then n_tasks
-        else max 1 (n_tasks/(8*n_domains))
-      end
-  in
+  let chunk_size = resolve_chunk_size ~chunk_size ~start ~finish pool in
   let rec work pool fn s e =
     if e - s < chunk_size then
       let i = ref s in

@@ -12,14 +12,17 @@ val setup_pool : ?name:string -> num_domains:int -> unit -> pool
     provided, the pool is mapped to [name] which can be looked up later with
     [lookup_pool name].
 
-    When [num_domains] is 0, the new pool will be empty, and when an empty
-    pool is in use, every function in this module will run effectively
-    sequentially, using the calling domain as the only available domain.
+    With [num_domains:0], tasks run cooperatively on the calling domain's
+    Fiber scheduler. Use this pool only on that domain. A positive count
+    opts into hosted workers. Each callback submitted with {!async} runs
+    on one worker; a [Fiber.fd_wait] suspends the callback without occupying
+    the worker, but blocking system calls still occupy it.
 
     Raises {!Invalid_argument} when [num_domains] is less than 0. *)
 
 val teardown_pool : pool -> unit
-(** Tears down the task execution pool. *)
+(** Tears down the task execution pool. Await submitted work before calling
+    this function. *)
 
 val lookup_pool : string -> pool option
 (** [lookup_pool name] returns [Some pool] if [pool] is associated to [name] or
@@ -30,28 +33,17 @@ val get_num_domains : pool -> int
     including the parent domain. *)
 
 val run : pool -> 'a task -> 'a
-(** [run p t] runs the task [t] synchronously with the calling domain and the
-    domains in the pool [p]. If the task [t] blocks on a promise, then tasks
-    from the pool [p] are executed until the promise blocking [t] is resolved.
-
-    This function should be used at the top level to enclose the calls to other
-    functions that may await on promises. This includes {!await},
-    {!parallel_for} and its variants. Otherwise, those functions will raise
-    [Unhandled] exception. *)
+(** [run p t] runs [t] synchronously on the calling domain. Work submitted
+    with {!async} is scheduled separately. *)
 
 val async : pool -> 'a task -> 'a promise
 (** [async p t] runs the task [t] asynchronously in the pool [p]. The function
     returns a promise [r] in which the result of the task [t] will be stored. *)
 
 val await : pool -> 'a promise -> 'a
-(** [await p r] waits for the promise [r] to be resolved. During the resolution,
-    other tasks in the pool [p] might be run using the calling domain and/or the
-    domains in the pool [p]. If the task associated with the promise have
-    completed successfully, then the result of the task will be returned. If the
-    task have raised an exception, then [await] raises the same exception.
-
-    Must be called with a call to {!run} in the dynamic scope to handle the
-    internal algebraic effects for task synchronization. *)
+(** [await p r] waits for a promise submitted to [p]. Other tasks may
+    execute while the caller waits. Returns the result or reraises the
+    exception from the callback. *)
 
 val parallel_for : ?chunk_size:int -> start:int -> finish:int ->
                    body:(int -> unit) -> pool -> unit
@@ -60,10 +52,7 @@ val parallel_for : ?chunk_size:int -> start:int -> finish:int ->
     the pool [p]. The chunk size [c] determines the number of body applications
     done in one task; this will default to [max(1, (finish-start + 1) / (8 *
     num_domains))]. Individual iterations may be run in any order. Tasks are
-    distributed to the participating domains using a divide-and-conquer scheme.
-
-    Must be called with a call to {!run} in the dynamic scope to handle the
-    internal algebraic effects for task synchronization. *)
+    distributed to the participating domains using a divide-and-conquer scheme. *)
 
 val parallel_for_reduce : ?chunk_size:int -> start:int -> finish:int ->
                 body:(int -> 'a) -> pool -> ('a -> 'a -> 'a) -> 'a -> 'a
@@ -71,10 +60,7 @@ val parallel_for_reduce : ?chunk_size:int -> start:int -> finish:int ->
     that the result returned by each iteration is reduced with [r] with initial
     value [i]. The reduce operations are performed in an arbitrary order and
     the reduce function needs to be associative in order to obtain a
-    deterministic result.
-
-    Must be called with a call to {!run} in the dynamic scope to handle the
-    internal algebraic effects for task synchronization. *)
+    deterministic result. *)
 
 val parallel_scan : pool -> ('a -> 'a -> 'a) -> 'a array -> 'a array
 (** [parallel_scan p op a] computes the scan of the array [a] in parallel with
@@ -82,10 +68,7 @@ val parallel_scan : pool -> ('a -> 'a -> 'a) -> 'a array -> 'a array
     and/or the domains in the pool [p]. Scan is similar to [Array.fold_left]
     but returns an array of reduced intermediate values. The reduce operations
     are performed in an arbitrary order and the reduce function needs to be
-    associative in order to obtain a deterministic result.
-
-    Must be called with a call to {!run} in the dynamic scope to handle the
-    internal algebraic effects for task synchronization. *)
+    associative in order to obtain a deterministic result. *)
 
 val parallel_find : ?chunk_size:int -> start:int -> finish:int ->
   body:(int -> 'a option) -> pool -> 'a option

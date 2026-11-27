@@ -1,28 +1,31 @@
-# domainslib port
+# Domainslib port
 
-Vendored from domainslib 0.5.2 (ISC).
+Vendored from Domainslib 0.5.2 (ISC). The port retains the `Task` and `Chan`
+interfaces; `Task` uses the ocamlcc Fiber scheduler instead of migrating OCaml
+effect continuations between domains.
 
-## Adaptation: effect-based await
+- `Task.setup_pool ~num_domains:0` creates a cooperative pool on the calling
+  domain. `Task.async` and `Task.await` use `Fiber.spawn` and `Fiber.await`.
+  No worker or notification pipe is created by this mode. Keep the pool and
+  its tasks on the owning domain.
+- A positive `num_domains` opts into hosted CPU parallelism. Workers take
+  unstarted callbacks from a mutex-protected FIFO. Each worker drives its
+  own Fiber scheduler: explicit `Fiber.fd_wait` lets that worker run other
+  tasks, and the suspended task resumes on the same worker. `Task.run` and
+  the inline branch of a parallel operation still execute on the caller.
+  Ordinary blocking I/O, such as `Unix.read` on a blocking descriptor,
+  occupies its worker until the call returns.
 
-Upstream's `Task.await` suspends the caller in a `Wait` effect whose
-continuation is resumed by whichever domain completes the task (stock
-OCaml 5 effect continuations can resume on any domain).  ARC's stackful
-fibers are bound to their creating OS thread, so that cross-fiber resume
-is rejected at runtime ("Fiber: coroutine/scheduler cross-call").  This
-port spins on the promise (`Domain.cpu_relax`) instead of suspending; no
-continuation is captured and the Wait handler stays unused.
+Hosted `Task.await` transfers a value or exception, not a stack. Pending
+awaiters use a private notification pipe each; completed promises need no
+pipe. The worker queue uses one shared notification pipe. This backend
+requires the hosted Domain and Fiber descriptor support; it does not add
+threading or descriptor requirements to the core runtime. Await submitted
+work before tearing down a pool.
 
-## Known limitation: concurrent work stealing
+The task pool no longer uses Saturn. The underlying cross-domain `tab`
+reallocation race in `Saturn.Work_stealing_deque` was separately fixed in
+`packages/ports/saturn/ws_deque.ml` (see [STEALING-RACE.md](STEALING-RACE.md)).
 
-Verified for single-domain pools (`~num_domains:0`): parallel_for,
-Task.run, teardown, and Chan send/recv all pass.  Any configuration with
-a concurrent stealer (spawned domains popping/stealing while the owner
-pushes, pops, or reallocates) can crash: a stealer's borrowed read of the
-owner's `Ws_deque.tab` can race with the owner's `realloc` store on
-another thread, so the stealer can retain an array whose refcount already
-dropped to zero (SEGV in `gen_array_get` / `arc_retain_val` inside
-`Multi_channel.recv_poll_repeated`).  The single-threaded
-field-borrow-across-store pattern is correct; the race is specific to
-concurrent field loads versus stores across domains.  This is an ARC
-lifetime/steal-protocol issue to resolve in the runtime (or by giving
-saturn's deque owner-pinned tabs), not in this port.
+Run `ninja ocpkg_domainslib` to exercise the packaged public API, and
+`ninja ocpkg_saturn_ws_deque` to exercise Saturn's concurrent work-stealing deque.

@@ -4,7 +4,7 @@ title: Native package catalog and workspace builder
 description: Pinned package metadata, verified vendoring, offline incremental compilation, and the Crunch integration.
 status: draft
 tags: [packages, supply-chain, build-cache, compatibility]
-generated: { by: gemini/1, at: 2026-11-25 }
+generated: { by: antigravity/1, at: 2026-11-27T10:28:00Z }
 sources:
   - id: user-design
     resource: conversation:ocamlcc-package-companion-2026-11-18
@@ -218,6 +218,29 @@ It preserves the upstream C and OCaml source bytes and takes the GMP flags
 from the host's `pkg-config`.
 
 [^zarith-check]: The fixture stages byte-identical sources and exercises the host GMP library.
+
+# Domainslib task pools
+
+The Domainslib port offers cooperative `Task` execution with
+`num_domains:0` and opts into hosted CPU parallelism only with a positive
+worker count. Hosted workers take unstarted callbacks from a mutex-protected
+FIFO and run them on their own [Fiber scheduler](/concepts/wren-fibers.md).
+Explicit `Fiber.fd_wait` releases the worker to run other tasks; blocking
+Unix calls do not. A pending hosted `Task.await` uses a private notification
+pipe to wake the awaiter without transferring a suspended stack between
+domains. The zero-worker path needs no worker or task notification pipes.
+
+`ninja ocpkg_domainslib` checks the packaged `Task` and `Chan` APIs across both
+the multi-domain ARC runtime and `--single-thread-rc`: CPU work on two worker
+domains, repeated awaits, cooperative `Fiber` I/O on both `num_domains:0` and
+hosted workers, blocking Unix pipe rendezvous, nested await with exception
+propagation, pool lifecycle/error contracts, `parallel_for`,
+`parallel_for_reduce`, `parallel_scan`, and `parallel_find`. The Domainslib
+port uses the Fiber+FIFO design instead of Saturn; separately,
+`packages/ports/saturn/ws_deque.ml` stores `tab` in `Stdlib.Atomic.t` so
+`caml_atomic_load_field` retains resized deque arrays under `atomic_field_lock`
+before `caml_atomic_exchange_field` can release them, verified by
+`ninja ocpkg_saturn_ws_deque`.
 
 # Standalone bundle
 

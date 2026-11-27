@@ -1,8 +1,22 @@
-# ARC work-stealing race — investigation handoff
+# ARC work-stealing race — investigation and resolution
 
-Status: open. Tracked as the "ARC runtime follow-up" item. This is the
-write-up for the crash found while porting domainslib (see
-README.md's "Known limitation" section for the short version).
+Status: resolved.
+
+1. **Domainslib task pool (`packages/ports/domainslib/task.ml`)**: replaced
+   `Multi_channel` / Saturn work-stealing with a Fiber-backed pool
+   (`num_domains:0` runs cooperatively on the calling domain's `Fiber`
+   scheduler; positive `num_domains` uses a mutex-protected FIFO and
+   notification pipes driving per-worker `Fiber` schedulers — see
+   [README.md](README.md)).
+2. **Saturn work-stealing deque (`packages/ports/saturn/ws_deque.ml`)**: fixed
+   the cross-domain `tab` lifetime race by storing `tab : 'a ref array
+   Stdlib.Atomic.t` instead of a plain `mutable` record field. Under ARC,
+   `Stdlib.Atomic.get` (`caml_atomic_load_field`) retains the array under
+   `atomic_field_lock` before `Stdlib.Atomic.set` (`caml_atomic_exchange_field`)
+   can detach and release an old `realloc` array. Verified with
+   `ninja ocpkg_saturn_ws_deque` (`tests/ocpkg/saturn_stealing_stress.ml`).
+
+The investigation notes below document the original crash and diagnosis.
 
 ## Symptom
 

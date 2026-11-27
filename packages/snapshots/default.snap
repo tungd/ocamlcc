@@ -369,10 +369,8 @@ pkg domain-local-await 1.0.1
   file Domain_local_await.mli <= Domain_local_await.mli
   file Thread_intf.ml <= Thread_intf.ml
 pkg domainslib 0.5.2
-  dep domain-local-await
-  dep saturn
   local ports/domainslib
-  tree 33ab439e8ba8ebeb3e18c42f9c3f8c5e5bfaf5fdf58e2606bba8d07d6db0c009
+  tree f47093f188ddae317461fee4672b7ac5ecd7cf4291c6cc6a7307e92c06650fa7
   wrapped Domainslib
   export Domainslib
   license "ISC"
@@ -381,7 +379,6 @@ pkg domainslib 0.5.2
   file domainslib.ml <= domainslib.ml
   file fun_queue.ml <= fun_queue.ml
   file fun_queue.mli <= fun_queue.mli
-  file multi_channel.ml <= multi_channel.ml
   file task.ml <= task.ml
   file task.mli <= task.mli
 pkg eqaf 0.10
@@ -697,7 +694,7 @@ pkg saturn 1.0.0
   dep backoff
   dep multicore-magic
   local ports/saturn
-  tree 34b91f3ede59b04eee790225e8de27d2df00dcabad7ad581231cccac39b7c9c1
+  tree 6286ae58994a45953ce1263caf7498cbb97b0b6763563bd4201b3c93d8c5a6e2
   wrapped Saturn
   export Saturn
   license "ISC"

@@ -37,12 +37,12 @@ type 'a t = {
   top : int Atomic.t;
   bottom : int Atomic.t;
   top_cache : int ref;
-  mutable tab : 'a ref array;
+  tab : 'a ref array Stdlib.Atomic.t;
 }
 
 let create () =
   let top = Atomic.make_contended 0 in
-  let tab = Array.make min_capacity (Obj.magic ()) in
+  let tab = Stdlib.Atomic.make (Array.make min_capacity (Obj.magic ())) in
   let bottom = Atomic.make_contended 0 in
   let top_cache = ref 0 |> Multicore_magic.copy_as_padded in
   { top; bottom; top_cache; tab } |> Multicore_magic.copy_as_padded
@@ -55,8 +55,9 @@ let of_list l =
   let len = List.length l in
   let capacity = max min_capacity (next_pow2 len) in
   let top = Atomic.make_contended 0 in
-  let tab = Array.make capacity (Obj.magic ()) in
-  List.iteri (fun i x -> Array.unsafe_set tab i (ref x)) l;
+  let tab_arr = Array.make capacity (Obj.magic ()) in
+  List.iteri (fun i x -> Array.unsafe_set tab_arr i (ref x)) l;
+  let tab = Stdlib.Atomic.make tab_arr in
   let bottom = Atomic.make_contended len in
   let top_cache = ref 0 |> Multicore_magic.copy_as_padded in
   { top; bottom; top_cache; tab } |> Multicore_magic.copy_as_padded
@@ -78,7 +79,7 @@ let push q v =
      [bottom] is only mutated by the owner. *)
   let b = Atomic.fenceless_get q.bottom in
   let t_cache = !(q.top_cache) in
-  let a = q.tab in
+  let a = Stdlib.Atomic.get q.tab in
   let size = b - t_cache in
   let capacity = Array.length a in
   if
@@ -94,7 +95,7 @@ let push q v =
   else
     let a = realloc a t_cache b capacity (capacity lsl 1) in
     Array.unsafe_set a (b land (Array.length a - 1)) v;
-    q.tab <- a;
+    Stdlib.Atomic.set q.tab a;
     Atomic.incr q.bottom
 
 (* *)
@@ -114,13 +115,13 @@ let pop_as : type a r. a t -> (a, r) poly -> r =
   let t = Atomic.fenceless_get q.top in
   let size = b - t in
   if 0 < size then begin
-    let a = q.tab in
+    let a = Stdlib.Atomic.get q.tab in
     let capacity = Array.length a in
     let out = Array.unsafe_get a (b land (capacity - 1)) in
     let res = !out in
     out := Obj.magic ();
     if size + size + size <= capacity - min_capacity then
-      q.tab <- realloc a t b capacity (capacity lsr 1);
+      Stdlib.Atomic.set q.tab (realloc a t b capacity (capacity lsr 1));
     match poly with Option -> Some res | Value -> res | Unit -> ()
   end
   else if b = t then begin
@@ -132,7 +133,7 @@ let pop_as : type a r. a t -> (a, r) poly -> r =
        remains so until the next [push]. *)
     Atomic.fenceless_set q.bottom (b + 1);
     if got then begin
-      let a = q.tab in
+      let a = Stdlib.Atomic.get q.tab in
       let out = Array.unsafe_get a (b land (Array.length a - 1)) in
       let res = !out in
       out := Obj.magic ();
@@ -162,7 +163,7 @@ let rec steal_as : type a r. a t -> Backoff.t -> (a, r) poly -> r =
   let b = Atomic.get q.bottom in
   let size = b - t in
   if 0 < size then
-    let a = q.tab in
+    let a = Stdlib.Atomic.get q.tab in
     let out = Array.unsafe_get a (t land (Array.length a - 1)) in
     if Atomic.compare_and_set q.top t (t + 1) then begin
       let res = !out in
