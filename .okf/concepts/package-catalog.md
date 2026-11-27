@@ -400,3 +400,6 @@ connect-only and no-signal options, and exercises response body and curried
 progress callbacks during a local transfer.
 The smoke also reads the response code. The SDK selects response-code and
 active-socket support for AutoAgent HTTP and CDP.
+The ARC closure calls consume their argument references, including the boxed
+progress counters. AutoAgent's combined Hub and research fixture exercises
+those callbacks alongside allocations on the Dispatch request queue.

@@ -218,6 +218,7 @@ static value caml_callback2(value f, value a, value b)
     return caml_callback2_exn(f, a, b);
 }
 
+/* The ARC call consumes the argument references. */
 static value caml_callbackN_exn(value f, int nargs, value *args)
 {
     return capture_callback_result(ocamlcc_apply_n(f, nargs, args));
@@ -1243,7 +1244,6 @@ static int cb_PROGRESSFUNCTION(void *data,
 
     result = caml_callbackN_exn(Field(conn->ocamlValues, Ocaml_PROGRESSFUNCTION),
                        4, callbackData);
-    for (int i = 0; i < 4; ++i) arc_release_val(callbackData[i]);
 
     int r = Is_exception_result(result) ? 1 : Bool_val(result);
 
@@ -1270,7 +1270,6 @@ static int cb_XFERINFOFUNCTION(void *data,
 
     result = caml_callbackN_exn(Field(conn->ocamlValues, Ocaml_XFERINFOFUNCTION),
                        4, callbackData);
-    for (int i = 0; i < 4; ++i) arc_release_val(callbackData[i]);
 
     int r = Is_exception_result(result) ? 1 : Bool_val(result);
 
