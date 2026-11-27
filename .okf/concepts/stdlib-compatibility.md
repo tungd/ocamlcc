@@ -50,7 +50,11 @@ The compiler verifies the scalar intervals in `Uchar.is_valid` and the
 identity success path in `Uchar.of_int` before including their inline hints
 in the summary. Consumers test those intervals inline. Invalid inputs go
 through the original, link-stamped entry so validation and exception text
-come from the same stdlib implementation.
+come from the same stdlib implementation. The materialized interface also exposes
+`Uchar.unsafe_of_int` as the upstream identity primitive. Generated Unicode
+tables can initialize scalar values without generic call and exception paths.
+`ninja -j1 test_stdlib_opt` verifies the conversion emits no call and preserves
+the scalar value.
 
 # Build and test
 

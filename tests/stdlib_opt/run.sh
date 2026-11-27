@@ -24,6 +24,13 @@ if grep -Fq 'call extern $arc_fiber_push' "$work/read16.ssa"; then
     exit 1
 fi
 
+awk '/^export function l \$ocamlcc_Main\.encode_scalar\(/,/^}/' "$work/with-opt.ssa" > "$work/encode-scalar.ssa"
+test -s "$work/encode-scalar.ssa"
+if grep -Eq 'call ' "$work/encode-scalar.ssa"; then
+    echo 'Uchar.unsafe_of_int should compile to an identity' >&2
+    exit 1
+fi
+
 # Exercise loading without loose object files.
 pack="$work/pack"
 mkdir -p "$pack"

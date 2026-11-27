@@ -706,6 +706,10 @@ _COMPAT_PATCHES: dict[str, list[tuple[str, str]]] = {
     ],
     "uchar.mli": [
         ("val to_int : t -> int", 'external to_int : t -> int = "%identity"'),
+        (
+            "val unsafe_of_int : int -> t",
+            'external unsafe_of_int : int -> t = "%identity"',
+        ),
     ],
     "uchar.ml": [
         (

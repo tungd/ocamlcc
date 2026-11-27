@@ -1,3 +1,4 @@
+let[@inline never] encode_scalar n = Uchar.unsafe_of_int n
 let[@inline never] via_map f v = Option.map f v
 let[@inline never] via_bind r f = Result.bind r f
 let[@inline never] via_fold f init xs = List.fold_left f init xs
@@ -19,6 +20,7 @@ let expect_bounds_error read bytes offset =
   | exception Invalid_argument message -> assert (message = "index out of bounds")
 
 let () =
+  assert (Uchar.to_int (encode_scalar 0x1f642) = 0x1f642);
   assert (via_map succ (Some 41) = Some 42);
   assert (via_bind (Ok 6) (fun n -> Ok (n * 7)) = Ok 42);
   assert (via_fold ( + ) 0 [10; 15; 17] = 42);
