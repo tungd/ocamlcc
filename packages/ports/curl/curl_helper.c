@@ -391,6 +391,8 @@ struct Connection
     value ocamlValues;
 
     size_t refcount; /* number of references to this structure */
+    value multi_easy;
+    Connection *multi_next;
 
     char *curl_ERRORBUFFER;
     char *curl_POSTFIELDS;
@@ -921,6 +923,8 @@ static Connection* allocConnection(CURL* h)
     curl_easy_setopt(h, CURLOPT_PRIVATE, connection);
 
     connection->refcount = 0;
+    connection->multi_easy = Val_unit;
+    connection->multi_next = NULL;
 
     connection->curl_ERRORBUFFER = NULL;
     connection->curl_POSTFIELDS = NULL;
@@ -4728,6 +4732,7 @@ struct ml_multi_handle
 {
   CURLM* handle;
   value values; /* callbacks */
+  Connection *attached;
 };
 
 enum
@@ -4745,6 +4750,19 @@ typedef struct ml_multi_handle ml_multi_handle;
 #define Multi_val(v) (*(ml_multi_handle**)Data_custom_val(v))
 #define CURLM_val(v) (Multi_val(v)->handle)
 
+/* The multi stack owns the original easy value until removal. */
+static value take_easy(ml_multi_handle *multi, Connection *conn)
+{
+  Connection **link = &multi->attached;
+  while (*link != conn && *link != NULL) link = &(*link)->multi_next;
+  if (*link == NULL) return Val_unit;
+  *link = conn->multi_next;
+  value easy = conn->multi_easy;
+  conn->multi_next = NULL;
+  conn->multi_easy = Val_unit;
+  return easy;
+}
+
 /* custom ops dropped (ARC foreign boxing) */
 
 static void raise_multi_error(char const* msg)
@@ -4754,7 +4772,7 @@ static void raise_multi_error(char const* msg)
   if (NULL == exception)
   {
     exception = caml_named_value("Curl.Multi.Error");
-    if (NULL == exception) caml_invalid_argument("Curl.Multi.Error");
+    if (NULL == exception) { caml_invalid_argument("Curl.Multi.Error"); return; }
   }
 
   caml_raise_with_string(*exception, msg);
@@ -4768,7 +4786,7 @@ static void raise_multi_cerror(char const* func, CURLMcode code)
   if (NULL == exception)
   {
     exception = caml_named_value("Curl.Multi.CError");
-    if (NULL == exception) caml_invalid_argument("Curl.Multi.CError");
+    if (NULL == exception) { caml_invalid_argument("Curl.Multi.CError"); return; }
   }
 
   data = caml_alloc(4, 0);
@@ -4792,13 +4810,16 @@ value ocaml_curl_multi_init(value unit)
   ml_multi_handle* multi = (ml_multi_handle*)malloc(sizeof(ml_multi_handle));
   CURLM* h = curl_multi_init();
 
-  if (!h)
+  if (!h || !multi)
   {
+    if (h) curl_multi_cleanup(h);
     free(multi);
     raise_multi_error("ocaml_curl_multi_init");
+    return Val_unit;
   }
 
   multi->handle = h;
+  multi->attached = NULL;
   multi->values = caml_alloc(multi_values_total, 0);
   arc_retain_val(*(value *)&multi->values);
 
@@ -4817,6 +4838,8 @@ value ocaml_curl_multi_cleanup(value handle)
 
   CURLMcode rc = curl_multi_cleanup(h->handle);
 
+  while (h->attached != NULL)
+    arc_release_val(take_easy(h, h->attached));
   arc_release_val_at(&h->values);
 
   free(h);
@@ -4871,13 +4894,17 @@ value ocaml_curlm_remove_finished(value v_multi)
     {
         Store_field(Field(conn->ocamlValues, Ocaml_ERRORBUFFER), 0, caml_copy_string(conn->curl_ERRORBUFFER));
     }
-    conn->refcount--;
-    /* NB: same handle, but different block */
-    v_easy = ocaml_curl_alloc(conn);
+    v_easy = take_easy(Multi_val(v_multi), conn);
+    if (v_easy == Val_unit) {
+      caml_failwith("completed easy handle is not attached");
+      return Val_none;
+    }
     v_tuple = caml_alloc_tuple(2);
-    Store_field(v_tuple,0,v_easy);
-    Store_field(v_tuple,1,Val_int(result)); /* CURLcode */
-    { arc_retain_val(caml_alloc_some(v_tuple)); return caml_alloc_some(v_tuple); }
+    Field(v_tuple, 0) = v_easy;
+    Field(v_tuple, 1) = Val_int(result);
+    value some = caml_alloc_small(1, 0);
+    Field(some, 0) = v_tuple;
+    return some;
   }
 }
 
@@ -5023,17 +5050,17 @@ value ocaml_curl_multi_add_handle(value v_multi, value v_easy)
       raiseError(conn, result);
   }
 
-  /* prevent collection of OCaml value while the easy handle is used
-   and may invoke callbacks registered on OCaml side */
-  conn->refcount++;
-
-  /* may invoke callbacks so need to be consistent with locks */
   rc = curl_multi_add_handle(multi, conn->handle);
   if (CURLM_OK != rc)
   {
-    conn->refcount--; /* not added, revert */
-    check_mcode("curl_multi_add_handle",rc);
+    check_mcode("curl_multi_add_handle", rc);
+    return Val_unit;
   }
+
+  arc_retain_val(v_easy);
+  conn->multi_easy = v_easy;
+  conn->multi_next = Multi_val(v_multi)->attached;
+  Multi_val(v_multi)->attached = conn;
 
   { arc_retain_val(Val_unit); return Val_unit; }
 }
@@ -5046,8 +5073,8 @@ value ocaml_curl_multi_remove_handle(value v_multi, value v_easy)
 
   /* may invoke callbacks so need to be consistent with locks */
   rc = curl_multi_remove_handle(multi, conn->handle);
-  conn->refcount--;
-  check_mcode("curl_multi_remove_handle",rc);
+  if (rc == CURLM_OK) arc_release_val(take_easy(Multi_val(v_multi), conn));
+  else check_mcode("curl_multi_remove_handle",rc);
 
   { arc_retain_val(Val_unit); return Val_unit; }
 }

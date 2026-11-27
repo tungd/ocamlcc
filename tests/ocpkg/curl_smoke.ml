@@ -26,7 +26,22 @@ let test () =
         Curl.perform handle;
         assert (Curl.get_responsecode handle = 0);
         assert (Buffer.contents received = expected);
-        assert !progress))
+        assert !progress;
+        Buffer.clear received;
+        let multi = Curl.Multi.create () in
+        Fun.protect ~finally:(fun () -> Curl.Multi.cleanup multi) (fun () ->
+          let timer_changes = ref 0 in
+          Curl.Multi.set_timer_function multi (fun _ -> incr timer_changes);
+          Curl.Multi.add multi handle;
+          Curl.Multi.action_timeout multi;
+          (match Curl.Multi.remove_finished multi with
+           | Some (completed, Curl.CURLE_OK) when completed == handle -> ()
+           | _ ->
+               Printf.eprintf "ARC multi did not return the original completed handle\n%!";
+               exit 1);
+          assert (Curl.Multi.remove_finished multi = None);
+          assert (!timer_changes > 0);
+          assert (Buffer.contents received = expected))))
 
 let () =
   match test () with

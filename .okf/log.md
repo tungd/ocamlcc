@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-28 (codex/1) — Keep the original easy handle alive until libcurl Multi reports completion or detaches it. [Package catalog](/concepts/package-catalog.md#libcurl-transport-options)
+
 - 2026-11-28 (codex/1) — Remove the second release of libcurl progress callback arguments and verify repeated AutoAgent loopback requests. [Package catalog](/concepts/package-catalog.md#libcurl-transport-options)
 
 - 2026-11-28 (codex/1) — Enable libcurl response-code and active-socket queries and return immediately after setting an error for an unsupported info query. [Package catalog](/concepts/package-catalog.md#libcurl-transport-options)

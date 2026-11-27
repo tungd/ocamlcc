@@ -403,3 +403,7 @@ active-socket support for AutoAgent HTTP and CDP.
 The ARC closure calls consume their argument references, including the boxed
 progress counters. AutoAgent's combined Hub and research fixture exercises
 those callbacks alongside allocations on the Dispatch request queue.
+
+The Multi binding retains each attached easy handle and returns that same
+handle on completion. Removal and cleanup release the retained reference.
+The package smoke test checks handle identity and drains a file transfer.
