@@ -93,6 +93,12 @@ handlers release their captures. The same smoke binary passed with the
 Dispatch C stubs and ARC runtime instrumented with ASan and UBSan on macOS
 ARM64. LeakSanitizer was disabled in that run.
 
+# SQLite row callbacks
+
+The SQLite port supplies nullable and non-null row values and column headers
+as separate OCaml arguments. `ninja -j1 ocpkg_sqlite3_callbacks` exercises
+both callback forms against the system SQLite library.
+
 # WebAuthn dependency overlay
 
 The default catalog provides Mirage Crypto 2.4.1, including EC and the Unix
