@@ -48,6 +48,41 @@ Jsont, Logs, Ptime, Re, Tyxml, and Uutf. [ARC Unix compatibility](/concepts/stdl
 Package names, relative paths, compilation inputs, and SHA-256 values are
 validated before they enter the parsed model.
 
+# Dispatch queues on macOS
+
+The local `dispatch` package exposes main, global, and owned queues.
+`async` and `after_ns` retain their OCaml closure until the native callback
+finishes and report uncaught callback exceptions to stderr. A stoppable
+wait uses the runtime condition variable so the caller can sleep while
+other queues continue. `ninja ocpkg_dispatch` verifies serial ordering and
+a delayed stop using the default multi-thread ARC runtime.
+
+Timer sources support leeway and one-shot or repeating delivery. Cancellation
+runs on the target queue after its last event, then releases the retained ARC
+callbacks. Cancelling a suspended source balances its native suspension so
+cleanup can run. The smoke test covers one-shot cancellation and repeated
+suspend and cancel calls.
+
+Read and write sources accept an ARC Unix file descriptor and pass the byte
+hint from libdispatch to the event handler. Ownership stays with the caller.
+Close a descriptor after every source attached to it has acknowledged
+cancellation. The pipe test sends a payload between read and write sources
+and closes both descriptors in their cancellation handlers.
+
+Signal sources share an ignored POSIX disposition while they are active and
+restore the previous disposition after the last cancellation, if the
+disposition is still ignored. The smoke test receives both SIGUSR1 and
+SIGWINCH and waits for their cancel handlers.
+
+`Dispatch.main` hands the main thread to libdispatch after leaving the ARC
+mutator gate. The smoke test submits work from a global queue to the main
+queue and runs the cycle collector from the main-queue callback.
+
+Weak references verify that completed async callbacks and cancelled timer
+handlers release their captures. The same smoke binary passed with the
+Dispatch C stubs and ARC runtime instrumented with ASan and UBSan on macOS
+ARM64. LeakSanitizer was disabled in that run.
+
 # Verified vendoring
 
 `Pkg_vendor` resolves dependencies before their users. `Pkg_project.read_lock`

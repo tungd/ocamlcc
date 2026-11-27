@@ -710,6 +710,15 @@ build ocpkg_domainslib: run_ocpkg_test tests/ocpkg/domainslib.sh | $builddir/bin
 build ocpkg_saturn_ws_deque: run_ocpkg_test tests/ocpkg/saturn_ws_deque.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
 build ocpkg_test: phony ocpkg_native_cli ocpkg_workspace_incremental ocpkg_wrapped_packages ocpkg_publish ocpkg_native_library ocpkg_arc_unix ocpkg_threads ocpkg_parallel_progress ocpkg_debug_release ocpkg_domainslib ocpkg_saturn_ws_deque
 
+rule run_ocpkg_package_smoke
+  command = sh tests/ocpkg/package_smoke.sh $builddir/bin/ocpkg $package $extra_packages
+  description = TEST ocpkg $package
+  pool = console
+
+build ocpkg_dispatch: run_ocpkg_package_smoke tests/ocpkg/package_smoke.sh tests/ocpkg/dispatch_smoke.ml | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
+  package = dispatch
+  extra_packages = arc-unix
+
 build ocpkg_catalog: run_ocpkg_test tests/ocpkg/catalog_daily.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
 
 rule run_ocpkg_mirage

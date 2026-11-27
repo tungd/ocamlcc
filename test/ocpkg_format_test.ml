@@ -80,7 +80,7 @@ let () =
     let names = List.map (fun package -> Package_name.to_string package.package.name) packages in
     assert (names = ["alcotest"; "alcotest-engine"; "alcotest-stdlib-ext"; "alcotest-stubs";
                      "angstrom"; "arc-threads"; "arc-unix"; "astring"; "backoff"; "base64"; "bigstringaf";
-                     "bos"; "bytesrw"; "cmarkit"; "cmdliner"; "crunch"; "crunch-unix"; "curl"; "digestif";
+                     "bos"; "bytesrw"; "cmarkit"; "cmdliner"; "crunch"; "crunch-unix"; "curl"; "digestif"; "dispatch";
                      "domain-local-await"; "domainslib"; "eqaf";
                      "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "matrix"; "mosaic_ui"; "multicore-magic"; "ptime"; "re"; "rresult"; "saturn"; "sqlite3"; "str"; "stringext"; "thread-table"; "toffee"; "tree_sitter"; "tree_sitter_json"; "tyxml"; "uri"; "uutf"; "webs"; "yaml"; "zipc"])
   end
