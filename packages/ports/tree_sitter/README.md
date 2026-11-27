@@ -35,3 +35,28 @@ abstract-type values wrapping custom blocks — same class as the
 domainslib work-stealing race (cross-boundary field/borrow lifetime),
 not in the stub translation.  Parser/tree/query handles follow the
 same path and likely share the issue.
+
+### Bisect results (for the runtime-side investigation)
+
+Minimal foreign-box probes all PASS in isolation:
+
+- box(make) -> box(read) in one unit, with a static payload: OK.
+- The same across an mli boundary: OK.
+- The tree-sitter shape (boxed nativeint argument -> deref -> malloc'd
+  handle -> foreign box -> read through two indirections), with two
+  boxes alive at once: OK.
+- The whole probe repeated across two compilation units with an mli,
+  with the vendored tree-sitter C runtime linked into the workspace:
+  OK (read=42, read2=43, read3=42).
+
+The corruption only appears in the real package context: 18 wrapped
+units (-for-pack Tree_sitter), the 60-function stub, and a value
+created in the tree_sitter package, returned through the
+tree_sitter_json package, and consumed back in tree_sitter.  The
+box's word is rewritten to a self-pointer with the payload at +8
+sometime between of_address's return and the next accessor call.
+That layout — [self, payload] — looks like a forwarding/cons cell
+written over the box; sqlite3's identical FOREIGN-box handle scheme
+works, so the trigger is specific to this package shape (candidate:
+the wrapped-pack alias path or a cross-package value hop rewriting
+the box).
