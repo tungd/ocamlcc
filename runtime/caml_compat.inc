@@ -196,6 +196,12 @@ value ocamlcc_caml_install_lookup(value fn)
 
 const value *caml_named_value(const char *name)
 {
+    /* Names registered through Callback.register live in the primitives.c
+       registry (visible here: caml_compat.inc is included at the end of
+       primitives.c).  Fall back to an installed OCaml lookup closure. */
+    for (struct arc_named_value *nv = g_named_values; nv != NULL; nv = nv->next)
+        if (strcmp(nv->name, name) == 0)
+            return (const value *)(uintptr_t)&nv->v;
     value lookup = atomic_load_explicit(&caml_lookup, memory_order_acquire);
     if (lookup == 0)
         return NULL;

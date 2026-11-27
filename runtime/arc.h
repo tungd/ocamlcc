@@ -153,6 +153,13 @@ void    ocamlcc_exit_val(int64_t val) __attribute__((noreturn));
 int64_t ocamlcc_alloc_float(double d);
 void ocamlcc_store_boxed_float(int64_t *slot, double value);
 int64_t ocamlcc_alloc_custom(uint32_t kind, uint64_t bits);
+
+/* Named values: the OCaml side registers through the stdlib's
+   Callback.register (caml_register_named_value); C stubs look values up
+   with caml_named_value, which returns NULL when absent.  Registered
+   values are retained for the process lifetime. */
+void           caml_register_named_value(const char *name, int64_t v);
+const int64_t *caml_named_value(const char *name);
 int64_t ocamlcc_gen_makearray(int64_t n, const int64_t *elems);
 int64_t ocamlcc_gen_array_get(int64_t safe, int64_t arr, int64_t idx_val);
 int64_t ocamlcc_gen_array_set(int64_t safe, int64_t arr, int64_t idx_val, int64_t v);

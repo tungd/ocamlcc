@@ -218,6 +218,32 @@ int64_t ocamlcc_alloc_custom(uint32_t kind, uint64_t bits)
     return (int64_t)(uintptr_t)p;
 }
 
+/* ---- Named values (Callback.register / caml_named_value) ---- */
+
+struct arc_named_value {
+    const char *name;
+    int64_t v;
+    struct arc_named_value *next;
+};
+
+static struct arc_named_value *g_named_values = NULL;
+
+void caml_register_named_value(const char *name, int64_t v)
+{
+    struct arc_named_value *nv = malloc(sizeof *nv);
+    const char *copy = strdup(name);
+    if (nv == NULL || copy == NULL) {
+        raise_failure_cstr("Callback.register", 16u);
+        return;
+    }
+    /* Registered values are held for the process lifetime. */
+    arc_retain_val(v);
+    nv->name = copy;
+    nv->v = v;
+    nv->next = g_named_values;
+    g_named_values = nv;
+}
+
 static inline double unbox_float(int64_t v)
 {
     double d;
