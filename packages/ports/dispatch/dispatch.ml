@@ -49,6 +49,9 @@ module Source = struct
     queue -> int64 -> int64 -> bool -> (int -> unit) -> (unit -> unit) -> t =
     "ocaml_dispatch_timer_bytecode" "ocaml_dispatch_timer"
 
+  external make_wall_timer : queue -> int64 -> (int -> unit) -> (unit -> unit) -> t =
+    "ocaml_dispatch_wall_timer"
+
   external make_fd :
     queue -> Unix.file_descr -> bool -> (int -> unit) -> (unit -> unit) -> t option =
     "ocaml_dispatch_fd"
@@ -87,6 +90,12 @@ module Source = struct
     in
     Gc.finalise release source;
     source
+  let wall_timer queue ~at_ns ?(on_cancel = ignore) callback =
+    if Int64.compare at_ns 0L <= 0 then invalid_arg "Dispatch.Source.wall_timer deadline";
+    let source = make_wall_timer queue at_ns (fun _ -> callback ()) on_cancel in
+    Gc.finalise release source;
+    source
+
 end
 
 external main : unit -> 'a = "ocaml_dispatch_main"

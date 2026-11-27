@@ -23,6 +23,7 @@ extern ml_value arc_unix_signal_number(ml_value number);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static ml_value box_pointer(void *pointer)
 {
@@ -389,13 +390,19 @@ ml_value ocaml_dispatch_signal(ml_value queue, ml_value number,
     return source_option(native, (int)signal, event, on_cancel);
 }
 
-ml_value ocaml_dispatch_timer(ml_value queue, ml_value interval, ml_value leeway,
-                             ml_value repeat, ml_value event, ml_value on_cancel)
+static dispatch_source_t create_timer(ml_value queue)
 {
     dispatch_source_t native =
         dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue_value(queue));
     if (native == NULL)
         abort();
+    return native;
+}
+
+ml_value ocaml_dispatch_timer(ml_value queue, ml_value interval, ml_value leeway,
+                             ml_value repeat, ml_value event, ml_value on_cancel)
+{
+    dispatch_source_t native = create_timer(queue);
     int64_t ns = boxed_int64(interval);
     uint64_t tolerance = (uint64_t)boxed_int64(leeway);
     bool one_shot = repeat == 1;
@@ -410,6 +417,20 @@ ml_value ocaml_dispatch_timer_bytecode(ml_value *arguments, int argc)
     (void)argc;
     return ocaml_dispatch_timer(arguments[0], arguments[1], arguments[2],
                                 arguments[3], arguments[4], arguments[5]);
+}
+
+ml_value ocaml_dispatch_wall_timer(ml_value queue, ml_value deadline,
+                                   ml_value event, ml_value on_cancel)
+{
+    dispatch_source_t native = create_timer(queue);
+    int64_t ns = boxed_int64(deadline);
+    struct timespec at = {
+        .tv_sec = (time_t)(ns / NSEC_PER_SEC),
+        .tv_nsec = (long)(ns % NSEC_PER_SEC)
+    };
+    dispatch_source_set_timer(native, dispatch_walltime(&at, 0),
+                              DISPATCH_TIME_FOREVER, 0);
+    return activate_source(native, true, 0, event, on_cancel);
 }
 
 ml_value ocaml_dispatch_source_cancel(ml_value value)

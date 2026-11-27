@@ -52,6 +52,11 @@ module Source : sig
     (unit -> unit) ->
     t
 
+  (** One-shot timer at a positive Unix wall-clock timestamp in nanoseconds.
+      Wall-clock adjustments affect when the deadline is reached. *)
+  val wall_timer :
+    queue -> at_ns:int64 -> ?on_cancel:(unit -> unit) -> (unit -> unit) -> t
+
   (** Request cancellation. [on_cancel] runs on the source queue after the
       last event handler has returned. It is safe to dispose of any resources
       used by the source from [on_cancel]. *)

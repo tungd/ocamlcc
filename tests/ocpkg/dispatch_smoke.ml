@@ -40,6 +40,19 @@ let test_timers () =
     Dispatch.Source.cancel source);
   assert (Atomic.get fired = 1)
 
+let test_wall_timer () =
+  let queue = Dispatch.Queue.create Utility in
+  let deadline = Unix.gettimeofday () +. 0.03 in
+  let at_ns = Int64.of_float (deadline *. 1e9) in
+  let fired = ref None in
+  let timer = ref None in
+  Dispatch.run_until_stopped (fun stop ->
+      timer := Some (Dispatch.Source.wall_timer queue ~at_ns
+        ~on_cancel:(fun () -> Dispatch.stop stop)
+        (fun () -> fired := Some (Unix.gettimeofday ()))));
+  assert (Option.get !fired >= deadline -. 0.001);
+  Option.iter Dispatch.Source.cancel !timer
+
 let test_pipe () =
   let input, output = Unix.pipe () in
   let queue = Dispatch.Queue.create Utility in
@@ -129,6 +142,7 @@ let test_cancel_releases_capture () =
 let () =
   test_serial_queue ();
   test_timers ();
+  test_wall_timer ();
   test_pipe ();
   test_signals ();
   test_completed_callback_releases_capture ();

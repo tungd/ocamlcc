@@ -73,6 +73,10 @@ callbacks. Cancelling a suspended source balances its native suspension so
 cleanup can run. The smoke test covers one-shot cancellation and repeated
 suspend and cancel calls.
 
+A wall-clock timer accepts a Unix timestamp in nanoseconds and fires once.
+It uses libdispatch wall time for calendar deadlines and acknowledges cancellation
+on the source queue. The smoke fixture verifies delivery at the requested time.
+
 Read and write sources accept an ARC Unix file descriptor and pass the byte
 hint from libdispatch to the event handler. Ownership stays with the caller.
 Close a descriptor after every source attached to it has acknowledged
