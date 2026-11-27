@@ -53,10 +53,20 @@ The corruption only appears in the real package context: 18 wrapped
 units (-for-pack Tree_sitter), the 60-function stub, and a value
 created in the tree_sitter package, returned through the
 tree_sitter_json package, and consumed back in tree_sitter.  The
-box's word is rewritten to a self-pointer with the payload at +8
-sometime between of_address's return and the next accessor call.
-That layout — [self, payload] — looks like a forwarding/cons cell
-written over the box; sqlite3's identical FOREIGN-box handle scheme
-works, so the trigger is specific to this package shape (candidate:
-the wrapped-pack alias path or a cross-package value hop rewriting
-the box).
+box's word is rewritten to a self-pointer with the payload at +8.
+
+### Freelist identification (updated)
+
+That [self, payload] layout is malloc freelist metadata: the Language
+box is FREED (refcount reaches zero) while the OCaml binding still
+holds it — the accessor then reads freed memory.  A minimal
+three-package probe (wrapped ts_probe + wrapped ts_probe_json hopping
+the value across packages, the exact tree-sitter shape) passes, so the
+over-release is specific to the real package's call sequence — most
+likely the retain/release balance around the external return in
+ocamlcc's generated code when the box crosses the wrapped facade.
+Next step: dump the generated IR for the failing sequence
+(Language.of_address -> binding -> Language.version) and diff the
+retain/release pattern against the working three-package probe
+(recreate from this description; the throwaway probe packages were
+removed from the catalog).

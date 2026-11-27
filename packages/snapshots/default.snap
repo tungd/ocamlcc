@@ -901,7 +901,7 @@ pkg toffee 0.1.0
   file tree.mli <= tree.mli
 pkg tree_sitter 0.1.0
   local ports/tree_sitter
-  tree 2a1293ab45ff9431cae88d27465634ca3653b38f8f8ff0f33d36b806d4c4d5d9
+  tree 516fbc095e223f6fe7950476e8cf949e6a2e268dfb2fd7216164bd8af0f9fc08
   wrapped Tree_sitter
   export Tree_sitter
   license "MIT"
