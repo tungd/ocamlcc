@@ -24,6 +24,7 @@ let test () =
           String.length chunk);
         Curl.set_url handle ("file://" ^ filename);
         Curl.perform handle;
+        assert (Curl.get_responsecode handle = 0);
         assert (Buffer.contents received = expected);
         assert !progress))
 

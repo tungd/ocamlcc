@@ -398,3 +398,5 @@ The Curl port selects transfer options from the SDK version when there is no
 autoconf config header. `ninja -j1 ocpkg_curl` checks the timeouts,
 connect-only and no-signal options, and exercises response body and curried
 progress callbacks during a local transfer.
+The smoke also reads the response code. The SDK selects response-code and
+active-socket support for AutoAgent HTTP and CDP.

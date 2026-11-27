@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-28 (codex/1) — Enable libcurl response-code and active-socket queries and return immediately after setting an error for an unsupported info query. [Package catalog](/concepts/package-catalog.md#libcurl-transport-options)
+
 - 2026-11-28 (codex/1) — Enable the Curl options used by AutoAgent and pass curried callback arguments through the ARC closure API. [Package catalog](/concepts/package-catalog.md#libcurl-transport-options)
 
 - 2026-11-27 (codex/1) — Add Unix.mktime for AutoAgent schedule conversion and verify normalized local dates under both ARC runtime modes. [Stdlib compatibility](/concepts/stdlib-compatibility.md#arc-unix-local-calendar-conversion)

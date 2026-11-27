@@ -451,7 +451,7 @@ pkg crunch-unix 0.1
 pkg curl 0.10.0
   dep arc-unix
   local ports/curl
-  tree 0c74f1beca1b3f7e09384d202f3bfe8c011df00cca9f4b4f65c590be90a34587
+  tree 6e5b3e1fa0e718d024fcf03d6d9859bc23a2c1dda062f7f60af6b5352adae7c0
   ldflag -lcurl
   wrapped Curl
   export Curl

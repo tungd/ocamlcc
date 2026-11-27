@@ -288,6 +288,9 @@ static void arc_release_val_at(value *slot)
 #if LIBCURL_VERSION_NUM >= 0x070a00
 #define HAVE_DECL_CURLOPT_NOSIGNAL 1
 #endif
+#if LIBCURL_VERSION_NUM >= 0x070a08
+#define HAVE_DECL_CURLINFO_RESPONSE_CODE 1
+#endif
 #if LIBCURL_VERSION_NUM >= 0x070f02
 #define HAVE_DECL_CURLOPT_CONNECT_ONLY 1
 #endif
@@ -297,6 +300,9 @@ static void arc_release_val_at(value *slot)
 #endif
 #if LIBCURL_VERSION_NUM >= 0x072000
 #define HAVE_DECL_CURLOPT_XFERINFOFUNCTION 1
+#endif
+#if LIBCURL_VERSION_NUM >= 0x072d00
+#define HAVE_DECL_CURLINFO_ACTIVESOCKET 1
 #endif
 #endif
 
@@ -888,10 +894,12 @@ static void raiseError(Connection *conn, CURLcode code)
 
     exception = caml_named_value("CurlException");
 
-    if (exception == NULL)
+    if (exception == NULL) {
         caml_failwith("CurlException not registered");
-
-    caml_raise_with_arg(*exception, exceptionData);
+    } else {
+        caml_raise_with_arg(*exception, exceptionData);
+    }
+    arc_release_val(exceptionData);
 }
 
 static void resetOcamlValues(Connection* connection)
@@ -4451,11 +4459,13 @@ value ocaml_curl_easy_getinfo(value conn, value option)
     /* sync check_enums */
     default:
         caml_failwith("Invalid CURLINFO Option");
-        break;
+        return Val_unit;
     }
 
-    if (curlResult != CURLE_OK)
+    if (curlResult != CURLE_OK) {
         raiseError(connection, curlResult);
+        return Val_unit;
+    }
 
     switch (resultType)
     {
