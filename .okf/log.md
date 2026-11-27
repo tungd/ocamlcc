@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-27 (codex/1) — Fix Tree-sitter boxed handle accessors and verify parsing and highlighting through the JSON grammar. [Package catalog](/concepts/package-catalog.md#tree-sitter-arc-handle-regression)
+
 - 2026-11-27 (codex/1) — Deliver SQLite row and header arguments to ARC callbacks and verify both nullable and non-null rows. [SQLite row callbacks](/concepts/package-catalog.md#sqlite-row-callbacks)
 
 - 2026-11-27 (codex/1) — Package Mirage Crypto in the default catalog and stage the pinned WebAuthn dependency overlay. [Package catalog](/concepts/package-catalog.md#webauthn-dependency-overlay)

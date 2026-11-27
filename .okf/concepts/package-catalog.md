@@ -382,3 +382,8 @@ comparisons, and the Ptime suites and API examples. The assertion-adapter
 negative controls passed. See
 `packages/evidence/non-lwt-macos-arm64.md` for every check and the explicit
 upstream test-framework adaptation. No package or upstream test body was edited.
+
+## Tree-sitter ARC handle regression
+
+`ninja -j1 ocpkg_tree_sitter` verifies language metadata, parsing, and query
+highlighting through the wrapped Tree-sitter and JSON grammar packages.

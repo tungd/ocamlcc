@@ -127,22 +127,16 @@ static void caml_raise_out_of_memory_stub(void)
 #define String_val(v) ((const char *)(uintptr_t)(v))
 #define Is_block(v) (((uintnat)(v) & 1) == 0)
 #define Wosize_val(v) wosize(v)
-#define Data_custom_val(v) ((void *)(uintptr_t)(v))
 
-/* ---- handle accessors ---- */
+/* The ARC custom payload is one word containing the handle pointer. */
+#define Language_val(v) (*(struct ts_language_handle **)(uintptr_t)(v))
+#define Parser_val(v) (*(struct ts_parser_handle **)(uintptr_t)(v))
+#define Tree_val(v) (*(struct ts_tree_handle **)(uintptr_t)(v))
+#define Node_val(v) (*(struct ts_node_handle **)(uintptr_t)(v))
+#define Query_val(v) (*(struct ts_query_handle **)(uintptr_t)(v))
+#define QueryCursor_val(v) (*(struct ts_query_cursor_handle **)(uintptr_t)(v))
 
-#define Language_val(v) (*(struct ts_language_handle**)(uintptr_t)(v))
-#define Parser_val(v) (*(struct ts_parser_handle**)(uintptr_t)(v))
-#define Tree_val(v) (*(struct ts_tree_handle**)(uintptr_t)(v))
-#define Node_val(v) (*(struct ts_node_handle**)(uintptr_t)(v))
-#define Query_val(v) (*(struct ts_query_handle**)(uintptr_t)(v))
-#define QueryCursor_val(v) (*(struct ts_query_cursor_handle**)(uintptr_t)(v))
-
-
-/* Explicit cleanup, registered from the OCaml side via Gc.finalise. */
-
-/* Handle types */
-
+/* Explicit cleanup is registered from the OCaml side via Gc.finalise. */
 struct ts_language_handle {
   const TSLanguage* language;
 };
@@ -166,28 +160,6 @@ struct ts_query_handle {
 struct ts_query_cursor_handle {
   TSQueryCursor* cursor;
 };
-
-#define Language_val(v) ((struct ts_language_handle*)Data_custom_val(v))
-#define Parser_val(v) ((struct ts_parser_handle*)Data_custom_val(v))
-#define Tree_val(v) ((struct ts_tree_handle*)Data_custom_val(v))
-#define Node_val(v) ((struct ts_node_handle*)Data_custom_val(v))
-#define Query_val(v) ((struct ts_query_handle*)Data_custom_val(v))
-#define QueryCursor_val(v) ((struct ts_query_cursor_handle*)Data_custom_val(v))
-
-/* Finalizers */
-
-
-
-
-
-
-/* Custom operations */
-
-
-
-
-
-
 
 /* Allocators */
 
