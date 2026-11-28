@@ -338,14 +338,29 @@ static void
 schedblk(Fn *fn)
 {
 	Blk *b;
-	Ins *i, *vins;
+	Ins *i, *vins, *tail, *after;
 	uint nins;
 
 	vins = vnew(0, sizeof vins[0], PHeap);
 	for (b=fn->start; b; b=b->link) {
 		nins = 0;
+		tail = after = 0;
+		if (b->jmp.type == Jtail) {
+			/* Motion and sinking append instructions to the block.
+			 * Schedule the tail call and its arguments last. */
+			for (i=&b->ins[b->nins]; i!=b->ins;)
+				if ((--i)->op == Otailcall)
+					break;
+			assert(i->op == Otailcall);
+			igroup(b, i, &tail, &after);
+		}
 		for (i=b->ins; i<&b->ins[b->nins];)
-			i = schedins(fn, b, i, &vins, &nins);
+			if (i == tail)
+				i = after;
+			else
+				i = schedins(fn, b, i, &vins, &nins);
+		if (tail)
+			schedins(fn, b, tail, &vins, &nins);
 		idup(b, vins, nins);
 	}
 	vfree(vins);

@@ -19,3 +19,21 @@ export function w $odd(l %n) {
 @done
     ret 0
 }
+
+function l $loaded(l %value) {
+@entry
+    %next =l add %value, 1
+    ret %next
+}
+
+export function l $sink_before_tail(l %base, l %index, w %read) {
+@entry
+    %offset =l sar %index, 1
+    %addr =l add %base, %offset
+    jnz %read, @load, @keep
+@load
+    %value =l loadl %addr
+    tailcall $loaded(l %value)
+@keep
+    ret %addr
+}

@@ -88,7 +88,9 @@ done
 
 if [ -n "$native" ]; then
     cat > "$work/host.c" <<'C'
+#include <stdint.h>
 extern int even(long n), odd(long n);
+extern long sink_before_tail(long *base, long index, int read);
 static long touched;
 void touch(volatile char *frame) {
     frame[65535] = (char)++touched;
@@ -103,6 +105,10 @@ C
         print "int main(void) {"
         print "    if (even(10000000L) != 1 || odd(10000000L) != 0) return 1;"
         print "    if (step_1(10000000L) != 42) return 2;"
+        print "    long values[] = { 0, 41 };"
+        print "    if (sink_before_tail(values, 16, 1) != 42 ||"
+        print "        (uintptr_t)sink_before_tail(values, 16, 0) != (uintptr_t)&values[1])"
+        print "        return 10;"
         for (arity = 2; arity <= limit; arity++) {
             steps = arity == limit ? 256 : 10000000
             printf "    if (step_%d(%dL", arity, steps
