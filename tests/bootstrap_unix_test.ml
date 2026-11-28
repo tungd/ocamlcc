@@ -27,6 +27,15 @@ let () =
   in
   assert missing_ok;
 
+  let canonical = Unix.realpath fpath in
+  assert (not (Filename.is_relative canonical));
+  assert (Unix.realpath (Filename.concat base "./hello.txt") = canonical);
+  let missing_path = Filename.concat base "does_not_exist" in
+  assert
+    (match Unix.realpath missing_path with
+    | exception Unix.Unix_error (Unix.ENOENT, "realpath", path) -> path = missing_path
+    | _ -> false);
+
   (* 3. pipe ~cloexec:true + in_channel_of_descr + create_process + waitpid (success) *)
   let rfd, wfd = Unix.pipe ~cloexec:true () in
   let ic = Unix.in_channel_of_descr rfd in

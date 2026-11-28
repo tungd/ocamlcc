@@ -45,6 +45,7 @@ type process_status =
 
 external c_enoent : unit -> int = "ocamlcc_unix_enoent"
 external c_error_message : int -> string = "ocamlcc_unix_error_message"
+external c_realpath : string -> (string, int) result = "ocamlcc_unix_realpath"
 external c_lstat : string -> (int * int, int) result = "ocamlcc_unix_lstat"
 external c_chmod : string -> int -> (unit, int) result = "ocamlcc_unix_chmod"
 external c_rmdir : string -> (unit, int) result = "ocamlcc_unix_rmdir"
@@ -85,6 +86,8 @@ let kind_of_int = function
   | 4 -> S_LNK
   | 5 -> S_FIFO
   | _ -> S_SOCK
+
+let realpath path = unwrap "realpath" path (c_realpath path)
 
 let lstat path =
   let kind, st_perm = unwrap "lstat" path (c_lstat path) in

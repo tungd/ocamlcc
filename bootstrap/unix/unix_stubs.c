@@ -1,5 +1,6 @@
 /* POSIX C11 stubs for bootstrap/unix/unix.ml (used only by self-hosted ocamlcc). */
 #define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #include "arc.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -51,6 +52,18 @@ int64_t ocamlcc_unix_error_message(int64_t err_val)
     char *out = (char *)arc_alloc_bytes(len);
     memcpy(out, msg, len);
     return (int64_t)(uintptr_t)out;
+}
+
+int64_t ocamlcc_unix_realpath(int64_t path_val)
+{
+    if (!cstr_valid(path_val)) return mk_err(EINVAL);
+    char *resolved = realpath((const char *)(uintptr_t)path_val, NULL);
+    if (resolved == NULL) return mk_err(errno);
+    size_t len = strlen(resolved);
+    char *out = arc_alloc_bytes(len);
+    memcpy(out, resolved, len);
+    free(resolved);
+    return mk_ok((int64_t)(uintptr_t)out);
 }
 
 int64_t ocamlcc_unix_lstat(int64_t path_val)

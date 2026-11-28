@@ -43,6 +43,7 @@ OCAMLCC_MODULES: list[tuple[str, bool, bool]] = [
     ("bounds", True, True),
     ("anf_ir", True, True),
     ("anf_scalar", True, True),
+    ("lambda_leaf", True, True),
     ("lambda_opt", True, True),
     ("anf", True, True),
     ("arc_analysis", True, True),

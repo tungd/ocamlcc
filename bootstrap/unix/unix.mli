@@ -27,6 +27,7 @@ type file_kind =
 
 type stats = { st_kind : file_kind; st_perm : int }
 
+val realpath : string -> string
 val lstat : string -> stats
 val chmod : string -> int -> unit
 val rmdir : string -> unit
