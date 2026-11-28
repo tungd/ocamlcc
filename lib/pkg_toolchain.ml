@@ -18,6 +18,9 @@ type t = {
   progress : Pkg_progress.t;
 }
 
+let canonical path =
+  try Unix.realpath path with Unix.Unix_error _ -> path
+
 let self () =
   let executable = Sys.executable_name in
   let executable =
@@ -25,7 +28,7 @@ let self () =
       Option.value (find_in_path executable) ~default:executable
     else executable
   in
-  executable
+  canonical executable
 
 let compiler_binary () =
   let executable = self () in

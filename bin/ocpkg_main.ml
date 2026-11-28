@@ -16,7 +16,8 @@ let usage = {|Usage: ocpkg <command>
   build [options]         Compile and link the workspace offline
         [-j N|--jobs N] [--no-progress] [--debug|--release] [-g]
         [--target TARGET] [--shared|--static|--exe|--xcframework]
-        [--emit-header FILE] [--verify-cache] [-o PATH]
+        [--test NAME] [--ldflag FLAG] [--emit-header FILE] [--verify-cache]
+        [--depfile PATH] [-o PATH]
   publish [names...]      Publish package artifacts for external consumers
         [--debug|--release] [--target TARGET] --into DIR
   run [options] [-- args] Build and run the executable
@@ -52,13 +53,19 @@ let verify workspace =
 let query workspace = function
   | None ->
       let+ lock = Pkg_project.read_lock workspace in
-      List.iter display_package lock.packages
+      List.iter display_package lock.packages;
+      List.iter (fun (entry : path_lock) ->
+        Printf.printf "%s path (%s)\n" (Package_name.to_string entry.path_name) entry.directory)
+        lock.path_packages
   | Some key ->
       let* name = Package_name.of_string key in
       let* lock = Pkg_project.read_lock workspace in
       match List.find_opt (fun recipe -> recipe.package.name = name) lock.packages with
       | Some recipe -> print_string (print_snapshot [recipe]); Ok ()
-      | None -> Error ("missing package: " ^ key)
+      | None ->
+          match List.find_opt (fun (entry : path_lock) -> entry.path_name = name) lock.path_packages with
+          | Some entry -> Printf.printf "%s path => %s\n" key entry.directory; Ok ()
+          | None -> Error ("missing package: " ^ key)
 
 let env () =
   let* cache = Pkg_project.cache_dir () in
@@ -114,6 +121,12 @@ let build_options args =
     | "--target" :: name :: rest -> parse options (Some name) mode positional rest
     | "-o" :: path :: rest -> parse {options with output = Some path} target mode positional rest
     | "--into" :: path :: rest -> parse {options with output = Some path} target mode positional rest
+    | "--test" :: name :: rest -> parse {options with test_name = Some name} target mode positional rest
+    | "--test" :: [] -> Error "missing test name"
+    | "--depfile" :: path :: rest -> parse {options with depfile = Some path} target mode positional rest
+    | "--depfile" :: [] -> Error "missing depfile path"
+    | "--ldflag" :: flag :: rest -> parse {options with extra_ldflags = options.extra_ldflags @ [flag]} target mode positional rest
+    | "--ldflag" :: [] -> Error "missing linker flag"
     | ("-j" | "--jobs") :: raw :: rest ->
         let* jobs = parse_jobs raw in
         parse {options with jobs} target mode positional rest

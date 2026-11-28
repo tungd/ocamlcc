@@ -7,6 +7,9 @@ end
 type options = {
   product : Product.t;
   output : string option;
+  depfile : string option;
+  test_name : string option;
+  extra_ldflags : string list;
   single_thread : bool;
   verbose : bool;
   verify_cache : bool;

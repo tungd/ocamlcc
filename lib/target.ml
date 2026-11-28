@@ -65,6 +65,9 @@ let resolve (s : string) : (t, string) result =
       Ok { name = s; qbe_target = "amd64_sysv"; os = Android; arch = "x86_64" }
   | other -> Error ("unsupported target: " ^ other)
 
+let canonical path =
+  try Unix.realpath path with Unix.Unix_error _ -> path
+
 (* Installed tools share their resources relative to the executable prefix. *)
 let installed_toolchain () =
   let exe = Sys.executable_name in
@@ -72,6 +75,7 @@ let installed_toolchain () =
     if Filename.is_implicit exe then Option.value (find_in_path exe) ~default:exe
     else exe
   in
+  let exe = canonical exe in
   let prefix = Filename.dirname (Filename.dirname exe) in
   ["lib/occ"; "lib/ocamlcc"]
   |> List.map (Filename.concat prefix)
@@ -79,38 +83,37 @@ let installed_toolchain () =
 
 let search_upwards rel_path =
   let starts =
-    [ Sys.getcwd (); Filename.dirname Sys.executable_name ]
+    [ Sys.getcwd (); canonical (Filename.dirname Sys.executable_name) ]
   in
   let rec up dir =
     let cand = Filename.concat dir rel_path in
-    if Sys.file_exists cand then Some cand
+    if Sys.file_exists cand then Some (canonical cand)
     else
       let parent = Filename.dirname dir in
       if parent = dir then None else up parent
   in
   List.find_map up starts
 
+let executable_root () =
+  Filename.dirname (Filename.dirname (canonical Sys.executable_name))
+
 let qbe override =
   match override with
   | Some p -> Ok p
   | None -> (
       match Sys.getenv_opt "OCAMLCC_QBE" with
-      | Some p when Sys.file_exists p -> Ok p
+      | Some p when Sys.file_exists p -> Ok (canonical p)
       | _ -> (match installed_toolchain () with
         | Some dir -> Ok (Filename.concat dir "qbe")
         | None ->
-          let sibling =
-            Filename.concat
-              (Filename.dirname (Filename.dirname Sys.executable_name))
-              "qbe/qbe"
-          in
+          let sibling = Filename.concat (executable_root ()) "qbe/qbe" in
           if Sys.file_exists sibling then Ok sibling
           else
             match search_upwards "build/qbe/qbe" with
             | Some p -> Ok p
             | None -> (
                 match find_in_path "qbe" with
-                | Some p -> Ok p
+                | Some p -> Ok (canonical p)
                 | None ->
                     Error "cannot locate qbe binary (pass --qbe or set OCAMLCC_QBE)")))
 
@@ -119,7 +122,7 @@ let runtime_sources override =
   | Some d -> Some d
   | None -> (
       match Sys.getenv_opt "OCAMLCC_RUNTIME_DIR" with
-      | Some d when Sys.file_exists d -> Some d
+      | Some d when Sys.file_exists d -> Some (canonical d)
       | _ -> (match installed_toolchain () with
               | Some dir -> ["rt-src"; "runtime"]
                             |> List.map (Filename.concat dir)
@@ -137,15 +140,14 @@ let prebuilt_runtime ~single_thread override =
           if Sys.file_exists (Filename.concat runtime archive) then Some runtime else None
       | None ->
           let dir = if single_thread then "rt-single" else "rt" in
-          let sibling = Filename.concat
-              (Filename.dirname (Filename.dirname Sys.executable_name)) dir in
+          let sibling = Filename.concat (executable_root ()) dir in
           if Sys.file_exists sibling then Some sibling
           else search_upwards (Filename.concat "build" dir)
 
 let stdlib_sources override =
   let bundle directory = Filename.concat directory "stdlib.sources" in
   let existing path =
-    if Sys.file_exists path && not (Sys.is_directory path) then Some path else None
+    if Sys.file_exists path && not (Sys.is_directory path) then Some (canonical path) else None
   in
   let at path =
     if Sys.file_exists path && Sys.is_directory path then
@@ -161,9 +163,7 @@ let stdlib_sources override =
               | Some dir -> ["stdlib-src"; "stdlib"]
                             |> List.find_map (fun name -> at (Filename.concat dir name))
               | None ->
-                  let sibling =
-                    bundle (Filename.dirname (Filename.dirname Sys.executable_name))
-                  in
+                  let sibling = bundle (executable_root ()) in
                   match existing sibling with
                   | Some _ as sources -> sources
                   | None -> search_upwards "build/stdlib.sources"))
@@ -173,13 +173,12 @@ let prebuilt_stdlib override =
   | Some d -> Some d
   | None ->
       let prebuilt directory =
-        if Sys.file_exists (Filename.concat directory "libocamlstdlib.a") then Some directory else None
+        if Sys.file_exists (Filename.concat directory "libocamlstdlib.a") then Some (canonical directory) else None
       in
       match installed_toolchain () with
       | Some dir -> prebuilt (Filename.concat dir "stdlib")
       | None ->
-          let sibling = Filename.concat
-            (Filename.dirname (Filename.dirname Sys.executable_name)) "stdlib" in
+          let sibling = Filename.concat (executable_root ()) "stdlib" in
           match prebuilt sibling with
           | Some _ as found -> found
           | None -> search_upwards "build/stdlib"

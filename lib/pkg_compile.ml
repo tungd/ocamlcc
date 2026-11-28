@@ -74,12 +74,13 @@ let copy_artifacts source destination =
 let fingerprint_bytes label path =
   let+ sha = Sha256.file path in (label, Sha256.to_hex sha)
 
-let read_refs available layout step =
+let read_refs available effective_name step =
   let* references = Dep_graph.references step in
   let rec discover seen files = function
     | [] -> Ok files
     | name :: rest ->
-        let name = if Names.mem (layout.map_name name) available then layout.map_name name else name in
+        let mapped = effective_name { step with modname = name } in
+        let name = if Names.mem mapped available then mapped else name in
         if Name_set.mem name seen then discover seen files rest
         else
           let seen = Name_set.add name seen in
@@ -99,11 +100,15 @@ let read_refs available layout step =
   in
   discover Name_set.empty [] (step.Dep_graph.Step.modname :: references)
 
-let artifact_key ~tools ~scope ~layout available (step : Dep_graph.Step.t) =
+let artifact_key ~tools ~scope ~effective_name available (step : Dep_graph.Step.t) =
   let* source = fingerprint_bytes "source" step.path in
-  let* imported = read_refs available layout step in
-  let deps = List.map (fun key -> "package", Sha256.to_hex key) scope.package_keys in
-  let unit = layout.map_name step.modname in
+  let* imported = read_refs available effective_name step in
+  let deps =
+    List.map Sha256.to_hex scope.package_keys
+    |> List.sort String.compare
+    |> List.map (fun key -> "package", key)
+  in
+  let unit = effective_name step in
   let role = match step.kind with `Mli -> "interface" | `Ml -> "implementation" in
   let key =
     Build_cache.key (["toolchain", Sha256.to_hex tools.Pkg_toolchain.fingerprint;
@@ -130,12 +135,17 @@ type node =
   | C_unit of int * string
 
 let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
-    ?(held = false) ?on_event ~sources ~c_sources ~directory () =
+    ?(unit_renames = []) ?(held = false) ?on_event ~sources ~c_sources ~directory () =
   mkdir_p directory;
   let layout, prelude, ending =
     match wrapping with
     | Ocpkg_format.Flat -> ordinary_layout, [], []
     | Wrapped wrap -> wrapped_sources ~directory ~wrap ~exports sources
+  in
+  let effective_name (step : Dep_graph.Step.t) =
+    match List.assoc_opt step.path unit_renames with
+    | Some renamed -> renamed
+    | None -> layout.map_name step.modname
   in
   let* dag_groups = Dep_graph.plan_build_dag sources in
   let alias_step path = { Dep_graph.Step.modname = Pipeline.module_name_of_file path; kind = `Ml; path } in
@@ -156,12 +166,12 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
   let hide_dirs = scope.hidden in
   let stdlib_archive = Export_summary.find_archive tools.stdlib in
   let archives = Option.to_list stdlib_archive @ scope.archives in
-  let local_units = List.map (fun (step : Dep_graph.Step.t) -> layout.map_name step.modname) all_ocaml_steps in
+  let local_units = List.map effective_name all_ocaml_steps in
   let summaries = Some (Export_summary.Loader.create ~archives ~exclude_units:local_units ()) in
   let runtime_flags =
     Option.to_list (Option.map (fun dir -> "-I" ^ dir) (Target.runtime_sources None)) in
   let compile_unit available imports ?precomputed_key (step : Dep_graph.Step.t) =
-    let modname = layout.map_name step.modname in
+    let modname = effective_name step in
     let output_dir = if layout.public step.modname then directory else private_dir in
     let file_prefix = String.uncapitalize_ascii modname in
     let has_interface = Name_set.mem step.modname implementation_interfaces in
@@ -203,7 +213,7 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
       | Some store ->
           let* key = match precomputed_key with
             | Some key -> Ok key
-            | None -> artifact_key ~tools ~scope ~layout available step
+            | None -> artifact_key ~tools ~scope ~effective_name available step
           in
           let+ entry = Build_cache.ensure ~hasher:(Digest_index.hasher tools.index) ~store ~key write in
           copy_artifacts entry.directory output_dir;
@@ -268,10 +278,10 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
         let store = Option.get cache in
         let available = !available_ref in
         let imports = !imports_ref in
-        let* key = artifact_key ~tools ~scope ~layout available step in
+        let* key = artifact_key ~tools ~scope ~effective_name available step in
         match Build_cache.peek ~hasher:(Digest_index.hasher tools.index) ~store ~key () with
         | Some entry ->
-            let modname = layout.map_name step.modname in
+            let modname = effective_name step in
             let output_dir = if layout.public step.modname then directory else private_dir in
             let file_prefix = String.uncapitalize_ascii modname in
             copy_artifacts entry.directory output_dir;
