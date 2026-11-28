@@ -214,6 +214,19 @@ downstream executable or shared-library linker arguments with `ldflag`.
 C source and header names may contain hyphens, so recipes can preserve
 upstream header names and their corresponding includes.
 
+# Monorepo path packages
+
+Manifests (`ocpkg.mod`) support local workspace packages and monorepo graphs via:
+
+- `wrapped <Module>` / `wrapped false` and repeatable `export <Module>` for public wrapper interfaces
+- `path <pkg> => <dir>` for recursive sibling `ocpkg.mod` dependencies (must resolve to distinct canonical `kind static` directories whose `module` name matches `<pkg>`, with acyclic path edges and no collision with snapshot `require` packages)
+- `overlay <dir>` (generated/override files superseding matching basenames in `source`), `source_file <path>`, `exclude <rel_path>`, and `link_object <path>`
+- relative `..` path references allowed on `entry`, `snapshot`, and `test <name> <entry> [<source>]`
+
+`Pkg_vendor` unions `require` constraints across the root manifest and every reachable path package before locking into `ocpkg.lock`. Path package edges are recorded as `path <name> => <rel_dir>` in `ocpkg.lock` without hashing live source trees into the lock, and `Pkg_project.tidy` updates the lock without rewriting `ocpkg.mod`, allowing source edits inside path packages to rebuild directly with `ocpkg build` without re-running `tidy` or `vendor`.
+
+`Workspace` hashes live path-package inputs via `Build_cache` using sorted transitive `package_keys` and canonicalized toolchain paths (`Target` + `Pkg_toolchain`), omitting the caller workspace root so sibling binaries and test suites share compiled package archives in `$OCPKG_CACHE/pkg`. `ocpkg build` also accepts `--test <name>`, `--ldflag <flag>`, and `--depfile <path>` (Ninja GCC depfiles), and renames colliding executable entrypoints to `Ocpkg_entry`.
+
 # Parallel builds and progress
 
 `Pkg_parallel` schedules independent dependency packages, module condensation-DAG
