@@ -1,5 +1,9 @@
 # Change Log
 
+- 2026-11-28 (codex/1) — Add register-only direct and closure tail calls, consuming closure entries, and iterative PAP and over-application dispatch. Verify bounded-stack execution in both build modes and ARC ownership across exception, fiber, and C FFI paths. The AutoAgent Cloudflare URL probe drops from 577,680 to 4,528 sampled stack bytes. [Native tail calls](/concepts/tail-calls.md)
+
+- 2026-11-28 (codex/1) — Include `Lambda_leaf` in the self-hosted build and add `Unix.realpath` to its Unix shim. Verify 438 matching Stage 2 and Stage 3 files and pass the Stage 2 native and sanitizer suite. [Self-hosting bootstrap](/concepts/self-hosting.md)
+
 - 2026-11-28 (antigravity/1) — Teach `ocpkg` monorepo path packages (`wrapped`, `export`, `path`, `overlay`, `source_file`, `exclude`, `link_object`, relative `entry`/`snapshot`/`test` paths), two-layer path-DAG + merged-`require` locking (`Pkg_project.tidy` no longer rewrites `ocpkg.mod`), cross-workspace shared `Build_cache` keys (canonicalized toolchain paths via `Unix.realpath` and sorted `package_keys`), colliding entrypoint rename to `Ocpkg_entry`, Objective-C `.m` native sources in `Workspace`, and `--test`/`--ldflag`/`--depfile` build flags. Verified all 248 targets in `ninja test ocpkg_test` (including `ocpkg_path_packages`). [Package catalog](/concepts/package-catalog.md#monorepo-path-packages)
 
 - 2026-11-28 (antigravity/1) — Enter the ARC mutator gate across `thread_worker` teardown and `fiber_tls_cleanup` (`runtime/primitives.c`, `runtime/fiber.c`) and clear `tls_thread_block` before releasing the thread handle so worker exit does not race `collect_cycles()` on ASan/TSan.

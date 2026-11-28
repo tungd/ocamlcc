@@ -17,6 +17,7 @@ links into the concepts below.
 |---------|--------|---------|
 | [/concepts/getting-started.md](/concepts/getting-started.md) | stable | Build, smoke-test, and navigate the project. |
 | [/concepts/compiler-pipeline.md](/concepts/compiler-pipeline.md) | stable | The four-stage compilation architecture. |
+| [/concepts/tail-calls.md](/concepts/tail-calls.md) | stable | Native tail-call ABI, closure ownership, and stack verification. |
 | [/concepts/build-pipeline.md](/concepts/build-pipeline.md) | stable | How Ninja builds the host OCaml tools, vendored QBE, and the C runtime. |
 | [/concepts/value-representation.md](/concepts/value-representation.md) | stable | Tagged 63-bit immediates vs. heap ARC objects. |
 | [/concepts/vendored-qbe.md](/concepts/vendored-qbe.md) | stable | QBE as an out-of-tree vendored dependency. |

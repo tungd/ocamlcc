@@ -6,7 +6,7 @@ tags: [fibers, concurrency, runtime, phase-3]
 status: stable
 generated:
   by: codex/1
-  at: 2026-11-23
+  at: 2026-11-28T10:59:06Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -71,7 +71,10 @@ The fiber runtime describes its owning slots once for ordinary destruction
 and trial deletion. The slots include shadow roots, the entry closure,
 the resume or suspend payload, both saved exception values, and the effect
 handlers. Each occupied slot is a separate edge, including handler slots
-that share a closure.
+that share a closure. The trampoline clears its entry slots when it
+transfers the closure and first argument into compiled code. Effect
+handler slots keep their own references and pass an additional owner
+to each invocation. [Closure ownership in tail calls](/concepts/tail-calls.md#ownership-and-control-flow)
 
 Ordinary destruction releases shadow roots from the top of the stack and
 clears each fixed slot before releasing its value. During trial deletion,

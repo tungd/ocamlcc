@@ -6,7 +6,7 @@ tags: [planning, roadmap, risks]
 status: stable
 generated:
   by: codex/1
-  at: 2026-11-18T04:57:21Z
+  at: 2026-11-28T10:59:06Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -41,7 +41,7 @@ or replace the existing ARC reclamation policy.
 
 | Risk | Mitigation |
 |------|------------|
-| Unbounded mutual tail recursion (QBE has no `musttail` across mutual calls) | Compile self-recursion into explicit QBE loops; trampoline convention for mutual tail calls. |
+| Stack growth across wide tail calls | Self and intra-SCC backedges use phis at any arity. Register-only calls across functions use native jumps. Outgoing stack arguments still need an ordinary call. [Tail calls](/concepts/tail-calls.md) |
 | Hidden reference cycles leak under pure ARC | `Weak.t` in stdlib; warnings on cyclic `let rec`; opt-in trial-deletion collector. |
 | Shadow-stack overhead on deep call chains | Static yield-effect inference — only potentially-suspending functions spill to the shadow stack. |
 

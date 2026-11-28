@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-11-22
+  at: 2026-11-28T10:59:06Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -246,15 +246,21 @@ Pattern compilation in translmod produces two shapes:
   field indices are never loaded out of bounds from smaller constructors
   (regression-tested in `test/anf_unused_alias_test.ml`).
 
+# Native tail calls
+
+Register-only calls between functions can use a native tail jump.
+Exact closure calls use the entry pointer directly, and remaining
+application forms use a shared runtime dispatch path.
+[Native tail calls and recursion elimination](/concepts/tail-calls.md)
+
 # Self tail-calls
 
-QBE has no `musttail` and forbids jumping to a function's start block, so a
-self tail-call lowers to an explicit loop: `@start` jumps to a dedicated
+A self tail-call lowers to an explicit loop. QBE forbids jumps to a
+function's start block, so `@start` jumps to a dedicated
 `@loop` header whose **phi nodes** merge the formal parameters (from
 `@start`) with the backedge arguments (one recorded site per tail call), and
-the backedge is a plain `jmp @loop`[^design-doc]. This is the design doc's
-§7 mitigation for unbounded recursion: `sum_to 0 100000` runs in constant
-stack space.
+the backedge is a plain `jmp @loop`. The existing loop lowering keeps
+`sum_to 0 100000` in constant stack space.
 
 **Mutual tail recursion** groups saturated tail calls between pure functions
 or members of a general recursive closure group into one QBE function per

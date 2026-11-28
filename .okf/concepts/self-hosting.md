@@ -6,7 +6,7 @@ tags: [bootstrap, self-hosting, compiler-libs, runtime]
 status: draft
 generated:
   by: codex/1
-  at: 2026-11-22
+  at: 2026-11-28
 sources:
   - id: compiler-stubs
     resource: ../bootstrap/stubs/compiler_stubs.c
@@ -42,7 +42,7 @@ tracing GC):
    `ocamlcc`'s own left-to-right semantics.
 3. **Stage 2** — `stage1` compiles the same sources into `stage2/`.
 4. **Stage 3 & fixed point (`ninja -j1 bootstrap`)** — `stage2` compiles the
-   same modules into `stage3/`, verifies **428/428 bit-for-bit `.ssa` and
+   same modules into `stage3/`, verifies **438/438 bit-for-bit `.ssa` and
    `.s` equality** between `stage2` and `stage3`, and validates the Stage 2
    compiler across `hello`, `fib`, `closures`, `exn`, `mod_main`, `fiber_test`,
    `fiber_io`, `primitives_test`, `bindgen`, and ASan checks.
@@ -76,9 +76,10 @@ Matching upstream OCaml, `libzstd` is never compiled into or linked with
   `caml_terminfo_rows`).
 - `bootstrap/unix/` supplies the Unix operations used by the compiler and
   driver. It includes `lstat` with file modes and `chmod` so `Sys_util` can
-  preserve permissions when atomically replacing an artifact. The native and
-  sanitizer bootstrap stub tests compile and exercise the writer with this
-  shim.
+  preserve permissions when atomically replacing an artifact. `Unix.realpath`
+  supplies canonical toolchain paths for `Target`. The native and sanitizer
+  bootstrap stub tests exercise the writer, path normalization, and errors for
+  missing paths through this shim.
 
 # Runtime boundary principle
 
@@ -91,5 +92,7 @@ collector/weak/finalizers, `closure.c`, fiber stack/shadow-stack core, and thin
 POSIX/libm/Bigarray primitives).
 
 The bootstrap source order includes `Sys_util` and builds `Bounds`,
-`Anf_ir`, `Anf_scalar`, and `Lambda_opt` ahead of the ANF converter.
-`Arc_analysis` and `Arc_views` then build before the ownership transformer.
+`Anf_ir`, `Anf_scalar`, `Lambda_leaf`, and `Lambda_opt` ahead of the ANF
+converter. `Arc_analysis` and `Arc_views` then build before the ownership
+transformer. `Target` precedes `Codegen_ctx` and `Codegen_apply` so
+native tail calls use the selected backend's argument register limit.

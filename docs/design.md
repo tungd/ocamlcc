@@ -194,6 +194,6 @@ ocaml-qbe build --target linux-amd64-static src/main.ml -o build/app
 
 | Risk | Impact | Mitigation |
 |------|--------|------------|
-| Unbounded mutual tail recursion | QBE does not enforce musttail across arbitrary mutual calls, risking stack overflow. | Compile self-recursion into explicit QBE loops; use a lightweight trampoline convention for mutual tail calls in tail position. |
+| Stack growth across wide tail calls | Calls with outgoing stack arguments can grow the native stack. | Keep self and intra-SCC recursion in explicit QBE loops. Use the vendored QBE tail-call terminator for register-only edges. |
 | Hidden reference cycles | Mutable records/closures forming cycles will leak under pure ARC. | Provide Weak.t in core stdlib, emit compiler warnings on cyclic `let rec` value definitions, and include an opt-in trial-deletion cycle collector. |
 | Shadow-stack overhead on deep call chains | Pushing every live pointer on yielding call paths adds memory traffic. | Run static yield-effect inference so only functions that can transitively suspend emit shadow-stack spills; keep leaf/pure functions purely in registers. |
