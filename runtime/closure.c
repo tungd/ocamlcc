@@ -11,6 +11,12 @@
 
 #define MAX_CLOSURE_ARITY 32
 
+/* The compiler's exact-arity tail path reads these fields directly. */
+_Static_assert(sizeof(ArcHeader) == 16 && offsetof(ArcHeader, tag) == 4 &&
+               ARC_TAG_CLOSURE == 247 &&
+               offsetof(ArcClosure, code) == 0 && offsetof(ArcClosure, arity) == 8,
+               "closure layout used by native tail calls");
+
 typedef int64_t (*fn1_t)(int64_t, int64_t);
 typedef int64_t (*fn2_t)(int64_t, int64_t, int64_t);
 typedef int64_t (*fn3_t)(int64_t, int64_t, int64_t, int64_t);

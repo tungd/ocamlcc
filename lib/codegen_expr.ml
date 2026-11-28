@@ -326,7 +326,7 @@ let compile_unop hooks b (op : Anf.unop) (a : Anf.atom) : t =
       let raw = unbox_bint b src av in
       box_bint b dst (convert_integer b src dst raw)
 
-let apply_closure b clos_val (arg_vals : t list) : t =
+let call_closure b clos_val (arg_vals : t list) : t =
   let n = List.length arg_vals in
   let dst = fresh_temp b "capp" in
   let call_helper sym args =
@@ -360,6 +360,48 @@ let apply_closure b clos_val (arg_vals : t list) : t =
                args =
                  [ (Long, clos_val); (Long, Int (Int64.of_int n)); (Long, arr) ] } ));
       dst
+
+let apply_closure b ~tail clos args =
+  let arity = List.length args in
+  if not (tail && arity > 0 && fits_tailcall b (arity + 1)
+          && try_handler b = None) then
+    call_closure b clos args
+  else begin
+    let header = fresh_label b "apply_header" in
+    let check_arity = fresh_label b "apply_arity" in
+    let exact = fresh_label b "apply_exact" in
+    let slow = fresh_label b "apply_slow" in
+    let lo = fresh_temp b "clos_tag_bit" in
+    let tagged = fresh_temp b "clos_is_int" in
+    let null = fresh_temp b "clos_is_null" in
+    let invalid = fresh_temp b "clos_invalid" in
+    emit b (Binop (And, Long, lo, clos, Int 1L));
+    emit b (Cmp (Ne, Long, tagged, lo, Int 0L));
+    emit b (Cmp (Eq, Long, null, clos, Int 0L));
+    emit b (Binop (Or, Word, invalid, tagged, null));
+    close_block b (Br (invalid, slow, header));
+    start_block b header;
+    let tag_addr = ptr_offset b clos (-12) "clos_tag_addr" in
+    let tag = fresh_temp b "clos_tag" in
+    let is_closure = fresh_temp b "is_closure" in
+    emit b (Load (Loaduh, Word, tag, tag_addr));
+    emit b (Cmp (Eq, Word, is_closure, tag, Int (Int64.of_int arc_tag_closure)));
+    close_block b (Br (is_closure, check_arity, slow));
+    start_block b check_arity;
+    let arity_addr = ptr_offset b clos 8 "clos_arity_addr" in
+    let expected = fresh_temp b "clos_arity" in
+    let matches = fresh_temp b "clos_exact" in
+    emit b (Load (Loadl, Long, expected, arity_addr));
+    emit b (Cmp (Eq, Long, matches, expected, Int (Int64.of_int arity)));
+    close_block b (Br (matches, exact, slow));
+    start_block b exact;
+    let code = fresh_temp b "clos_code" in
+    emit b (Load (Loadl, Long, code, clos));
+    close_block b (Tail_call { fn = code; args = List.map (fun v -> Long, v) (clos :: args) });
+    start_block b slow;
+    close_ret b (Some (call_closure b clos args));
+    unit_const
+  end
 
 let self_backedge b values =
   let values = match (poll_tick b) with
@@ -398,7 +440,7 @@ let rec apply hooks b tail (fn_atom : Anf.atom) (ap_args : Anf.atom list) : t =
               let args =
                 List.map (fun v -> (Long, v)) (clos_prefix @ (Int tag :: vs))
               in
-              return_call b ~tail:(tail && not info.has_closure)
+              return_call b ~tail
                 { fn = Global info.global; args }
           | None, true, _ when is_self id ->
               self_backedge b (List.map (compile_atom hooks b) ap_args)
@@ -407,7 +449,7 @@ let rec apply hooks b tail (fn_atom : Anf.atom) (ap_args : Anf.atom list) : t =
               let args =
                 List.map (fun v -> (Long, v)) (clos_prefix @ arg_vals)
               in
-              return_call b ~tail:(tail && not info.has_closure)
+              return_call b ~tail
                 { fn = Global info.global; args })
       | Some info when List.length ap_args > info.arity ->
           let first_args, rest_args = split_at info.arity ap_args in
@@ -436,28 +478,33 @@ let rec apply hooks b tail (fn_atom : Anf.atom) (ap_args : Anf.atom list) : t =
           let lerr_end = open_label b in
           close_block b (Jmp ljoin);
           start_block b lok;
-          let final_v = apply_closure b clos_res rest_vals in
-          let lok_end = open_label b in
-          close_block b (Jmp ljoin);
-          start_block b ljoin;
-          let dst = fresh_temp b "oapp" in
-          emit b (Phi (Long, dst, [ (lerr_end, unit_const); (lok_end, final_v) ]));
-          dst
+          let final_v = apply_closure b ~tail clos_res rest_vals in
+          if block_is_open b then begin
+            let lok_end = open_label b in
+            close_block b (Jmp ljoin);
+            start_block b ljoin;
+            let dst = fresh_temp b "oapp" in
+            emit b (Phi (Long, dst, [ (lerr_end, unit_const); (lok_end, final_v) ]));
+            dst
+          end else begin
+            start_block b ljoin;
+            unit_const
+          end
       | Some info ->
           let clos_val =
             if info.has_closure then bound_value b id
             else hooks.closure_value b id
           in
           let arg_vals = List.map (compile_atom hooks b) ap_args in
-          apply_closure b clos_val arg_vals
+          apply_closure b ~tail clos_val arg_vals
       | None ->
           let clos_val = compile_atom hooks b fn_atom in
           let arg_vals = List.map (compile_atom hooks b) ap_args in
-          apply_closure b clos_val arg_vals)
+          apply_closure b ~tail clos_val arg_vals)
   | _ ->
       let clos_val = compile_atom hooks b fn_atom in
       let arg_vals = List.map (compile_atom hooks b) ap_args in
-      apply_closure b clos_val arg_vals
+      apply_closure b ~tail clos_val arg_vals
 
 let compile_ccall hooks b sym args =
   let dst = fresh_temp b "cc" in
