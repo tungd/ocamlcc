@@ -67,7 +67,7 @@ let () =
     Sys_util.write_file (Filename.concat source "main.ml") "let () = ()\n";
     let app = specimen "app" (Sha256.tree_hash source |> require) in
     let manifest =
-      { (project (name "demo")) with snapshot = rel "test.snap"; requirements = [app.package] }
+      { (project (name "demo")) with snapshot = "test.snap"; requirements = [app.package] }
     in
     let workspace : Pkg_project.t = {root; manifest} in
     let snapshot = Filename.concat root "test.snap" in
@@ -197,4 +197,60 @@ let () =
     reject "vendor must be a directory"
       (Pkg_vendor.vendor ~cache ~vendor ~project_root:root ~catalog_root:root
          ~offline:true ~fetch:never_fetch []);
-    assert (Array.length (Sys.readdir outside) = 0))
+    assert (Array.length (Sys.readdir outside) = 0));
+  test "transitive path package resolution, locks, and validation" (fun root ->
+    let app = Filename.concat root "app" in
+    let snap_dir = Filename.concat root "snap" in
+    let base_src = Filename.concat snap_dir "base_src" in
+    Unix.mkdir app 0o755;
+    Unix.mkdir snap_dir 0o755;
+    Unix.mkdir base_src 0o755;
+    Sys_util.write_file (Filename.concat base_src "base.ml") "let v = 1\n";
+    let base_recipe =
+      {(specimen "catbase" (Sha256.tree_hash base_src |> require)) with
+       package = {name = name "catbase"; version = "1.0"};
+       source = Local (rel "base_src")}
+    in
+    let snapshot = Filename.concat snap_dir "default.snap" in
+    Sys_util.write_file snapshot (print_snapshot [base_recipe]);
+    let lib_a = Filename.concat root "lib_a" in
+    let lib_b = Filename.concat root "lib_b" in
+    List.iter (fun d -> Unix.mkdir d 0o755) [lib_a; lib_b];
+    Sys_util.write_file (Filename.concat lib_b "ocpkg.mod")
+      "module lib_b\nkind static\nsource .\nrequire catbase 1.0\n";
+    Sys_util.write_file (Filename.concat lib_b "b.ml") "let x = 2\n";
+    Sys_util.write_file (Filename.concat lib_a "ocpkg.mod")
+      "module lib_a\nkind static\nsource .\npath lib_b => ../lib_b\n";
+    Sys_util.write_file (Filename.concat lib_a "a.ml") "let x = B.x\n";
+    Sys_util.write_file (Filename.concat app "ocpkg.mod")
+      "module app\nkind exe\nentry main.ml\nsource .\nsnapshot ../snap/default.snap\npath lib_a => ../lib_a\n";
+    Sys_util.write_file (Filename.concat app "main.ml") "let () = ignore A.x\n";
+    let manifest = Sys_util.read_file (Filename.concat app "ocpkg.mod") |> parse_manifest |> require in
+    let workspace : Pkg_project.t = {root = app; manifest} in
+    let resolved = Pkg_project.resolve_paths workspace |> require in
+    assert (List.map (fun (p : Pkg_project.path_package) -> p.path_pkg_name) resolved = [name "lib_b"; name "lib_a"]);
+    let catalog = Pkg_project.catalog workspace |> require in
+    let lock = Pkg_project.make_lock workspace catalog |> require in
+    assert (List.map (fun r -> r.package.name) lock.packages = [name "catbase"]);
+    assert (List.map (fun p -> p.path_name, p.directory) lock.path_packages =
+            [name "lib_a", "../lib_a"; name "lib_b", "../lib_b"]);
+    Pkg_project.write_lock workspace lock |> require;
+    (* Editing source inside a path package leaves the lock valid. *)
+    Sys_util.write_file (Filename.concat lib_b "b.ml") "let x = 3\n";
+    ignore (Pkg_project.read_lock workspace |> require);
+    (* Adding an unlocked catalog requirement inside a path package invalidates lock. *)
+    Sys_util.write_file (Filename.concat lib_b "ocpkg.mod")
+      "module lib_b\nkind static\nsource .\nrequire catbase 2.0\n";
+    reject "pinned at 1.0" (Pkg_project.read_lock workspace);
+    (* Cycle detection. *)
+    Sys_util.write_file (Filename.concat lib_b "ocpkg.mod")
+      "module lib_b\nkind static\nsource .\npath lib_a => ../lib_a\n";
+    reject "dependency cycle" (Pkg_project.resolve_paths workspace);
+    (* Conflicting package kind detection. *)
+    Sys_util.write_file (Filename.concat lib_b "ocpkg.mod")
+      "module lib_b\nkind exe\nsource .\n";
+    reject "kind static" (Pkg_project.resolve_paths workspace);
+    (* Mismatched module name detection. *)
+    Sys_util.write_file (Filename.concat lib_b "ocpkg.mod")
+      "module other\nkind static\nsource .\n";
+    reject "claims module" (Pkg_project.resolve_paths workspace))

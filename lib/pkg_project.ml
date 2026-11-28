@@ -3,6 +3,11 @@ open Sys_util
 open Result_syntax
 
 type t = { root : string; manifest : manifest }
+type path_package = {
+  path_pkg_name : Package_name.t;
+  path_root : string;
+  path_manifest : manifest;
+}
 
 module Catalog = struct
   type t = { root : string; digest : Sha256.t; recipes : recipe list }
@@ -48,20 +53,23 @@ let root_catalog () =
       if Sys.file_exists path then Some path else None
   | None -> Target.search_upwards "packages/snapshots/default.snap"
 
+let resolve_snapshot ~root snapshot =
+  if Filename.is_relative snapshot then Filename.concat root snapshot else snapshot
+
 let catalog_root (workspace : t) =
   let snapshot = workspace.manifest.snapshot in
-  if Rel_path.to_string snapshot = "default" then
+  if snapshot = "default" then
     match Target.installed_toolchain () with
     | Some path -> path
     | None -> Option.value (Target.search_upwards "packages") ~default:workspace.root
-  else Filename.dirname (Rel_path.resolve ~root:workspace.root snapshot)
+  else Filename.dirname (resolve_snapshot ~root:workspace.root snapshot)
 
 let catalog (workspace : t) =
   io (fun () ->
     let snapshot = workspace.manifest.snapshot in
     let path =
-      if Rel_path.to_string snapshot = "default" then root_catalog ()
-      else Some (Rel_path.resolve ~root:workspace.root snapshot)
+      if snapshot = "default" then root_catalog ()
+      else Some (resolve_snapshot ~root:workspace.root snapshot)
     in
     match path with
     | None -> Error "cannot find the default package snapshot"
@@ -77,11 +85,133 @@ let archive_cache () =
   let+ dir = cache_dir () in
   Filename.concat dir "archives"
 
+let relative_dir ~from_dir ~to_dir =
+  let split path =
+    String.split_on_char '/' path
+    |> List.filter (fun part -> part <> "" && part <> ".")
+  in
+  let rec drop_common a b =
+    match a, b with
+    | x :: xs, y :: ys when x = y -> drop_common xs ys
+    | _ -> a, b
+  in
+  let up, down = drop_common (split from_dir) (split to_dir) in
+  match List.map (fun _ -> "..") up @ down with
+  | [] -> "."
+  | parts -> String.concat "/" parts
+
+let resolve_path_entry ~parent_dir raw_dir =
+  let candidate =
+    if Filename.is_relative raw_dir then Filename.concat parent_dir raw_dir else raw_dir
+  in
+  try
+    let canonical = Unix.realpath candidate in
+    match (Unix.lstat canonical).st_kind with
+    | Unix.S_DIR -> Ok canonical
+    | _ -> Error ("path dependency is not a directory: " ^ candidate)
+  with
+  | Unix.Unix_error (Unix.ENOENT, _, _) -> Error ("missing path dependency directory: " ^ candidate)
+  | Unix.Unix_error (code, op, path) ->
+      Error (Printf.sprintf "%s %s: %s" op path (Unix.error_message code))
+
+module Pkg_map = Map.Make (Package_name)
+module Pkg_set = Set.Make (Package_name)
+
+let resolve_paths (workspace : t) =
+  io (fun () ->
+    let rec visit active visited ordered parent_dir (dep_name, raw_dir) =
+      let name_str = Package_name.to_string dep_name in
+      if Pkg_set.mem dep_name active then
+        Error ("package dependency cycle: " ^ name_str)
+      else
+        let* dir = resolve_path_entry ~parent_dir raw_dir in
+        match Pkg_map.find_opt dep_name visited with
+        | Some existing ->
+            if existing.path_root = dir then Ok (visited, ordered)
+            else Error (Printf.sprintf "conflicting paths for %s: %s vs %s" name_str existing.path_root dir)
+        | None ->
+            let modfile = manifest_path dir in
+            if not (existing_file modfile) then
+              Error ("missing path package manifest: " ^ modfile)
+            else
+              let* m = decode modfile parse_manifest in
+              if m.project <> dep_name then
+                Error (Printf.sprintf "path package %s claims module %s" name_str (Package_name.to_string m.project))
+              else if m.kind <> Static then
+                Error ("path package must have kind static: " ^ name_str)
+              else if m.replacements <> [] then
+                Error ("path package cannot declare replace: " ^ name_str)
+              else
+                let active = Pkg_set.add dep_name active in
+                let* visited, ordered =
+                  List.fold_left (fun acc child ->
+                    let* visited, ordered = acc in
+                    visit active visited ordered dir child)
+                    (Ok (visited, ordered)) m.paths
+                in
+                let pkg = { path_pkg_name = dep_name; path_root = dir; path_manifest = m } in
+                Ok (Pkg_map.add dep_name pkg visited, pkg :: ordered)
+    in
+    let root_active = Pkg_set.singleton workspace.manifest.project in
+    let+ _, ordered =
+      List.fold_left (fun acc child ->
+        let* visited, ordered = acc in
+        visit root_active visited ordered workspace.root child)
+        (Ok (Pkg_map.empty, [])) workspace.manifest.paths
+    in
+    List.rev ordered)
+
+let merged_requirements (manifest : manifest) (path_packages : path_package list) =
+  let path_names =
+    List.fold_left (fun s p -> Pkg_set.add p.path_pkg_name s) Pkg_set.empty path_packages
+  in
+  let check_req tbl (req : requirement) =
+    let key = Package_name.to_string req.name in
+    if Pkg_set.mem req.name path_names then
+      Error ("package declared as both path and require: " ^ key)
+    else
+      match Pkg_map.find_opt req.name tbl with
+      | Some existing when existing <> req.version ->
+          Error (Printf.sprintf "conflicting versions for %s: %s vs %s" key existing req.version)
+      | Some _ -> Ok tbl
+      | None -> Ok (Pkg_map.add req.name req.version tbl)
+  in
+  let all_reqs =
+    manifest.requirements @ List.concat_map (fun p -> p.path_manifest.requirements) path_packages
+  in
+  let rec collect tbl = function
+    | [] ->
+        Ok (Pkg_map.fold (fun name version acc -> {name; version} :: acc) tbl [] |> List.rev)
+    | req :: rest ->
+        let* tbl = check_req tbl req in
+        collect tbl rest
+  in
+  collect Pkg_map.empty all_reqs
+
+let make_path_locks ~root path_packages =
+  io (fun () ->
+    let canonical_root = Unix.realpath root in
+    Ok (List.map (fun p ->
+      { path_name = p.path_pkg_name; directory = relative_dir ~from_dir:canonical_root ~to_dir:p.path_root })
+      path_packages
+    |> List.sort (fun a b -> Package_name.compare a.path_name b.path_name)))
+
 let make_lock (workspace : t) (catalog : Catalog.t) =
-  let* closure = Pkg_vendor.resolve ~catalog:catalog.recipes workspace.manifest.requirements in
-  let+ packages = Pkg_vendor.pin ~project_root:workspace.root ~catalog_root:catalog.root
-      ~replacements:workspace.manifest.replacements closure in
-  {catalog = workspace.manifest.snapshot; digest = catalog.digest; packages}
+  let* path_packages = resolve_paths workspace in
+  let* requirements = merged_requirements workspace.manifest path_packages in
+  let* closure = Pkg_vendor.resolve ~catalog:catalog.recipes requirements in
+  let path_names =
+    List.fold_left (fun s p -> Pkg_set.add p.path_pkg_name s) Pkg_set.empty path_packages
+  in
+  match List.find_opt (fun r -> Pkg_set.mem r.package.name path_names) closure with
+  | Some collision ->
+      Error ("transitive catalog dependency collides with path package: " ^
+             Package_name.to_string collision.package.name)
+  | None ->
+      let* packages = Pkg_vendor.pin ~project_root:workspace.root ~catalog_root:catalog.root
+          ~replacements:workspace.manifest.replacements closure in
+      let+ path_locks = make_path_locks ~root:workspace.root path_packages in
+      {catalog = workspace.manifest.snapshot; digest = catalog.digest; packages; path_packages = path_locks}
 
 let saved_lock (workspace : t) =
   let path = lock_path workspace.root in
@@ -90,10 +220,17 @@ let saved_lock (workspace : t) =
     | _ -> let+ lock = decode path parse_lock in Some lock
     | exception Unix.Unix_error (Unix.ENOENT, _, _) -> Ok None)
 
-let validate_lock (manifest : manifest) (saved : lock) =
+let validate_lock (workspace : t) (saved : lock) =
+  let manifest = workspace.manifest in
   if saved.catalog <> manifest.snapshot then Error "lock snapshot selection does not match the manifest"
   else
-    let* packages = Pkg_vendor.resolve ~catalog:saved.packages manifest.requirements in
+    let* path_packages = resolve_paths workspace in
+    let* requirements = merged_requirements manifest path_packages in
+    let* packages = Pkg_vendor.resolve ~catalog:saved.packages requirements in
+    let* expected_paths = make_path_locks ~root:workspace.root path_packages in
+    let saved_paths =
+      List.sort (fun a b -> Package_name.compare a.path_name b.path_name) saved.path_packages
+    in
     let replacement (recipe : recipe) =
       match recipe.source with
       | Replacement path -> Some (recipe.package.name, path)
@@ -101,14 +238,15 @@ let validate_lock (manifest : manifest) (saved : lock) =
     in
     let sorted = List.sort compare in
     if List.length packages <> List.length saved.packages ||
-       sorted (List.filter_map replacement packages) <> sorted manifest.replacements
-    then Error "locked packages or replacements do not match the manifest"
+       sorted (List.filter_map replacement packages) <> sorted manifest.replacements ||
+       saved_paths <> expected_paths
+    then Error "locked packages, paths, or replacements do not match the manifest"
     else Ok {saved with packages}
 
 let read_lock ?missing (workspace : t) =
   let* saved = saved_lock workspace in
   match saved, missing with
-  | Some saved, _ -> validate_lock workspace.manifest saved
+  | Some saved, _ -> validate_lock workspace saved
   | None, Some lock -> Ok lock
   | None, None -> Error ("cannot find " ^ lock_path workspace.root)
 
@@ -135,9 +273,9 @@ let initialize ~name =
       in
       let* entry = Rel_path.of_string "src/main.ml" in
       let* source = Rel_path.of_string "src" in
-      let manifest = { (project name) with entry = Some entry; source_dirs = [source] } in
+      let manifest = { (project name) with entry = Some (Rel_path.to_string entry); source_dirs = [source] } in
       let workspace = {root; manifest} in
-      let lock = {catalog = manifest.snapshot; digest = Sha256.string ""; packages = []} in
+      let lock = {catalog = manifest.snapshot; digest = Sha256.string ""; packages = []; path_packages = []} in
       let entry = Rel_path.resolve ~root entry in
       mkdir_p (Filename.dirname entry);
       if not (Sys.file_exists entry) then write_if_changed entry "let () = print_endline \"Hello from OCaml!\"\n";
@@ -145,17 +283,20 @@ let initialize ~name =
       let+ () = write_lock workspace lock in
       workspace)
 
-let write_dependencies (workspace : t) lock =
+let write_dependencies ?(update_manifest = true) (workspace : t) lock =
   io (fun () ->
-    let path = lock_path workspace.root in
-    let original = if existing_file path then Some (read_file path) else None in
-    let* () = write_lock workspace lock in
-    match write_manifest workspace with
+    let m_path = manifest_path workspace.root in
+    let orig_manifest =
+      if update_manifest && existing_file m_path then Some (read_file m_path) else None
+    in
+    let* () = if update_manifest then write_manifest workspace else Ok () in
+    match write_lock workspace lock with
     | Ok () -> Ok ()
     | Error _ as error ->
-        (match original with
-         | Some contents -> write_if_changed path contents
-         | None -> Sys.remove path);
+        if update_manifest then
+          (match orig_manifest with
+           | Some contents -> write_if_changed m_path contents
+           | None -> if existing_file m_path then Sys.remove m_path);
         error)
 
 let with_lock mode (workspace : t) f =
@@ -186,11 +327,11 @@ let map_result f values =
   in
   collect [] values
 
-let update ~mode (workspace : t) ~previous next =
+let update ?update_manifest ~mode (workspace : t) ~previous next =
   Pkg_vendor.reconcile ~mode ~cache:archive_cache
     ~directory:(vendor_dir workspace) ~project_root:workspace.root
     ~catalog_root:(catalog_root workspace) ~previous
-    ~next:next.packages (fun () -> write_dependencies workspace next)
+    ~next:next.packages (fun () -> write_dependencies ?update_manifest workspace next)
 
 let replace_requirements (manifest : manifest) (selected : requirement list) =
   let names = List.map (fun (item : requirement) -> item.name) selected in
@@ -208,7 +349,7 @@ let pin_selection workspace previous (catalog : Catalog.t) selected =
 
 let add ~fetch workspace specs =
   with_dependency_update workspace @@ fun workspace ->
-  let missing = {catalog = workspace.manifest.snapshot; digest = Sha256.string ""; packages = []} in
+  let missing = {catalog = workspace.manifest.snapshot; digest = Sha256.string ""; packages = []; path_packages = []} in
   let* previous = read_lock ~missing workspace in
   let* catalog = catalog workspace in
   let specs =
@@ -253,11 +394,15 @@ let remove workspace specs =
   let* names = direct_names manifest specs in
   let requirements = List.filter (fun (item : requirement) -> not (List.mem item.name names))
     manifest.requirements in
-  let* packages = Pkg_vendor.resolve ~catalog:previous.packages requirements in
+  let* path_packages = resolve_paths workspace in
+  let merged_manifest = { manifest with requirements } in
+  let* effective = merged_requirements merged_manifest path_packages in
+  let* packages = Pkg_vendor.resolve ~catalog:previous.packages effective in
   let replacements = List.filter (fun (name, _) ->
     List.exists (fun recipe -> name = recipe.package.name) packages) manifest.replacements in
   let workspace = {workspace with manifest = {manifest with requirements; replacements}} in
-  update ~mode:Refresh workspace ~previous:previous.packages {previous with packages}
+  let* path_locks = make_path_locks ~root:workspace.root path_packages in
+  update ~mode:Refresh workspace ~previous:previous.packages {previous with packages; path_packages = path_locks}
 
 let upgrade ~fetch workspace specs =
   with_dependency_update workspace @@ fun workspace ->
@@ -277,7 +422,7 @@ let tidy workspace =
   let* catalog = catalog workspace in
   let* lock = make_lock workspace catalog in
   let previous = Option.fold ~none:[] ~some:(fun lock -> lock.packages) previous in
-  update ~mode:Refresh workspace ~previous lock
+  update ~update_manifest:false ~mode:Refresh workspace ~previous lock
 
 let vendor ~fetch ~offline workspace =
   with_dependency_update workspace @@ fun workspace ->

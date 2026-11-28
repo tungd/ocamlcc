@@ -1,9 +1,15 @@
 type t = { root : string; manifest : Ocpkg_format.manifest }
+type path_package = {
+  path_pkg_name : Ocpkg_format.Package_name.t;
+  path_root : string;
+  path_manifest : Ocpkg_format.manifest;
+}
 module Catalog : sig
   type t
 end
 
 val open_workspace : unit -> (t, string) result
+val resolve_paths : t -> (path_package list, string) result
 val catalog : t -> (Catalog.t, string) result
 val root_catalog : unit -> string option
 val cache_dir : unit -> (string, string) result
