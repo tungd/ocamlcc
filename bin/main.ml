@@ -12,7 +12,7 @@ let usage =
    [--debug|--release] [-g] [-I dir] [--nostdlib] [--nopervasives] [--no-main] \
    [--emit-header h] [--cache-dir dir] [--no-cache] [--qbe path] [--cc path] \
    [--sysroot path] [--single-thread-rc] [-v] <files...> -o <out>\n\
-   \       occ compile [-I dir] [--nostdlib] [--nopervasives] [--emit-cmi] \
+   \       occ compile [--target t] [-I dir] [--nostdlib] [--nopervasives] [--emit-cmi] \
    [--cmi-prefix p] [--mod] [--emit-opt] [--stdlib-dir dir] \
    [--debug|--release] [-g] [--inline-single-thread-rc] <file.ml> [-o <out.ssa>]\n\
    \       occ compile-mli [-I dir] [--nostdlib] [--nopervasives] \

@@ -26,6 +26,12 @@ let self_loop value =
   let rec run n = if n = 0 then !value else run (n - 1) in
   run
 
+let scalar_self_loop bias =
+  let rec run n total =
+    if n = 0 then total +. !bias else run (n - 1) (total +. 1.)
+  in
+  run
+
 exception Deep of int
 
 let check_no_leak before test =
@@ -50,4 +56,16 @@ let () =
          = 100_003));
   let before = arc_live () in
   check_no_leak before (fun () ->
-      assert (in_small_stack (fun () -> self_loop (ref 42) 100_000) = 42))
+      assert (in_small_stack (fun () -> self_loop (ref 42) 100_000) = 42));
+  let before = arc_live () in
+  check_no_leak before (fun () ->
+      assert
+        (in_small_stack (fun () -> scalar_self_loop (ref 42.) 100_000 0.)
+         = 100_042.));
+  let before = arc_live () in
+  check_no_leak before (fun () ->
+      let fiber = Fiber.create (fun _ -> cps 100_000 Fiber.suspend) in
+      assert (Fiber.resume fiber 0 = 100_000);
+      assert (not (Fiber.is_done fiber));
+      assert (Fiber.resume fiber 42 = 42);
+      assert (Fiber.is_done fiber))

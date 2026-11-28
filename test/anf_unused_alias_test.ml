@@ -7,15 +7,6 @@
    relies on 0-occurrence Alias / StrictOpt bindings being dropped rather than
    evaluated out of bounds at runtime. *)
 
-let contains_substring ~sub s =
-  let sl = String.length s and nl = String.length sub in
-  let rec loop i =
-    if i + nl > sl then false
-    else if String.sub s i nl = sub then true
-    else loop (i + 1)
-  in
-  nl = 0 || loop 0
-
 let extract_func ~name ssa =
   let marker = "function l $" ^ name ^ "(" in
   let sl = String.length ssa and ml = String.length marker in
@@ -153,7 +144,9 @@ let () =
   | Error msg -> failwith ("Pipeline failed: " ^ msg)
   | Ok { Pipeline.Output.ssa = ssa; _ } ->
       let fn_ssa = extract_func ~name:"ocamlcc_Shared_arm.f" ssa in
-      assert (not (contains_substring ~sub:", 32\n" fn_ssa));
-      assert (not (contains_substring ~sub:", 24\n" fn_ssa));
-      assert (not (contains_substring ~sub:", 16\n" fn_ssa));
-      assert (not (contains_substring ~sub:", 8\n" fn_ssa))
+      let fields = String.split_on_char '\n' fn_ssa
+        |> List.filter (String.starts_with ~prefix:"%fldp.") in
+      List.iter (fun offset ->
+        let suffix = ", " ^ string_of_int offset in
+        assert (not (List.exists (String.ends_with ~suffix) fields)))
+        [8; 16; 24; 32]

@@ -95,6 +95,8 @@ static int64_t invoke_closure(ArcClosure *c, uint64_t arity, const int64_t *a)
     }
 }
 
+/* The PAP takes the original closure and newly supplied arguments.
+ * Previously applied arguments remain shared with the old PAP. */
 static ArcPap *alloc_pap(ArcClosure *orig, uint64_t total_arity,
                          uint64_t prev_n, const int64_t *prev_args,
                          uint64_t add_n, const int64_t *add_args)
@@ -115,8 +117,6 @@ static ArcPap *alloc_pap(ArcClosure *orig, uint64_t total_arity,
     return pap;
 }
 
-/* The PAP takes the original closure and newly supplied arguments.
- * Previously applied arguments remain shared with the old PAP. */
 static ArcPap *extend_pap(ArcPap *p, uint64_t n, const int64_t *args)
 {
     arc_retain(p->orig);
@@ -187,7 +187,7 @@ static int64_t apply_n(int64_t clos, int64_t argc, int64_t *argv,
         }
 
         if (n == needed) {
-            if (arity > 0 && arity <= max_arity) {
+            if (pending != NULL && arity > 0 && arity <= max_arity) {
                 pending->arity = arity;
                 pending->closure = (int64_t)(uintptr_t)c;
                 for (uint64_t i = 0; i < arity; i++)

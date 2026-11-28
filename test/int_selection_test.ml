@@ -55,10 +55,11 @@ let () =
   require aliases "cslel";
   require aliases "csgel";
   forbid aliases "ocamlcc_apply2";
+  forbid aliases "ocamlcc_prepare_tail_call";
   let partial = compile "let f x = Int.min x" in
   require partial "ocamlcc_global_Stdlib__Int";
   let partial_alias = compile "let min = Int.min\nlet f x = min x" in
-  require partial_alias "ocamlcc_apply1";
+  require partial_alias "call extern $ocamlcc_prepare_tail_call(";
   forbid partial_alias "cslel";
   let shadowed = compile "module Int = struct let min a b = a + b end\nlet f a b = Int.min a b" in
   forbid shadowed "cslel";
