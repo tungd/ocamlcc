@@ -398,9 +398,8 @@ let rec apply hooks b tail (fn_atom : Anf.atom) (ap_args : Anf.atom list) : t =
               let args =
                 List.map (fun v -> (Long, v)) (clos_prefix @ (Int tag :: vs))
               in
-              let dst = fresh_temp b "call" in
-              emit b (Call (Long, dst, { fn = Global info.global; args }));
-              dst
+              return_call b ~tail:(tail && not info.has_closure)
+                { fn = Global info.global; args }
           | None, true, _ when is_self id ->
               self_backedge b (List.map (compile_atom hooks b) ap_args)
           | None, _, _ ->
@@ -408,9 +407,8 @@ let rec apply hooks b tail (fn_atom : Anf.atom) (ap_args : Anf.atom list) : t =
               let args =
                 List.map (fun v -> (Long, v)) (clos_prefix @ arg_vals)
               in
-              let dst = fresh_temp b "call" in
-              emit b (Call (Long, dst, { fn = Global info.global; args }));
-              dst)
+              return_call b ~tail:(tail && not info.has_closure)
+                { fn = Global info.global; args })
       | Some info when List.length ap_args > info.arity ->
           let first_args, rest_args = split_at info.arity ap_args in
           (* The tail arguments remain in this frame while the known entry
@@ -973,7 +971,8 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
   | NativeCcall ({ primitive; _ }, args) -> compile_native_ccall hooks b primitive args
   | DirectApp (target, args) ->
       let symbol = Option.fold ~none:target.symbol ~some:fst target.borrowed_entry in
-      compile_ccall hooks b symbol args
+      let args = List.map (fun a -> Long, compile_atom hooks b a) args in
+      return_call b ~tail { fn = Global symbol; args }
   | ImportDependency _ -> unit_const
   | GetGlobal mod_name ->
       let gsym = "ocamlcc_global_" ^ sanitize mod_name in
@@ -1073,8 +1072,11 @@ let rec compile_aexpr hooks b (tail : bool) (e : Anf.aexpr) : t =
   | HaltScalar id -> bound_value b id
   | Let (id, Fun lf, body) ->
       hooks.compile_fun_binding (compile_aexpr hooks) b tail id lf body
-  | Let (id, (App _ as ce), Halt (Var v)) when tail && Ident.same id v ->
-      compile_cexpr hooks b ~tail:true ce
+  | Let (id, ((App _ | DirectApp _) as ce), Halt (Var v)) when tail && Ident.same id v ->
+      emit_loc b id;
+      (match ce with
+      | DirectApp ({ inline_leaf = Some lf; _ }, args) -> inline_leaf hooks b lf args
+      | _ -> compile_cexpr hooks b ~tail:true ce)
   | Let (id, PollFinalizers, CheckExn (exception_kind, on_err, on_ok)) ->
       compile_finalizer_poll hooks b tail id exception_kind on_err on_ok
   | Let (id, (StringGet (true, _, _) | BytesSet (true, _, _, _)

@@ -7,6 +7,8 @@ type t = {
   arch : string;
 }
 
+val detect_host_target : unit -> t
+val max_tailcall_gpr_args : t -> int
 val resolve : string -> (t, string) result
 val is_host : t -> bool
 

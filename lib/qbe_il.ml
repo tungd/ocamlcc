@@ -109,6 +109,7 @@ type inst =
 
 type term =
   | Ret of t option
+  | Tail_call of call
   | Jmp of string
   | Br of t * string * string
   | Hlt
@@ -212,6 +213,8 @@ let string_of_term st term =
   match term with
   | Ret None -> "ret"
   | Ret (Some v) -> Printf.sprintf "ret %s" (st v)
+  | Tail_call { fn; args } ->
+      Printf.sprintf "tailcall %s(%s)" (st fn) (string_of_args st args)
   | Jmp l -> Printf.sprintf "jmp @%s" l
   | Br (c, t, f) -> Printf.sprintf "jnz %s, @%s, @%s" (st c) t f
   | Hlt -> "hlt"
@@ -395,7 +398,7 @@ let rec split_wide_phis ~fresh_label ~fresh_temp (blocks : block list) : block l
         | Jmp l -> Jmp (rewrite_edge from_lbl l)
         | Br (c, t, f) ->
             Br (c, rewrite_edge from_lbl t, rewrite_edge from_lbl f)
-        | (Ret _ | Hlt) as term -> term
+        | (Ret _ | Tail_call _ | Hlt) as term -> term
       in
       let blocks' =
         List.concat_map
@@ -417,6 +420,10 @@ let temp_used_once blocks =
         Hashtbl.replace counts id (n + 1)
     | Int _ | Global _ | Extern _ -> ()
   in
+  let use_call call =
+    use call.fn;
+    List.iter (fun (_, arg) -> use arg) call.args
+  in
   let use_inst = function
     | Binop (_, _, _, a, b) | Cmp (_, _, _, a, b)
     | Fcmp (_, _, _, a, b) | Store (_, a, b) -> use a; use b
@@ -424,9 +431,7 @@ let temp_used_once blocks =
     | Dtosi (_, _, a) | Copy (_, _, a) | Load (_, _, _, a)
     | Alloc8 (_, a) -> use a
     | Phi (_, _, edges) -> List.iter (fun (_, arg) -> use arg) edges
-    | Call (_, _, call) | Call_void call ->
-        use call.fn;
-        List.iter (fun (_, arg) -> use arg) call.args
+    | Call (_, _, call) | Call_void call -> use_call call
     | Dbgloc _ -> ()
   in
   List.iter (fun (block : block) ->
@@ -434,6 +439,7 @@ let temp_used_once blocks =
     match block.term with
     | Br (cond, _, _) -> use cond
     | Ret value -> Option.iter use value
+    | Tail_call call -> use_call call
     | Hlt | Jmp _ -> ()) blocks;
   fun id -> Hashtbl.find_opt counts id = Some 1
 
@@ -449,7 +455,7 @@ let shortcut_boolean_joins ~fresh_temp blocks =
   let edges n = function
     | Jmp label -> change incoming label n
     | Br (_, yes, no) -> change incoming yes n; change incoming no n
-    | Ret _ | Hlt -> ()
+    | Ret _ | Tail_call _ | Hlt -> ()
   in
   List.iter (fun (block : block) ->
     Hashtbl.add by_label block.label block;

@@ -8,7 +8,6 @@ let emit_group_wrapper b ~wrapper_name ~pass_clos ~target_global ~arity
   let clos_p = fresh_name b "clos" in
   let param_names = List.init arity (fun _ -> fresh_name b "carg") in
   let param_vals = List.map (fun n -> Temp n) param_names in
-  let call_res = fresh_name b "wres" in
   let call_args =
     let clos_prefix = if pass_clos then [ (Long, Temp clos_p) ] else [] in
     match tag_opt with
@@ -18,8 +17,13 @@ let emit_group_wrapper b ~wrapper_name ~pass_clos ~target_global ~arity
         @ ((Long, Int tag) :: List.map (fun v -> (Long, v)) padded)
     | None -> clos_prefix @ List.map (fun v -> (Long, v)) param_vals
   in
-  let call_inst =
-    Call (Long, Temp call_res, { fn = Global target_global; args = call_args })
+  let call = { fn = Global target_global; args = call_args } in
+  let insts, term =
+    if fits_tailcall b (List.length call_args) then
+      [], Tail_call call
+    else
+      let result = fresh_temp b "wres" in
+      [Call (Long, result, call)], Ret (Some result)
   in
   let func =
     { name = wrapper_name;
@@ -27,9 +31,7 @@ let emit_group_wrapper b ~wrapper_name ~pass_clos ~target_global ~arity
       retty = Some Long;
       params = (Long, clos_p) :: List.map (fun n -> (Long, n)) param_names;
       blocks =
-        [ { label = "start";
-            insts = [ call_inst ];
-            term = Ret (Some (Temp call_res)) } ] }
+        [ { label = "start"; insts; term } ] }
   in
   add_function b func
 

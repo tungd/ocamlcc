@@ -113,7 +113,7 @@ let pack_stdlib ~pool ~held ~progress ~index ~cache ~stdlib_source ~fingerprint 
           prev_idx := idx - 1;
           Pkg_progress.task_started s ~id:(idx - 1) ~name
         in
-        let* plan = Stdlib_build.compile ~on_step ~mode ~debug_info
+        let* plan = Stdlib_build.compile ~on_step ~target ~mode ~debug_info
             ~directory:(Filename.concat work "stdlib") stdlib_source in
         Option.iter (fun s ->
           if !prev_idx >= 0 then Pkg_progress.task_finished ~id:!prev_idx ~cached:false s;

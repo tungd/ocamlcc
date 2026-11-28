@@ -185,7 +185,7 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
           emit_entry = false; no_alias_deps = layout.open_modules <> [];
           open_modules = if generated_alias then [] else layout.open_modules;
           inline_single_thread_rc = tools.single_thread;
-          mode = tools.mode; debug_info = tools.debug_info;
+          target = tools.target; mode = tools.mode; debug_info = tools.debug_info;
           export_policy = Seal; summaries; imports }
       in
       if tools.verbose then Printf.eprintf "compile %s\n%!" step.path;

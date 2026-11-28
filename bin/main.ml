@@ -177,11 +177,15 @@ let single_input opts =
   | _ -> None
 
 let compile opts =
-  match single_input opts with
-  | None ->
+  let target = Target.resolve (Option.value opts.target ~default:"host") in
+  match single_input opts, target with
+  | None, _ ->
       prerr_endline usage;
       2
-  | Some file -> (
+  | Some _, Error msg ->
+      prerr_endline ("occ: error: " ^ msg);
+      2
+  | Some file, Ok target -> (
       let output_prefix =
         match opts.cmi_prefix with
         | Some _ as p -> p
@@ -211,7 +215,7 @@ let compile opts =
           nostdlib = opts.nostdlib; no_alias_deps = opts.no_alias_deps;
           nolabels = opts.nolabels; open_modules = opts.open_modules;
           inline_single_thread_rc = opts.inline_single_thread_rc;
-          mode = opts.mode; debug_info;
+          target; mode = opts.mode; debug_info;
           emit_entry = not opts.is_mod }
       in
       match Pipeline.compile_file request with

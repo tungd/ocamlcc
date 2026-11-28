@@ -58,6 +58,7 @@ type inst =
 
 type term =
   | Ret of t option
+  | Tail_call of call
   | Jmp of string                      (* jmp @label *)
   | Br of t * string * string          (* jnz %c, @tlabel, @flabel *)
   | Hlt                                (* hlt: unreachable / abort *)

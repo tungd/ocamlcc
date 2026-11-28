@@ -38,6 +38,13 @@ let host_target = lazy (
 
 let detect_host_target () = Lazy.force host_target
 
+let max_tailcall_gpr_args t =
+  match t.qbe_target with
+  | "arm64" | "arm64_apple" | "rv64" -> 8
+  | "amd64_sysv" | "amd64_apple" -> 6
+  | "amd64_win" -> 4
+  | _ -> 0
+
 let resolve (s : string) : (t, string) result =
   match String.lowercase_ascii (String.trim s) with
   | "host" | "" -> Ok (detect_host_target ())

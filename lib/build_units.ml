@@ -235,7 +235,7 @@ let compile (request : Request.t) =
               let req =
                 { (Pipeline.Request.create ~filename:step.path ~modname:step.modname) with
                   include_dirs; output_prefix = Some prefix; nopervasives; nostdlib;
-                  stdlib_dir; summaries; imports;
+                  target; stdlib_dir; summaries; imports;
                   emit_cmi = not has_mli; emit_entry = false;
                   export_policy = (if publish_object then Seal else Collect);
                   inline_single_thread_rc = single_thread;

@@ -7,6 +7,7 @@ val compile_program : ?emit_entry:bool -> Anf.program -> Qbe_il.module_
     also exports [$ocamlcc_module_init] for the C [main] shim. *)
 
 val compile_with_exports :
+  ?target:Target.t ->
   ?emit_entry:bool ->
   ?inline_single_thread_rc:bool ->
   ?optimize:bool ->

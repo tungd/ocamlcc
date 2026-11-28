@@ -68,7 +68,7 @@ let unpack path directory =
   | End_of_file -> Error ("truncated standard library source bundle: " ^ path)
   | Failure msg | Sys_error msg -> Error msg
 
-let compile ?on_step ?(mode = Build_mode.Release) ?debug_info ~directory path =
+let compile ?on_step ?(target = Target.detect_host_target ()) ?(mode = Build_mode.Release) ?debug_info ~directory path =
   let debug_info = match debug_info with Some b -> b | None -> mode = Build_mode.Debug in
   let source_dir = Filename.concat directory "src" in
   mkdir_p source_dir;
@@ -87,7 +87,7 @@ let compile ?on_step ?(mode = Build_mode.Release) ?debug_info ~directory path =
             nopervasives = has_flag "--nopervasives"; nostdlib = true;
             no_alias_deps = has_flag "--no-alias-deps";
             nolabels = has_flag "--nolabels";
-            mode; debug_info }
+            target; mode; debug_info }
         in
         let result =
           if Filename.check_suffix filename ".mli" then
@@ -201,7 +201,7 @@ let prepare_cached ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
                     let work = Filename.temp_dir
                         (Printf.sprintf "occ-stdlib-cache-%d-" (Unix.getpid ())) "" in
                     Fun.protect ~finally:(fun () -> rm_rf work) (fun () ->
-                      let* plan = compile ~mode ~debug_info ~directory:work path in
+                      let* plan = compile ~target ~mode ~debug_info ~directory:work path in
                       let* objects =
                         link_inputs ~mode ~debug_info ~cflags ~verbose
                           ~qbe:qbe_bin ~target ~toolchain:tc plan
@@ -217,7 +217,7 @@ let prepare_cached ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
                 (match prebuilt entry.directory ~prefer_archive with
                 | Some plan -> Ok plan
                 | None -> Error "corrupt stdlib cache entry")
-            | _ -> compile ~mode ~debug_info ~directory:(Filename.concat work_dir "stdlib") path)
+            | _ -> compile ?target ~mode ~debug_info ~directory:(Filename.concat work_dir "stdlib") path)
         | None -> Ok Unavailable
 
 let prepare ~disabled ~prefer_prebuilt ~prefer_archive ~sources ~prebuilt ~work_dir =

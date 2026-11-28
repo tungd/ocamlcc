@@ -21,6 +21,7 @@ module Request = struct
     open_modules : string list;
     emit_entry : bool;
     inline_single_thread_rc : bool;
+    target : Target.t;
     mode : Build_mode.t;
     debug_info : bool;
     imports : (string * Anf.exports) list;
@@ -33,7 +34,7 @@ module Request = struct
       output_prefix = None; emit_cmi = false; nopervasives = false;
       nostdlib = false; no_alias_deps = false; nolabels = false;
       open_modules = []; emit_entry = true; inline_single_thread_rc = false;
-      mode = Build_mode.Release; debug_info = false;
+      target = Target.detect_host_target (); mode = Build_mode.Release; debug_info = false;
       imports = []; summaries = None; export_policy = Omit }
 end
 
@@ -49,7 +50,7 @@ let compile_source (request : Request.t) source =
   let open Sys_util.Result_syntax in
   let { Request.filename; modname; include_dirs; hidden_include_dirs; stdlib_dir; output_prefix;
         emit_cmi; nopervasives; nostdlib; no_alias_deps; nolabels; open_modules;
-        emit_entry; inline_single_thread_rc; mode; debug_info; imports; summaries;
+        emit_entry; inline_single_thread_rc; target; mode; debug_info; imports; summaries;
         export_policy } =
     request
   in
@@ -84,7 +85,7 @@ let compile_source (request : Request.t) source =
     else fun _ -> None
   in
   let il, exports =
-    Codegen.compile_with_exports ~emit_entry ~inline_single_thread_rc
+    Codegen.compile_with_exports ~target ~emit_entry ~inline_single_thread_rc
       ~optimize ~debug_info ~unicode_validation ~exported ~effects
       ~inline_leaf ~borrowed anf
   in

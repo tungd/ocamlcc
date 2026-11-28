@@ -2,6 +2,7 @@ type t
 
 val compile :
   ?on_step:(int -> int -> string -> unit) ->
+  ?target:Target.t ->
   ?mode:Build_mode.t ->
   ?debug_info:bool ->
   directory:string ->

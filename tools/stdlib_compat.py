@@ -1015,6 +1015,7 @@ def compile_stdlib(
             cmd_ml = [
                 str(ocamlcc),
                 "compile",
+                "--target", qbe_target,
                 "--nostdlib",
                 "-I",
                 str(out_dir),

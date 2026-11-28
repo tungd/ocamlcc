@@ -12,6 +12,7 @@ type fn_info = {
 }
 
 val create :
+  ?target:Target.t ->
   ?inline_single_thread_rc:bool ->
   ?may_suspend:(Ident.t -> bool) ->
   ?optimize:bool ->
@@ -87,6 +88,9 @@ val jump_to_tail_entry : t -> tail_entry -> Qbe_il.t list -> unit
 val insert_entry_phis : t -> tail_entry -> (ty * string) list -> unit
 val jump_to_entry : t -> Qbe_il.t list -> unit
 val insert_header_phis : t -> (ty * string) list -> Qbe_il.t list -> unit
+
+val fits_tailcall : t -> int -> bool
+val return_call : t -> tail:bool -> call -> Qbe_il.t
 
 val try_handler : t -> string option
 val with_try_handler : t -> string -> (unit -> 'a) -> 'a

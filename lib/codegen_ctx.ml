@@ -60,6 +60,7 @@ type fn_state = {
 
 type t = {
   prefix : string;
+  max_tailcall_args : int;
   inline_single_thread_rc : bool;
   may_suspend : Ident.t -> bool;
   optimize : bool;
@@ -104,9 +105,10 @@ let fresh_fn_state ?(entry_label = "start") ?(self = None)
     last_loc = None;
     in_init }
 
-let create ?(inline_single_thread_rc = false) ?(may_suspend = fun _ -> true)
+let create ?(target = Target.detect_host_target ()) ?(inline_single_thread_rc = false) ?(may_suspend = fun _ -> true)
     ?(optimize = true) ?(locs = Ident.Map.empty) prefix =
   { prefix;
+    max_tailcall_args = Target.max_tailcall_gpr_args target;
     inline_single_thread_rc;
     may_suspend;
     optimize;
@@ -458,6 +460,18 @@ let custom_kind_int64 = 1l
 let custom_kind_nativeint = 2l
 
 let unit_const = Int 1L
+
+let fits_tailcall b argc = argc <= b.max_tailcall_args
+
+let return_call b ~tail call =
+  if tail && try_handler b = None && fits_tailcall b (List.length call.args) then begin
+    close_block b (Tail_call call);
+    unit_const
+  end else begin
+    let dst = fresh_temp b "call" in
+    emit b (Call (Long, dst, call));
+    dst
+  end
 
 let tag_int n = Int64.logor (Int64.mul (Int64.of_int n) 2L) 1L
 
