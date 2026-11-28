@@ -659,6 +659,24 @@ sysv_framesz(E *e)
 	e->fsz = 4*f + 8*o + 176*e->fn->vararg;
 }
 
+static void
+emittail(Ref tail, E *e)
+{
+	Con *con;
+
+	if (rtype(tail) == RTmp) {
+		fputs("\tjmp *%r11\n", e->f);
+	} else {
+		assert(rtype(tail) == RCon);
+		con = &e->fn->con[tail.val];
+		fputs("\tjmp ", e->f);
+		emitcon(con, e);
+		if (con->type == CAddr && (con->sym.type & SExt) && !T.apple)
+			fputs("@plt", e->f);
+		fputc('\n', e->f);
+	}
+}
+
 void
 amd64_sysv_emitfn(Fn *fn, FILE *f)
 {
@@ -670,6 +688,7 @@ amd64_sysv_emitfn(Fn *fn, FILE *f)
 	static int id0;
 	Blk *b, *s;
 	Ins *i, itmp;
+	Ref tail;
 	int *r, c, o, n, lbl;
 	uint p;
 	E *e;
@@ -708,13 +727,21 @@ amd64_sysv_emitfn(Fn *fn, FILE *f)
 				fprintf(f, ".p2align 4\n");
 			fprintf(f, "%sbb%d:\n", T.asloc, id0+b->id);
 		}
+		tail = R;
 		for (i=b->ins; i!=&b->ins[b->nins]; i++)
-			emitins(*i, e);
+			if (i->op == Otailcall) {
+				assert(b->jmp.type == Jtail && i+1 == &b->ins[b->nins]);
+				tail = i->arg[0];
+				if (rtype(tail) == RTmp)
+					emitcopy(TMP(R11), tail, Kl, e);
+			} else
+				emitins(*i, e);
 		lbl = 1;
 		switch (b->jmp.type) {
 		case Jhlt:
 			fprintf(f, "\tud2\n");
 			break;
+		case Jtail:
 		case Jret0:
 			if (fn->dynalloc)
 				fprintf(f,
@@ -732,7 +759,10 @@ amd64_sysv_emitfn(Fn *fn, FILE *f)
 				fprintf(f,
 					"\taddq $%"PRIu64", %%rsp\n",
 					e->fsz);
-			fputs("\tret\n", f);
+			if (b->jmp.type == Jtail)
+				emittail(tail, e);
+			else
+				fputs("\tret\n", f);
 			break;
 		case Jjmp:
 		Jmp:
@@ -796,6 +826,7 @@ amd64_winabi_emitfn(Fn *fn, FILE *f)
 	static int id0;
 	Blk *b, *s;
 	Ins *i, itmp;
+	Ref tail;
 	int *r, c, n, lbl;
 	E *e;
 
@@ -826,13 +857,21 @@ amd64_winabi_emitfn(Fn *fn, FILE *f)
 	for (lbl=0, b=fn->start; b; b=b->link) {
 		if (lbl || b->npred > 1)
 			fprintf(f, "%sbb%d:\n", T.asloc, id0+b->id);
+		tail = R;
 		for (i=b->ins; i!=&b->ins[b->nins]; i++)
-			emitins(*i, e);
+			if (i->op == Otailcall) {
+				assert(b->jmp.type == Jtail && i+1 == &b->ins[b->nins]);
+				tail = i->arg[0];
+				if (rtype(tail) == RTmp)
+					emitcopy(TMP(R11), tail, Kl, e);
+			} else
+				emitins(*i, e);
 		lbl = 1;
 		switch (b->jmp.type) {
 		case Jhlt:
 			fprintf(f, "\tud2\n");
 			break;
+		case Jtail:
 		case Jret0:
 			if (fn->dynalloc)
 				fprintf(f,
@@ -850,7 +889,10 @@ amd64_winabi_emitfn(Fn *fn, FILE *f)
 				fprintf(f,
 					"\taddq $%"PRIu64", %%rsp\n",
 					e->fsz);
-			fputs("\tret\n", f);
+			if (b->jmp.type == Jtail)
+				emittail(tail, e);
+			else
+				fputs("\tret\n", f);
 			break;
 		case Jjmp:
 		Jmp:

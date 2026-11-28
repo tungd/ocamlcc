@@ -49,6 +49,7 @@ enum Token {
 
 	Tblit,
 	Tcall,
+	Ttailcall,
 	Tenv,
 	Tphi,
 	Tjmp,
@@ -109,6 +110,7 @@ static char *kwmap[Ntok] = {
 	[Talloc2] = "alloc2",
 	[Tblit] = "blit",
 	[Tcall] = "call",
+	[Ttailcall] = "tailcall",
 	[Tenv] = "env",
 	[Tphi] = "phi",
 	[Tjmp] = "jmp",
@@ -663,6 +665,21 @@ parseline(PState ps)
 				err("invalid return value");
 			curb->jmp.arg = r;
 		}
+		goto Close;
+	case Ttailcall:
+		if (rcls == Kc)
+			err("tailcall does not support aggregate returns");
+		r = parseref();
+		if (req(r, R))
+			err("missing tailcall target");
+		if (parserefl(1))
+			err("tailcall does not support variadic arguments");
+		if (curi - insb >= NIns)
+			err("too many instructions");
+		k = rcls >= Ksb ? Kw : rcls;
+		*curi++ = (Ins){Otailcall, k, R, {r, R}};
+		curf->leaf = 0;
+		curb->jmp.type = Jtail;
 		goto Close;
 	case Tjmp:
 		curb->jmp.type = Jjmp;
@@ -1426,6 +1443,9 @@ printfn(Fn *fn, FILE *f)
 			if (b->jmp.type == Jretc)
 				fprintf(f, ", :%s", typ[fn->retty].name);
 			fprintf(f, "\n");
+			break;
+		case Jtail:
+			/* The final Otailcall above holds the operands. */
 			break;
 		case Jhlt:
 			fprintf(f, "\thlt\n");

@@ -1,0 +1,21 @@
+export function w $even(l %n) {
+@entry
+    %zero =w ceql %n, 0
+    jnz %zero, @done, @step
+@step
+    %next =l sub %n, 1
+    tailcall $odd(l %next)
+@done
+    ret 1
+}
+
+export function w $odd(l %n) {
+@entry
+    %zero =w ceql %n, 0
+    jnz %zero, @done, @step
+@step
+    %next =l sub %n, 1
+    tailcall $even(l %next)
+@done
+    ret 0
+}

@@ -304,12 +304,13 @@ selcall(Fn *fn, Ins *i0, Ins *i1, RAlloc **rap)
 {
 	Ins *i;
 	AClass *ac, *a, aret;
-	int ca, ni, ns, al;
+	int ca, ni, ns, al, tail;
 	uint stk, off;
 	Ref r, r1, r2, reg[2], env;
 	RAlloc *ra;
 
 	env = R;
+	tail = i1->op == Otailcall;
 	ac = alloc((i1-i0) * sizeof ac[0]);
 
 	if (!req(i1->arg[1], R)) {
@@ -321,6 +322,8 @@ selcall(Fn *fn, Ins *i0, Ins *i1, RAlloc **rap)
 
 	for (stk=0, a=&ac[i1-i0]; a>ac;)
 		if ((--a)->inmem) {
+			if (tail)
+				err("tailcall arguments must fit in registers");
 			if (a->align > 4)
 				err("sysv abi requires alignments of 16 or less");
 			stk += a->size;
@@ -333,7 +336,10 @@ selcall(Fn *fn, Ins *i0, Ins *i1, RAlloc **rap)
 		emit(Osalloc, Kl, R, r, R);
 	}
 
-	if (!req(i1->arg[1], R)) {
+	ra = 0;
+	if (tail)
+		emit(Otailcall, i1->cls, R, i1->arg[0], CALL(ca));
+	else if (!req(i1->arg[1], R)) {
 		if (aret.inmem) {
 			/* get the return location from eax
 			 * it saves one callee-save reg */
@@ -367,7 +373,6 @@ selcall(Fn *fn, Ins *i0, Ins *i1, RAlloc **rap)
 		ra->link = (*rap);
 		*rap = ra;
 	} else {
-		ra = 0;
 		if (KBASE(i1->cls) == 0) {
 			emit(Ocopy, i1->cls, i1->to, TMP(RAX), R);
 			ca += 1;
@@ -377,7 +382,8 @@ selcall(Fn *fn, Ins *i0, Ins *i1, RAlloc **rap)
 		}
 	}
 
-	emit(Ocall, i1->cls, R, i1->arg[0], CALL(ca));
+	if (!tail)
+		emit(Ocall, i1->cls, R, i1->arg[0], CALL(ca));
 
 	if (!req(R, env))
 		emit(Ocopy, Kl, TMP(RAX), env, R);
@@ -692,6 +698,7 @@ amd64_sysv_abi(Fn *fn)
 				emiti(*i);
 				break;
 			case Ocall:
+			case Otailcall:
 				for (i0=i; i0>b->ins; i0--)
 					if (!isarg((i0-1)->op))
 						break;

@@ -457,6 +457,8 @@ rv64_emitfn(Fn *fn, FILE *f)
 	int lbl, neg, off, frame, *pr, r;
 	Blk *b, *s;
 	Ins *i, ii;
+	Con *callee;
+	Ref tail;
 
 	emitfnlnk(fn->name, &fn->lnk, f);
 
@@ -507,13 +509,21 @@ rv64_emitfn(Fn *fn, FILE *f)
 	for (lbl=0, b=fn->start; b; b=b->link) {
 		if (lbl || b->npred > 1)
 			fprintf(f, ".L%d:\n", id0+b->id);
+		tail = R;
 		for (i=b->ins; i!=&b->ins[b->nins]; i++)
-			emitins(i, fn, f);
+			if (i->op == Otailcall) {
+				assert(b->jmp.type == Jtail && i+1 == &b->ins[b->nins]);
+				tail = i->arg[0];
+				if (rtype(tail) == RTmp && tail.val != T0)
+					fprintf(f, "\tmv t0, %s\n", rname[tail.val]);
+			} else
+				emitins(i, fn, f);
 		lbl = 1;
 		switch (b->jmp.type) {
 		case Jhlt:
 			fprintf(f, "\tebreak\n");
 			break;
+		case Jtail:
 		case Jret0:
 			if (fn->dynalloc) {
 				if (frame - 16 <= 2048)
@@ -541,10 +551,20 @@ rv64_emitfn(Fn *fn, FILE *f)
 			fprintf(f,
 				"\tadd sp, fp, %d\n"
 				"\tld ra, 8(fp)\n"
-				"\tld fp, 0(fp)\n"
-				"\tret\n",
+				"\tld fp, 0(fp)\n",
 				16 + fn->vararg * 64
 			);
+			if (b->jmp.type == Jret0)
+				fputs("\tret\n", f);
+			else if (rtype(tail) == RTmp)
+				fputs("\tjr t0\n", f);
+			else {
+				assert(rtype(tail) == RCon);
+				callee = &fn->con[tail.val];
+				assert(callee->type == CAddr && !callee->bits.i
+					&& !(callee->sym.type & SThr));
+				fprintf(f, "\ttail %s\n", str(callee->sym.id));
+			}
 			break;
 		case Jjmp:
 		Jmp:

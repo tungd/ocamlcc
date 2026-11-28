@@ -219,7 +219,7 @@ sel(Ins i, Fn *fn)
 			i0->op += cc;
 		return;
 	}
-	if (i.op == Ocall)
+	if (iscall(i.op))
 	if (callable(i.arg[0], fn)) {
 		emiti(i);
 		return;
@@ -241,7 +241,8 @@ seljmp(Blk *b, Fn *fn)
 
 	if (b->jmp.type == Jret0
 	|| b->jmp.type == Jjmp
-	|| b->jmp.type == Jhlt)
+	|| b->jmp.type == Jhlt
+	|| b->jmp.type == Jtail)
 		return;
 	assert(b->jmp.type == Jjnz);
 	r = b->jmp.arg;

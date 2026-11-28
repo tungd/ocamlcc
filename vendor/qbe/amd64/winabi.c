@@ -256,6 +256,14 @@ static Ref register_for_arg(int cls, int counter) {
   }
 }
 
+static void load_register_arg(Ins* instr, ArgClass* arg, int reg_counter) {
+  Ref into = register_for_arg(arg->cls, reg_counter);
+  if (instr->op == Oargc)
+    emit(Oload, arg->cls, into, instr->arg[1], R);
+  else
+    emit(Ocopy, instr->cls, into, instr->arg[0], R);
+}
+
 static Ins* lower_call(Fn* func,
                        Blk* block,
                        Ins* call_instr,
@@ -296,6 +304,24 @@ static Ins* lower_call(Fn* func,
   Ref env = R;
   classify_arguments(&reg_usage, earliest_arg_instr, call_instr, arg_classes,
                      &env);
+
+  if (call_instr->op == Otailcall) {
+    // After the epilogue, the original caller's shadow space is available.
+    emit(Otailcall, call_instr->cls, R, call_instr->arg[0],
+         CALL(register_usage_to_call_arg_value(reg_usage)));
+    if (!req(R, env))
+      emit(Ocopy, Kl, TMP(RAX), env, R);
+    int reg_counter = 0;
+    for (uint i = 0; i < num_args; ++i) {
+      ArgClass* arg = &arg_classes[i];
+      if (arg->style == APS_EnvTag)
+        continue;
+      if (arg->style != APS_Register)
+        err("tailcall arguments must fit in registers");
+      load_register_arg(earliest_arg_instr + i, arg, reg_counter++);
+    }
+    return instr_past_args;
+  }
 
   // We now know which arguments are on the stack and which are in registers, so
   // we can allocate the correct amount of space to stash the stack-located ones
@@ -400,19 +426,9 @@ static Ins* lower_call(Fn* func,
   ArgClass* arg = arg_classes;
   for (Ins* instr = earliest_arg_instr; instr != call_instr; ++instr, ++arg) {
     switch (arg->style) {
-      case APS_Register: {
-        Ref into = register_for_arg(arg->cls, reg_counter++);
-        if (instr->op == Oargc) {
-          // If this is a small struct being passed by value. The value in the
-          // instruction in this case is a pointer, but it needs to be loaded
-          // into the register.
-          emit(Oload, arg->cls, into, instr->arg[1], R);
-        } else {
-          // Otherwise, a normal value passed in a register.
-          emit(Ocopy, instr->cls, into, instr->arg[0], R);
-        }
+      case APS_Register:
+        load_register_arg(instr, arg, reg_counter++);
         break;
-      }
       case APS_InlineOnStack: {
         Ref slot = newtmp("abi.off", Kl, func);
         if (instr->op == Oargc) {
@@ -569,6 +585,7 @@ static void lower_args_for_block(Fn* func,
     for (Ins* instr = &block->ins[block->nins - 1]; instr >= block->ins;) {
       switch (instr->op) {
         case Ocall:
+        case Otailcall:
           instr = lower_call(func, block, instr, pextra_alloc);
           break;
         case Ovastart:

@@ -340,7 +340,7 @@ selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
 {
 	Ins *i;
 	Class *ca, *c, cr;
-	int j, k, cty;
+	int j, k, cty, tail;
 	uint64_t stk, off;
 	Ref r, r1, r2, tmp[2];
 
@@ -351,10 +351,13 @@ selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
 		typclass(&cr, &typ[i1->arg[1].val], 1, gpreg, fpreg);
 
 	cty = argsclass(i0, i1, ca, cr.class & Cptr);
+	tail = i1->op == Otailcall;
 	stk = 0;
 	for (i=i0, c=ca; i<i1; i++, c++) {
 		if (i->op == Oargv)
 			continue;
+		if (tail && (c->class & (Cptr | Cstk1 | Cstk2)))
+			err("tailcall arguments must fit in registers");
 		if (c->class & Cptr) {
 			i->arg[0] = newtmp("abi", Kl, fn);
 			stkblob(i->arg[0], c->type, fn, ilp);
@@ -369,7 +372,9 @@ selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
 	if (stk)
 		emit(Osalloc, Kl, R, getcon(-stk, fn), R);
 
-	if (!req(i1->arg[1], R)) {
+	if (tail)
+		emit(Otailcall, 0, R, i1->arg[0], CALL(cty));
+	else if (!req(i1->arg[1], R)) {
 		stkblob(i1->to, cr.type, fn, ilp);
 		cty |= (cr.nfp << 2) | cr.ngp;
 		if (cr.class & Cptr)
@@ -393,7 +398,8 @@ selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
 		cty |= 1 << 2;
 	}
 
-	emit(Ocall, 0, R, i1->arg[0], CALL(cty));
+	if (!tail)
+		emit(Ocall, 0, R, i1->arg[0], CALL(cty));
 
 	if (cr.class & Cptr)
 		/* struct return argument */
@@ -624,6 +630,7 @@ rv64_abi(Fn *fn)
 				emiti(*i);
 				break;
 			case Ocall:
+			case Otailcall:
 				for (i0=i; i0>b->ins; i0--)
 					if (!isarg((i0-1)->op))
 						break;

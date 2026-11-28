@@ -403,7 +403,13 @@ spill(Fn *fn)
 			limit2(v, 0, 0, w);
 		} else {
 			bscopy(v, b->out);
-			if (rtype(b->jmp.arg) == RCall)
+			if (b->jmp.type == Jtail) {
+				/* Reserve outgoing registers for the final instruction.
+				 * The tail call has no return registers or clobbers. */
+				i = &b->ins[b->nins-1];
+				assert(i->op == Otailcall);
+				v->t[0] |= T.argregs(i->arg[1], 0);
+			} else if (rtype(b->jmp.arg) == RCall)
 				v->t[0] |= T.retregs(b->jmp.arg, 0);
 		}
 		if (rtype(b->jmp.arg) == RTmp) {

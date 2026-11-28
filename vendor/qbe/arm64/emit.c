@@ -540,7 +540,10 @@ blockbounds(Fn *fn)
 		 * move through V31 and store via another three-word
 		 * address. All other instructions are no larger. */
 		words += 9ull * b->nins;
-		words += b->jmp.type == Jret0 ? ret : MaxBranch;
+		if (b->jmp.type == Jret0 || b->jmp.type == Jtail)
+			words += ret;
+		else
+			words += MaxBranch;
 	}
 	bounds[fn->nblk] = words;
 	return bounds;
@@ -597,7 +600,10 @@ arm64_emitfn(Fn *fn, FILE *out)
 	static int id0;
 	int s, n, c, lbl, *r;
 	uint64_t o, *bounds;
+	char *l;
 	Blk *b, *t;
+	Con *callee;
+	Ref tail;
 	Ins *i;
 	E *e;
 
@@ -655,13 +661,24 @@ arm64_emitfn(Fn *fn, FILE *out)
 	for (lbl=0, b=e->fn->start; b; b=b->link) {
 		if (lbl || b->npred > 1)
 			fprintf(e->f, "%s%d:\n", T.asloc, id0+b->id);
+		tail = R;
 		for (i=b->ins; i!=&b->ins[b->nins]; i++)
-			emitins(i, e);
+			if (i->op == Otailcall) {
+				assert(b->jmp.type == Jtail && i+1 == &b->ins[b->nins]);
+				tail = i->arg[0];
+			} else
+				emitins(i, e);
 		lbl = 1;
 		switch (b->jmp.type) {
 		case Jhlt:
 			fprintf(e->f, "\tbrk\t#1000\n");
 			break;
+		case Jtail:
+			/* BTI permits a branch to a call landing pad via x17.
+			 * The epilogue uses x16 for large offsets. */
+			if (rtype(tail) == RTmp)
+				fprintf(e->f, "\tmov\tx17, %s\n", rname(tail.val, Kl));
+			/* fall through */
 		case Jret0:
 			s = (e->frame - e->padding) / 4;
 			for (r=arm64_rclob; *r>=0; r++)
@@ -669,6 +686,7 @@ arm64_emitfn(Fn *fn, FILE *out)
 					s -= 2;
 					i = &(Ins){Oload, 0, TMP(*r), {SLOT(s)}};
 					i->cls = *r >= V0 ? Kd : Kl;
+					fixarg(&i->arg[0], loadsz(i), IP0, e);
 					emitins(i, e);
 				}
 			if (e->fn->dynalloc)
@@ -702,7 +720,18 @@ arm64_emitfn(Fn *fn, FILE *out)
 					"\tadd\tsp, sp, x16\n",
 					(o - 16) & 0xFFFF, (o - 16) >> 16
 				);
-			fprintf(e->f, "\tret\n");
+			if (b->jmp.type == Jret0)
+				fputs("\tret\n", e->f);
+			else if (rtype(tail) == RTmp)
+				fputs("\tbr\tx17\n", e->f);
+			else {
+				assert(rtype(tail) == RCon);
+				callee = &fn->con[tail.val];
+				assert(callee->type == CAddr && !callee->bits.i
+					&& !(callee->sym.type & SThr));
+				l = str(callee->sym.id);
+				fprintf(e->f, "\tb\t%s%s\n", l[0] == '"' ? "" : T.assym, l);
+			}
 			break;
 		case Jjmp:
 		Jmp:

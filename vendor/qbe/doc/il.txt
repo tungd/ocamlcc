@@ -575,12 +575,13 @@ to the loop block.
         'jmp' @IDENT               # Unconditional
       | 'jnz' VAL, @IDENT, @IDENT  # Conditional
       | 'ret' [VAL]                # Return
+      | 'tailcall' VAL '(' (ARG), ')'  # Tail call
       | 'hlt'                      # Termination
 
 A jump instruction ends every block and transfers the
 control to another program location.  The target of
 a jump must never be the first block in a function.
-The three kinds of jumps available are described in
+The kinds of jumps available are described in
 the following list.
 
  1. Unconditional jump.
@@ -960,6 +961,14 @@ section for more information about environment parameters.
 
 When the called function is variadic, there must be a `...`
 marker separating the named and variadic arguments.
+
+OCamlCC's vendored QBE also supports `tailcall` as a block
+terminator. It uses the same callee and argument syntax as
+`call` and forwards the callee's result directly to the original
+caller. The callee must have the same return ABI as the current
+function. Variadic calls, aggregate returns, and arguments
+requiring outgoing stack storage are unsupported. Arguments
+must remain valid after the current function's frame is removed.
 
 ~ Variadic
 ~~~~~~~~~~

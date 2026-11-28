@@ -3,7 +3,7 @@
 static int
 memarg(Ref *r, int op, Ins *i)
 {
-	if (isload(op) || op == Ocall)
+	if (isload(op) || iscall(op))
 		return r == &i->arg[0];
 	if (isstore(op))
 		return r == &i->arg[1];
@@ -29,7 +29,8 @@ fixarg(Ref *r, int k, Ins *i, Fn *fn)
 	switch (rtype(r0)) {
 	case RCon:
 		c = &fn->con[r0.val];
-		if (c->type == CAddr && memarg(r, op, i))
+		if (c->type == CAddr && memarg(r, op, i)
+		&& (!iscall(op) || (!c->bits.i && !(c->sym.type & SThr))))
 			break;
 		if (KBASE(k) == 0)
 		if (c->type == CBits && immarg(r, op, i))
