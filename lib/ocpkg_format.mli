@@ -21,14 +21,17 @@ end
 
 type requirement = { name : Package_name.t; version : string }
 type kind = Exe | Shared | Static
-type test = { name : Package_name.t; entry : Rel_path.t; source_dir : Rel_path.t }
+type test = { name : Package_name.t; entry : string; source_dir : string option }
+type archive = { url : string; digest : Sha256.t; root : Rel_path.t }
+type source = Archive of archive | Local of Rel_path.t | Replacement of string
+type wrapping = Flat | Wrapped of string
 
 type manifest = {
   project : Package_name.t;
   kind : kind;
-  entry : Rel_path.t option;
+  entry : string option;
   source_dirs : Rel_path.t list;
-  snapshot : Rel_path.t;
+  snapshot : string;
   requirements : requirement list;
   c_sources : Rel_path.t list;
   cflags : string list;
@@ -36,14 +39,22 @@ type manifest = {
   public_mli : Rel_path.t list;
   single_thread_rc : bool;
   replacements : (Package_name.t * string) list;
+  paths : (Package_name.t * string) list;
+  overlays : string list;
+  source_files : string list;
+  excludes : Rel_path.t list;
+  link_objects : string list;
+  wrapping : wrapping;
+  exports : string list;
   tests : test list;
 }
 
 val project : Package_name.t -> manifest
 
-type archive = { url : string; digest : Sha256.t; root : Rel_path.t }
-type source = Archive of archive | Local of Rel_path.t | Replacement of string
-type wrapping = Flat | Wrapped of string
+type path_lock = {
+  path_name : Package_name.t;
+  directory : string;
+}
 
 type recipe = {
   package : requirement;
@@ -59,7 +70,12 @@ type recipe = {
   license : string option;
 }
 
-type lock = { catalog : Rel_path.t; digest : Sha256.t; packages : recipe list }
+type lock = {
+  catalog : string;
+  digest : Sha256.t;
+  packages : recipe list;
+  path_packages : path_lock list;
+}
 
 val parse_manifest : string -> (manifest, string) result
 val print_manifest : manifest -> string

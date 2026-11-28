@@ -58,13 +58,16 @@ end
 
 type requirement = { name : Package_name.t; version : string }
 type kind = Exe | Shared | Static
-type test = { name : Package_name.t; entry : Rel_path.t; source_dir : Rel_path.t }
+type test = { name : Package_name.t; entry : string; source_dir : string option }
+type archive = { url : string; digest : Sha256.t; root : Rel_path.t }
+type source = Archive of archive | Local of Rel_path.t | Replacement of string
+type wrapping = Flat | Wrapped of string
 type manifest = {
   project : Package_name.t;
   kind : kind;
-  entry : Rel_path.t option;
+  entry : string option;
   source_dirs : Rel_path.t list;
-  snapshot : Rel_path.t;
+  snapshot : string;
   requirements : requirement list;
   c_sources : Rel_path.t list;
   cflags : string list;
@@ -72,16 +75,27 @@ type manifest = {
   public_mli : Rel_path.t list;
   single_thread_rc : bool;
   replacements : (Package_name.t * string) list;
+  paths : (Package_name.t * string) list;
+  overlays : string list;
+  source_files : string list;
+  excludes : Rel_path.t list;
+  link_objects : string list;
+  wrapping : wrapping;
+  exports : string list;
   tests : test list;
 }
 let project project =
   { project; kind = Exe; entry = None; source_dirs = []; snapshot = "default";
     requirements = []; c_sources = []; cflags = []; ldflags = []; public_mli = [];
-    single_thread_rc = false; replacements = []; tests = [] }
+    single_thread_rc = false; replacements = []; paths = []; overlays = [];
+    source_files = []; excludes = []; link_objects = []; wrapping = Flat; exports = [];
+    tests = [] }
 
-type archive = { url : string; digest : Sha256.t; root : Rel_path.t }
-type source = Archive of archive | Local of Rel_path.t | Replacement of string
-type wrapping = Flat | Wrapped of string
+type path_lock = {
+  path_name : Package_name.t;
+  directory : string;
+}
+
 type recipe = {
   package : requirement;
   dependencies : Package_name.t list;
@@ -95,7 +109,12 @@ type recipe = {
   ldflags : string list;
   license : string option;
 }
-type lock = { catalog : Rel_path.t; digest : Sha256.t; packages : recipe list }
+type lock = {
+  catalog : string;
+  digest : Sha256.t;
+  packages : recipe list;
+  path_packages : path_lock list;
+}
 
 exception Invalid of string
 
@@ -168,9 +187,19 @@ let sorted_requirements requirements =
   unique "requirement" (fun (value : requirement) -> Package_name.to_string value.name) requirements;
   List.sort compare_requirement requirements
 
-let replacement line directory =
+let module_name line value =
+  if value = "" || not (match value.[0] with 'A' .. 'Z' -> true | _ -> false)
+     || not (String.for_all identifier value)
+  then invalid line ("invalid OCaml module name: " ^ value);
+  value
+
+let read_wrapping line = function
+  | "false" -> Flat
+  | value -> Wrapped (module_name line value)
+
+let path_ref ~label line directory =
   if directory = "" || String.exists (function '\000' | '\n' | '\r' -> true | _ -> false) directory then
-    invalid line "invalid local replacement path";
+    invalid line ("invalid " ^ label);
   directory
 
 let bool line = function
@@ -195,11 +224,22 @@ let read_manifest rows =
         if inside then invalid 0 "unterminated require block";
         if not (Hashtbl.mem fields "module") then invalid 0 "missing module directive";
         unique "replacement" (fun (package, _) -> Package_name.to_string package) state.replacements;
+        unique "path dependency" (fun (package, _) -> Package_name.to_string package) state.paths;
+        List.iter (fun (package, _) ->
+          if List.mem_assoc package state.replacements then
+            invalid 0 ("package declared as both path and replace: " ^ Package_name.to_string package);
+          if List.exists (fun (r : requirement) -> r.name = package) state.requirements then
+            invalid 0 ("package declared as both path and require: " ^ Package_name.to_string package))
+          state.paths;
         unique "test" (fun (test : test) -> Package_name.to_string test.name) state.tests;
         { state with requirements = sorted_requirements state.requirements;
           source_dirs = List.rev state.source_dirs; c_sources = List.rev state.c_sources;
           cflags = List.rev state.cflags; ldflags = List.rev state.ldflags;
           public_mli = List.rev state.public_mli; replacements = List.rev state.replacements;
+          paths = List.rev state.paths; overlays = List.rev state.overlays;
+          source_files = List.rev state.source_files; excludes = List.rev state.excludes;
+          link_objects = List.rev state.link_objects;
+          exports = List.sort_uniq String.compare state.exports;
           tests = List.rev state.tests }
     | (line, tokens) :: rest ->
         match inside, tokens with
@@ -215,9 +255,9 @@ let read_manifest rows =
               | false, ["kind"; value] ->
                   scalar line "kind"; {state with kind = kind line value}
               | false, ["entry"; value] ->
-                  scalar line "entry"; {state with entry = Some (path line value)}
+                  scalar line "entry"; {state with entry = Some (path_ref ~label:"entry path" line value)}
               | false, ["snapshot"; value] ->
-                  scalar line "snapshot"; {state with snapshot = path line value}
+                  scalar line "snapshot"; {state with snapshot = path_ref ~label:"snapshot path" line value}
               | false, ["source"; value] ->
                   {state with source_dirs = path line value :: state.source_dirs}
               | false, ["c_source"; value] ->
@@ -229,10 +269,36 @@ let read_manifest rows =
               | false, ["single_thread_rc"; value] ->
                   scalar line "single_thread_rc"; {state with single_thread_rc = bool line value}
               | false, ["replace"; package; "=>"; directory] ->
-                  {state with replacements = (name line package, replacement line directory)
+                  {state with replacements = (name line package, path_ref ~label:"local replacement path" line directory)
                       :: state.replacements}
+              | false, ["path"; package; "=>"; directory] ->
+                  {state with paths = (name line package, path_ref ~label:"path dependency directory" line directory)
+                      :: state.paths}
+              | false, ["overlay"; directory] ->
+                  {state with overlays = path_ref ~label:"overlay path" line directory :: state.overlays}
+              | false, ["source_file"; file] ->
+                  {state with source_files = path_ref ~label:"source file path" line file :: state.source_files}
+              | false, ["exclude"; file] ->
+                  {state with excludes = path line file :: state.excludes}
+              | false, ["link_object"; obj] ->
+                  {state with link_objects = path_ref ~label:"link object path" line obj :: state.link_objects}
+              | false, ["wrapped"; value] ->
+                  scalar line "wrapped"; {state with wrapping = read_wrapping line value}
+              | false, ["export"; value] ->
+                  {state with exports = module_name line value :: state.exports}
               | false, ["test"; test; entry; source] ->
-                  let test = {name = name line test; entry = path line entry; source_dir = path line source} in
+                  let test =
+                    { name = name line test;
+                      entry = path_ref ~label:"test entry path" line entry;
+                      source_dir = Some (path_ref ~label:"test source directory" line source) }
+                  in
+                  {state with tests = test :: state.tests}
+              | false, ["test"; test; entry] ->
+                  let test =
+                    { name = name line test;
+                      entry = path_ref ~label:"test entry path" line entry;
+                      source_dir = None }
+                  in
                   {state with tests = test :: state.tests}
               | _ -> invalid line ("invalid manifest directive: " ^ String.concat " " tokens)
             in
@@ -260,9 +326,16 @@ let print_manifest manifest =
   let rel directive value = line [directive; Rel_path.to_string value] in
   line ["module"; Package_name.to_string manifest.project];
   line ["kind"; (match manifest.kind with Exe -> "exe" | Shared -> "shared" | Static -> "static")];
-  Option.iter (rel "entry") manifest.entry;
+  Option.iter (fun path -> line ["entry"; path]) manifest.entry;
   List.iter (rel "source") manifest.source_dirs;
-  rel "snapshot" manifest.snapshot;
+  List.iter (fun path -> line ["source_file"; path]) manifest.source_files;
+  List.iter (fun dir -> line ["overlay"; dir]) manifest.overlays;
+  List.iter (rel "exclude") manifest.excludes;
+  (match manifest.wrapping with
+  | Flat -> ()
+  | Wrapped name -> line ["wrapped"; name]);
+  List.iter (fun name -> line ["export"; name]) (List.sort_uniq String.compare manifest.exports);
+  line ["snapshot"; manifest.snapshot];
   if manifest.requirements <> [] then begin
     Buffer.add_char buffer '\n';
     line ["require"; "("];
@@ -274,20 +347,20 @@ let print_manifest manifest =
   List.iter (rel "c_source") manifest.c_sources;
   List.iter (fun flag -> line ["cflag"; flag]) manifest.cflags;
   List.iter (fun flag -> line ["ldflag"; flag]) manifest.ldflags;
+  List.iter (fun obj -> line ["link_object"; obj]) manifest.link_objects;
   List.iter (rel "public_mli") manifest.public_mli;
   if manifest.single_thread_rc then line ["single_thread_rc"; "true"];
   List.sort (fun (a, _) (b, _) -> Package_name.compare a b) manifest.replacements
   |> List.iter (fun (key, source) -> line ["replace"; Package_name.to_string key; "=>"; source]);
+  List.sort (fun (a, _) (b, _) -> Package_name.compare a b) manifest.paths
+  |> List.iter (fun (key, dir) -> line ["path"; Package_name.to_string key; "=>"; dir]);
   List.iter (fun (test : test) ->
-      line ["test"; Package_name.to_string test.name; Rel_path.to_string test.entry;
-            Rel_path.to_string test.source_dir]) manifest.tests;
+      match test.source_dir with
+      | Some source_dir ->
+          line ["test"; Package_name.to_string test.name; test.entry; source_dir]
+      | None ->
+          line ["test"; Package_name.to_string test.name; test.entry]) manifest.tests;
   Buffer.contents buffer
-
-let module_name line value =
-  if value = "" || not (match value.[0] with 'A' .. 'Z' -> true | _ -> false)
-     || not (String.for_all identifier value)
-  then invalid line ("invalid OCaml module name: " ^ value);
-  value
 
 let read_recipe ~allow_replacement line package fields =
   let fields = List.map (fun (line, tokens) -> line, List.hd tokens, List.tl tokens) fields in
@@ -322,7 +395,7 @@ let read_recipe ~allow_replacement line package fields =
     url
   in
   let source =
-    match optional "local" path, optional "replacement" replacement with
+    match optional "local" path, optional "replacement" (path_ref ~label:"local replacement path") with
     | _, Some _ when not allow_replacement -> invalid line "replacement is a lock-only field"
     | Some _, Some _ -> invalid line "package has both a local source and replacement"
     | Some directory, None ->
@@ -342,9 +415,7 @@ let read_recipe ~allow_replacement line package fields =
         Archive {url; digest; root}
   in
   let tree = required "tree" hash in
-  let wrapping = optional "wrapped" (fun line -> function
-      | "false" -> Flat
-      | value -> Wrapped (module_name line value)) |> Option.value ~default:Flat in
+  let wrapping = optional "wrapped" read_wrapping |> Option.value ~default:Flat in
   let files = values "file" (fun line -> function
     | [name; "<="; source] -> checked line (Comp_input.create ~name ~source)
     | _ -> invalid line "expected file name <= source") in
@@ -382,12 +453,26 @@ let schema = function
 
 let parse_snapshot text = parse text (fun rows -> schema rows |> read_packages ~allow_replacement:false)
 let parse_lock text =
+  let rec read_paths acc = function
+    | (line, ["path_pkg"; pkg_name; directory]) :: rest ->
+        let entry =
+          { path_name = name line pkg_name;
+            directory = path_ref ~label:"path dependency directory" line directory }
+        in
+        read_paths (entry :: acc) rest
+    | rest ->
+        let entries = List.rev acc in
+        unique "path package" (fun entry -> Package_name.to_string entry.path_name) entries;
+        List.sort (fun a b -> Package_name.compare a.path_name b.path_name) entries, rest
+  in
   parse text (fun rows ->
     match schema rows with
     | (line, ["snapshot"; catalog; digest]) :: rest when String.starts_with ~prefix:"sha256:" digest ->
-        { catalog = path line catalog;
+        let path_packages, rest = read_paths [] rest in
+        { catalog = path_ref ~label:"snapshot path" line catalog;
           digest = hash line (String.sub digest 7 (String.length digest - 7));
-          packages = read_packages ~allow_replacement:true rest }
+          packages = read_packages ~allow_replacement:true rest;
+          path_packages }
     | (line, _) :: _ -> invalid line "expected snapshot path sha256:<digest>"
     | [] -> invalid 0 "missing snapshot directive")
 
@@ -429,5 +514,8 @@ let print_lock lock =
   let buffer = Buffer.create 256 in
   Buffer.add_string buffer "# Generated by ocpkg; do not edit manually.\n";
   row buffer ~indent:false ["schema"; "1"];
-  row buffer ~indent:false ["snapshot"; Rel_path.to_string lock.catalog; "sha256:" ^ Sha256.to_hex lock.digest];
+  row buffer ~indent:false ["snapshot"; lock.catalog; "sha256:" ^ Sha256.to_hex lock.digest];
+  List.sort (fun a b -> Package_name.compare a.path_name b.path_name) lock.path_packages
+  |> List.iter (fun entry ->
+      row buffer ~indent:false ["path_pkg"; Package_name.to_string entry.path_name; entry.directory]);
   print_packages buffer lock.packages

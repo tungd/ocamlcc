@@ -6,9 +6,15 @@ let expect_error = function Error _ -> () | Ok _ -> failwith "expected an error"
 let manifest = {|
 # Editable description
 module app
-kind exe
+kind static
 entry "src/my main.ml"
 source src
+source_file ../shared/json.ml
+overlay ../../_build/gen/ppx/app
+exclude generated_skip.ml
+wrapped App
+export App
+export Extra
 snapshot default
 require (
   zed 1
@@ -17,10 +23,13 @@ require (
 c_source glue.c
 cflag "-DHELLO=\"a b\""
 ldflag "-Wl,#example"
+link_object ../_build/gen/extra.o
 public_mli api.mli
 single_thread_rc true
 replace cmdliner => ../cmdliner
+path atlas => ../atlas
 test main test/main.ml test
+test solo test/solo.ml
 |}
 
 let digest = String.make 64 '0'
@@ -56,14 +65,27 @@ let () =
             modfile.requirements = ["cmdliner"; "zed"]);
   assert (modfile.cflags = ["-DHELLO=\"a b\""]);
   assert (modfile.ldflags = ["-Wl,#example"]);
+  assert (modfile.wrapping = Wrapped "App");
+  assert (modfile.exports = ["App"; "Extra"]);
+  assert (List.map (fun (k, v) -> Package_name.to_string k, v) modfile.paths = ["atlas", "../atlas"]);
+  assert (modfile.overlays = ["../../_build/gen/ppx/app"]);
+  assert (modfile.source_files = ["../shared/json.ml"]);
+  assert (List.map Rel_path.to_string modfile.excludes = ["generated_skip.ml"]);
+  assert (modfile.link_objects = ["../_build/gen/extra.o"]);
   expect_error (parse_manifest "module app\nsource ../outside\n");
   expect_error (parse_manifest "module app\nentry a.ml\nentry b.ml\n");
   expect_error (parse_manifest "module app\nrequire (\n  zed 1\n");
+  expect_error (parse_manifest "module app\npath foo => ../a\nreplace foo => ../b\n");
+  expect_error (parse_manifest "module app\nrequire foo 1\npath foo => ../a\n");
+  expect_error (parse_manifest "module app\npath foo => ../a\npath foo => ../b\n");
+  expect_error (parse_manifest "module app\nwrapped badName\n");
   let packages = require (parse_snapshot catalog) in
   let text = print_snapshot packages in
   assert (text = print_snapshot (require (parse_snapshot text)));
-  let lock = { catalog = require (Rel_path.of_string "default");
-               digest = require (Sha256.of_hex digest); packages } in
+  let lock = { catalog = "default";
+               digest = require (Sha256.of_hex digest); packages;
+               path_packages = [{ path_name = require (Package_name.of_string "atlas");
+                                  directory = "../atlas" }] } in
   let lock_text = print_lock lock in
   assert (lock_text = print_lock (require (parse_lock lock_text)));
   expect_error (parse_snapshot (catalog ^ "\npkg zed 2\n  local other\n  tree " ^ digest));
