@@ -110,7 +110,7 @@ C
         print "        (uintptr_t)sink_before_tail(values, 16, 0) != (uintptr_t)&values[1])"
         print "        return 10;"
         for (arity = 2; arity <= limit; arity++) {
-            steps = arity == limit ? 256 : 10000000
+            steps = 10000000
             printf "    if (step_%d(%dL", arity, steps
             expected = 0
             for (i = 1; i < arity; i++) {
@@ -119,7 +119,7 @@ C
             }
             printf ") != %d) return %d;\n", expected, arity + 1
         }
-        print "    return touched != 256;"
+        print "    return touched != 10000000L;"
         print "}"
     }' >> "$work/host.c"
     cc "$work/$native.s" "$work/host.c" -o "$work/check"
