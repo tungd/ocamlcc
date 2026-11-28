@@ -200,7 +200,7 @@ and conv_fun env ?self (lf : Lambda.lfunction) : lfunction =
           not (is_bounded_local body)
           && is_bounded_local ~backedge:(id, List.length lf.params) body) self
       in
-      { params = lf.params; return = lf.return; private_entry = false;
+      { params = lf.params; return = lf.return; private_entry = false; closure_owner = None;
         periodic_poll; loop_scalars = []; body }
   | Tupled ->
       let tup = Ident.create_local "tup" in
@@ -210,7 +210,7 @@ and conv_fun env ?self (lf : Lambda.lfunction) : lfunction =
             let kind = if vk = Lambda.Pintval then Immediate_field else Immutable_field in
             Let (p, Field (i, kind, Var tup), bind_fields (i + 1) rest)
       in
-      { params = [ (tup, Lambda.Pgenval) ]; return = lf.return; private_entry = false;
+      { params = [ (tup, Lambda.Pgenval) ]; return = lf.return; private_entry = false; closure_owner = None;
         periodic_poll = false; loop_scalars = []; body = bind_fields 0 lf.params }
 
 and conv_bind env vk (id : Ident.t) (rhs : Lambda.lambda) (k : unit -> aexpr) : aexpr =

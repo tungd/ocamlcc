@@ -436,13 +436,7 @@ let rec apply hooks b tail (fn_atom : Anf.atom) (ap_args : Anf.atom list) : t =
           let lerr_end = open_label b in
           close_block b (Jmp ljoin);
           start_block b lok;
-          with_shadow_stack b (fun () ->
-              shadow_call b "arc_fiber_push" clos_res);
           let final_v = apply_closure b clos_res rest_vals in
-          with_shadow_stack b (fun () -> shadow_pop b 1 0);
-          emit b
-            (Call_void
-               { fn = Global "arc_release_val"; args = [ (Long, clos_res) ] });
           let lok_end = open_label b in
           close_block b (Jmp ljoin);
           start_block b ljoin;
@@ -988,7 +982,7 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
       unit_const
   | App (fn, args) -> apply hooks b tail fn args
   | KeepAlive _ -> unit_const
-  | Recur args ->
+  | Recur (_, args) ->
       self_backedge b (List.map (compile_atom hooks b) args)
   | Fun _ -> failwith "codegen: Fun must be bound by Let"
   | ReadScalarSlot (rep, id) ->

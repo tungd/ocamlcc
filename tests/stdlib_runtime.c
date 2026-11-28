@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -319,7 +320,7 @@ static void test_subtree_foreign_releases(void)
 
 static int64_t dummy_closure_code(int64_t clos, int64_t a, int64_t b)
 {
-    (void)clos;
+    arc_release_val(clos);
     return a + b;
 }
 
@@ -628,13 +629,13 @@ static void test_bounds_and_marshal_dos(void)
 
 static int64_t noop_fiber_fn(int64_t clos, int64_t arg)
 {
-    (void)clos;
+    arc_release_val(clos);
     return arg;
 }
 
 static int64_t yield_from_effect_stack(int64_t clos, int64_t arg)
 {
-    (void)clos;
+    arc_release_val(clos);
     assert(ocamlcc_fiber_is_main(1) == 1);
     return ocamlcc_fiber_suspend(arg);
 }
@@ -644,10 +645,11 @@ static int64_t wren_with_effect_stack(int64_t closure, int64_t arg)
     const ArcClosure *c = (const ArcClosure *)(uintptr_t)closure;
     int64_t handler = (int64_t)c->env[1];
     int64_t stack = caml_alloc_stack(handler, handler, handler);
-    arc_fiber_push(stack);
+    arc_fiber_push2(closure, stack);
     int64_t result = ocamlcc_effect_runstack(stack, (int64_t)c->env[0], arg);
-    arc_fiber_pop(1);
+    arc_fiber_pop(2);
     arc_release_val(stack);
+    arc_release_val(closure);
     return result;
 }
 
@@ -777,7 +779,7 @@ static int g_fin2_ran = 0;
 
 static int64_t fin_raise_fn(int64_t clos, int64_t unit)
 {
-    (void)clos;
+    arc_release_val(clos);
     (void)unit;
     ocamlcc_fiber_raise_invalid();
     return 1;
@@ -785,7 +787,7 @@ static int64_t fin_raise_fn(int64_t clos, int64_t unit)
 
 static int64_t fin_count_fn(int64_t clos, int64_t unit)
 {
-    (void)clos;
+    arc_release_val(clos);
     (void)unit;
     g_fin2_ran++;
     return 1;
@@ -856,7 +858,7 @@ static void expect_invalid(const char *what)
  * set instead of stranding the fiber mid-dispatch. */
 static int64_t fin_suspend_probe_fn(int64_t clos, int64_t unit)
 {
-    (void)clos;
+    arc_release_val(clos);
     (void)unit;
     assert(ocamlcc_finalizers_due() == 1);
     ocamlcc_fiber_suspend(1);
@@ -868,7 +870,7 @@ static int64_t fin_suspend_probe_fn(int64_t clos, int64_t unit)
 
 static int64_t fin_poll_body_fn(int64_t clos, int64_t arg)
 {
-    (void)clos;
+    arc_release_val(clos);
     /* Push allocation progress past the finalizer budget (g_gc_ctrl[0]) so
        the pending finalizer is dispatched inside this fiber. */
     int guard = 0;
@@ -976,7 +978,7 @@ static void tls_probe_dtor(void *arg)
 
 static int64_t tls_exit_body_fn(int64_t clos, int64_t arg)
 {
-    (void)clos;
+    arc_release_val(clos);
     (void)arg;
     return 1;
 }
@@ -1143,13 +1145,58 @@ static int64_t sum20_fn(int64_t clos,
                         int64_t a12, int64_t a13, int64_t a14, int64_t a15,
                         int64_t a16, int64_t a17, int64_t a18, int64_t a19)
 {
-    (void)clos;
+    arc_release_val(clos);
     int64_t sum = (a0 >> 1) + (a1 >> 1) + (a2 >> 1) + (a3 >> 1)
                 + (a4 >> 1) + (a5 >> 1) + (a6 >> 1) + (a7 >> 1)
                 + (a8 >> 1) + (a9 >> 1) + (a10 >> 1) + (a11 >> 1)
                 + (a12 >> 1) + (a13 >> 1) + (a14 >> 1) + (a15 >> 1)
                 + (a16 >> 1) + (a17 >> 1) + (a18 >> 1) + (a19 >> 1);
     return tagged(sum);
+}
+
+static int64_t consume_pap_entry(int64_t clos, int64_t a, int64_t b)
+{
+    ArcHeader *header = (ArcHeader *)(uintptr_t)clos - 1;
+    /* The saturated PAP has already relinquished its closure and arguments. */
+    assert(atomic_load(&header->refcount) == 1);
+    arc_release_val(clos);
+    arc_release_val(a);
+    return b;
+}
+
+static int64_t reuse_entry(int64_t clos, int64_t again)
+{
+    if (again == tagged(1))
+        return clos;
+    arc_release_val(clos);
+    return tagged(42);
+}
+
+static void test_consuming_application(void)
+{
+    int entered = arc_mutator_enter();
+    int64_t before = arc_live_objects();
+    ArcClosure *clos = arc_alloc(ARC_TAG_CLOSURE, 0, sizeof(*clos));
+    clos->arity = 2;
+    clos->code = (void *)consume_pap_entry;
+    int64_t capture = (int64_t)(uintptr_t)arc_alloc_bytes(8);
+    int64_t pap = ocamlcc_apply1_raw((int64_t)(uintptr_t)clos, capture);
+    assert(ocamlcc_apply1_raw(pap, tagged(42)) == tagged(42));
+    assert(arc_live_objects() == before);
+
+    enum { count = 10000 };
+    int64_t *args = malloc(count * sizeof(*args));
+    assert(args != NULL);
+    for (int i = 0; i < count - 1; i++)
+        args[i] = tagged(1);
+    args[count - 1] = tagged(0);
+    clos = arc_alloc(ARC_TAG_CLOSURE, 0, sizeof(*clos));
+    clos->arity = 1;
+    clos->code = (void *)reuse_entry;
+    assert(ocamlcc_apply_n_raw((int64_t)(uintptr_t)clos, count, args) == tagged(42));
+    assert(!ocamlcc_get_exn() && arc_live_objects() == before);
+    free(args);
+    arc_mutator_leave(entered);
 }
 
 static void test_high_arity_closure(void)
@@ -1235,7 +1282,7 @@ static int64_t batch_root(void)
 
 static int64_t shadow_batch_body(int64_t closure, int64_t arg)
 {
-    (void)closure;
+    arc_release_val(closure);
     (void)arg;
     enum { count = 2049 };
     int64_t roots[2 * count];
@@ -1569,6 +1616,7 @@ int main(void)
     test_poller_unwatch_waiter();
     test_tls_cleanup_queued_fibers();
     test_high_arity_closure();
+    test_consuming_application();
     test_string_bytes_rel_compare();
     puts("stdlib runtime: formats, malformed cleanup, cycles, truncation, views");
     return 0;

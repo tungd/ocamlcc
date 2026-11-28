@@ -559,24 +559,11 @@ and[@inline never] transform_recursive_group env bindings body =
     let all_cap_atoms =
       List.concat_map (List.map (fun v -> Anf.Var v)) cap_list_per_rb
     in
-    let self_opt =
-      match bindings with [ rb ] -> Some rb.id | _ -> None
-    in
     let bindings' =
-      List.map2
-        (fun (rb : Anf.rec_binding) cap_outer ->
-          let env_fun =
-            { env with
-              scope = { env.scope with
-                borrowed =
-                Ident.Set.union env.scope.borrowed
-                  (Ident.Set.union rec_ids (Ident.Set.of_list cap_outer)) } }
-          in
-          { rb with
-            def =
-              transform_fun env_fun ~self_id:self_opt ~has_closure:true
-                rb.def })
-        bindings cap_list_per_rb
+      List.map (fun (rb : Anf.rec_binding) ->
+        { rb with
+          def = transform_fun env ~self_id:(Some rb.id) ~has_closure:true rb.def })
+        bindings
     in
     let base_live =
       Ident.Set.diff (live_with_handlers env body) rec_ids
@@ -771,9 +758,32 @@ and transform_let env id ce body =
   let ce = specialize_ownership env ce in
   let ce_may_raise = ce_may_raise env ce in
   let base_live_body = Ident.Set.remove id (live_with_handlers env body) in
-  let ce = select_imported_entry env base_live_body ce in
+  let tail_result =
+    env.exn.in_tail && env.exn.try_depth = 0
+    && Ident.Set.is_empty env.scope.frame_borrowed
+    && Ident.Set.is_empty env.scope.muts
+    && match body with Halt (Var v) -> Ident.same id v | _ -> false
+  in
+  (* A view owned by this frame would require a drop after a borrowed call.
+     Use the consuming entry so ARC can transfer or drop every owner first. *)
+  let can_forward_borrow flags args =
+    not tail_result
+    || not (List.exists2 (fun borrow arg ->
+         borrow && not (is_imm_atom env arg)
+         && not (Ident.Set.disjoint env.scope.owned
+                   (keep_view_owners env (atom_vars arg)))) flags args)
+  in
+  let ce = match select_imported_entry env base_live_body ce with
+    | DirectApp (({ borrowed_entry = Some (_, flags); _ } as target), args)
+      when not (can_forward_borrow flags args) ->
+        Anf.DirectApp ({ target with borrowed_entry = None }, args)
+    | ce -> ce
+  in
+  let borrow = Option.bind (borrowed_call env base_live_body ce) (fun ((_, pairs) as entry) ->
+    let flags, args = List.split pairs in
+    if can_forward_borrow flags args then Some entry else None) in
   let borrowed_in_ce, consumed_in_ce, rebuild =
-    match borrowed_call env base_live_body ce with
+    match borrow with
     | None ->
         let borrowed, consumed = atom_operands ce in
         borrowed, consumed, rebuild_cexpr ce
@@ -816,18 +826,7 @@ and transform_let env id ce body =
       let body' = transform_aexpr env_body body in
       let body_with_dead_after = emit_drops env dead_after body' in
       let is_pure_tail =
-        env.exn.in_tail
-        &&
-        match body with
-        | Halt (Var v) when Ident.same id v ->
-            env.exn.try_depth = 0
-            && Ident.Set.is_empty
-                 (Ident.Set.diff
-                    (Ident.Set.union rem_after_before env.scope.frame_borrowed)
-                    env.exn.try_owned)
-            && Ident.Set.is_empty (Ident.Set.diff env.scope.muts env.exn.try_muts)
-            && Ident.Set.is_empty dead_after
-        | _ -> false
+        tail_result && Ident.Set.is_empty rem_after_before && Ident.Set.is_empty dead_after
       in
       let make_let next = Anf.Let (id, ce', next) in
       let node =
@@ -896,41 +895,43 @@ and transform_pure_group env (bindings : Anf.rec_binding list) body =
 and transform_fun (env : state) ~self_id ~has_closure
     ?(borrowed_params = Ident.Set.empty) (lf : Anf.lfunction) :
     Anf.lfunction =
-  let params_set =
-    Ident.Set.of_list (Anf.bound_parameters lf)
+  let params = Ident.Set.of_list (Anf.bound_parameters lf) in
+  let closure_owner =
+    if not has_closure then None
+    else match self_id with
+      | Some _ -> self_id
+      | None -> Some (Ident.create_local "closure_owner")
   in
-  let free = Anf.free_vars lf.body in
-  let borrowed =
-    if not has_closure then env.scope.borrowed
-    else
-      let captured =
-        Ident.Set.filter
-          (fun v ->
-            not (Ident.Set.mem v params_set) && not (Ident.Set.mem v env.facts.pure))
-          free
-      in
-      let captured =
-        match self_id with
-        | Some s -> Ident.Set.add s captured
-        | None -> captured
-      in
-      Ident.Set.union env.scope.borrowed captured
+  let owned =
+    let parameters = Ident.Set.diff params borrowed_params in
+    Option.fold ~none:parameters ~some:(fun id -> Ident.Set.add id parameters) closure_owner
   in
-  let owned_params = Ident.Set.diff params_set borrowed_params in
+  let view_owners =
+    match closure_owner with
+    | None -> Ident.Map.empty
+    | Some owner ->
+        let captures =
+          Anf.free_vars lf.body
+          |> Fun.flip Ident.Set.diff params
+          |> Fun.flip Ident.Set.diff env.facts.pure
+          |> Ident.Set.remove owner
+        in
+        let owner = Ident.Set.singleton owner in
+        Ident.Set.fold (fun id views -> Ident.Map.add id owner views) captures Ident.Map.empty
+  in
+  let borrowed = Ident.Set.diff (Ident.Set.union env.scope.borrowed borrowed_params) owned in
   let scope =
-    { Scope.empty with
-      owned = owned_params; borrowed = Ident.Set.union borrowed borrowed_params;
-      imm = Ident.Set.union (Ident.Set.diff env.scope.imm params_set) (imm_params_of lf) }
+    { Scope.empty with owned; borrowed; view_owners;
+      imm = Ident.Set.union (Ident.Set.diff env.scope.imm params) (imm_params_of lf) }
   in
   let fn_env = { env with scope; exn = Exn_frame.root } in
-  let live_body = Anf.free_vars lf.body in
-  let dead_params = Ident.Set.diff owned_params live_body in
-  let body' =
-    transform_aexpr
-      { fn_env with scope = { fn_env.scope with owned = Ident.Set.diff owned_params dead_params } }
+  let live_body = live_with_handlers fn_env lf.body in
+  let dead = Ident.Set.diff owned live_body in
+  let body =
+    transform_aexpr { fn_env with scope = { scope with owned = Ident.Set.diff owned dead } }
       lf.body
   in
-  { lf with body = emit_drops fn_env dead_params body' }
+  { lf with closure_owner; body = emit_drops fn_env dead body }
 
 and rebuild_cexpr (ce : Anf.cexpr) (atoms' : Anf.atom list) : Anf.cexpr =
   match (ce, atoms') with
@@ -941,11 +942,12 @@ and rebuild_cexpr (ce : Anf.cexpr) (atoms' : Anf.atom list) : Anf.cexpr =
   | SetField (i, repr, arg, _), [ rhs ] -> SetField (i, repr, arg, rhs)
   | ArraySet (s, k, arr, idx, _), [ v ] -> ArraySet (s, k, arr, idx, v)
   | MakeArrayInit (len, _), [ init ] -> MakeArrayInit (len, init)
-  | App (fn, _), args -> App (fn, args)
+  | App _, fn :: args -> App (fn, args)
   | DirectApp (({ borrowed_entry = Some (_, flags); _ } as target), original), args ->
       DirectApp (target, restore_borrowed (List.combine flags original) args)
   | DirectApp (target, _), args -> DirectApp (target, args)
-  | Recur _, args -> Recur args
+  | Recur (Some _, _), Var self :: args -> Recur (Some self, args)
+  | Recur (None, _), args -> Recur (None, args)
   | Assign (id, _), [ rhs ] -> Assign (id, rhs)
   | AssignImm (id, _), [ rhs ] -> AssignImm (id, rhs)
   | StoreModuleSlot (id, _), [ value ] -> StoreModuleSlot (id, value)

@@ -1039,14 +1039,13 @@ static int64_t run_finalizers(int automatic)
     while (pending_finalizers != NULL) {
         Finalizer *f = pending_finalizers;
         pending_finalizers = f->next;
-        /* A compiled unary function consumes its argument. Transfer this
-         * registration's pin and keep the borrowed callback alive across it. */
+        /* Transfer the registration's callback and, for Gc.finalise,
+         * its pin on the target to the unary function. */
         fiber->owns_finalizer_dispatch = 1;
         int64_t result = ocamlcc_apply1_raw(f->callback, f->last ? 1 : f->value);
         if (f->last)
             arc_release_val(f->value);
         arc_release_val(result);
-        arc_release_val(f->callback);
         arc_release(f);
         atomic_fetch_sub_explicit(&ocamlcc_finalizer_count, 1, memory_order_relaxed);
         int raised = ocamlcc_get_exn() != 0;

@@ -280,7 +280,7 @@ let scalarize_loop specialize (rb : rec_binding) =
             match binding with
             | None -> body
             | Some (raw, ce) -> Let (raw, ce, body))
-            args (Let (id, Recur (List.map fst args), Halt (Var result)))
+            args (Let (id, Recur (None, List.map fst args), Halt (Var result)))
       | Halt (Var id) when tail ->
           keep_alive (match List.assoc_opt id loop_scalars with
           | None -> expr
@@ -343,7 +343,7 @@ let scalarize_loop specialize (rb : rec_binding) =
     in
     let rec validate ~tail expr =
       match expr with
-      | Let (id, Recur args, body) ->
+      | Let (id, Recur (_, args), body) ->
           List.iter check_atom args;
           let backedge_boxes =
             List.filter_map Fun.id (List.map2 (fun rep arg ->
@@ -355,7 +355,7 @@ let scalarize_loop specialize (rb : rec_binding) =
                   | None -> raise Boxed_use)
               | Some _, _ -> assert false) reps args)
           in
-          keep_alive (Let (id, Recur (args @ backedge_boxes), body))
+          keep_alive (Let (id, Recur (Some rb.id, args @ backedge_boxes), body))
       | Let (id, ce, body) ->
           let ce = rewrite_ce ce in
           (match ce with

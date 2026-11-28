@@ -35,10 +35,10 @@ let export_captured b mod_value path target arity =
     (fun () ->
       start_block b "start";
       let clos = load_pointer b (Global slot) in
+      emit_arc_if_heap b `Retain clos;
       let params = List.init arity (fun _ -> Long, fresh_name b "arg") in
       let args = (Long, clos) :: List.map (fun (ty, name) -> ty, Temp name) params in
-      let res = fresh_temp b "res" in
-      emit b (Call (Long, res, { fn = Global target; args }));
+      let res = return_call b ~tail:true { fn = Global target; args } in
       close_ret b (Some res);
       add_function b { name; export = true; retty = Some Long; params;
                    blocks = finish_blocks b });

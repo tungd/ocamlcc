@@ -76,7 +76,7 @@ static inline uint16_t arc_scan_count(const ArcHeader *header)
 }
 
 typedef struct ArcClosure {
-    void    *code;   /* entry point (clos, arg0, ..., arg_{arity-1}) */
+    void    *code;   /* entry point owns clos and arg0 through arg_{arity-1} */
     uint64_t arity;  /* expected parameter count (>= 1) */
     uint64_t env[];  /* captured free variables */
 } ArcClosure;
@@ -202,12 +202,13 @@ int64_t caml_greaterthan(int64_t a, int64_t b);
 int64_t caml_greaterequal(int64_t a, int64_t b);
 int64_t caml_hash(int64_t count, int64_t limit, int64_t seed, int64_t obj);
 
+/* Public C application borrows clos and consumes the arguments. */
 int64_t ocamlcc_apply1(int64_t clos, int64_t a0);
 int64_t ocamlcc_apply2(int64_t clos, int64_t a0, int64_t a1);
 int64_t ocamlcc_apply3(int64_t clos, int64_t a0, int64_t a1, int64_t a2);
 int64_t ocamlcc_apply4(int64_t clos, int64_t a0, int64_t a1, int64_t a2, int64_t a3);
 int64_t ocamlcc_apply_n(int64_t clos, int64_t argc, int64_t *argv);
-/* Internal entry points. The calling OS thread is already a mutator. */
+/* Raw application consumes clos and the arguments. The thread is a mutator. */
 int64_t ocamlcc_apply1_raw(int64_t clos, int64_t a0);
 int64_t ocamlcc_apply2_raw(int64_t clos, int64_t a0, int64_t a1);
 int64_t ocamlcc_apply3_raw(int64_t clos, int64_t a0, int64_t a1, int64_t a2);

@@ -13,6 +13,7 @@ let free_vars_of (b : Codegen_ctx.t) ?self_id (lf : Anf.lfunction) :
   Anf.free_vars lf.body
   |> Ident.Set.filter (fun v ->
          not (Ident.Set.mem v params)
+         && not (Option.fold ~none:false ~some:(Ident.same v) lf.closure_owner)
          && (match self_id with Some s -> not (Ident.same s v) | None -> true)
          &&
          match Codegen_ctx.function_info_opt b v with

@@ -53,9 +53,9 @@ let has_shadow ssa =
 
 let () =
   let ssa = compile {|
-    let two f a = let result = f a in result, a
-    let three f a b = let result = f a in result, a, b
-    let four f a b c = let result = f a in result, a, b, c
+    let two f a b = let result = f a in result, a, b
+    let three f a b c = let result = f a in result, a, b, c
+    let four f a b c d = let result = f a in result, a, b, c, d
   |} in
   List.iter (fun (name, arity) ->
     let body = function_body ssa name in
@@ -86,9 +86,9 @@ let () =
   in
   let first, second = split "over" "choose" in
   if has_shadow first then failwith "non-suspending first call has a shadow frame";
-  assert (has_shadow second);
+  assert (not (has_shadow second));
   let first, second = split "over_pausing" "choose_pausing" in
-  assert (has_shadow first && has_shadow second)
+  assert (has_shadow first && not (has_shadow second))
 
 let () =
   let ssa = compile {|

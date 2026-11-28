@@ -166,7 +166,7 @@ type cexpr =
   | CreateBytes of atom
   | MakeArrayInit of atom * atom
   | App of atom * atom list
-  | Recur of atom list
+  | Recur of Ident.t option * atom list
   | KeepAlive of atom list
   | DirectApp of imported_function * atom list
   | Builtin of string * Builtins.arg_kind * atom
@@ -203,6 +203,7 @@ and lfunction = {
   params : (Ident.t * Lambda.value_kind) list;
   return : Lambda.value_kind;
   private_entry : bool;
+  closure_owner : Ident.t option;
   periodic_poll : bool;
   loop_scalars : (Ident.t * (scalar_rep * Ident.t)) list;
   body : aexpr;

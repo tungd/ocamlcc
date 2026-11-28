@@ -81,6 +81,7 @@ static int64_t invoke_closure(ArcClosure *c, uint64_t arity, const int64_t *a)
     case 31: return ((fn31_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23], a[24], a[25], a[26], a[27], a[28], a[29], a[30]);
     case 32: return ((fn32_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23], a[24], a[25], a[26], a[27], a[28], a[29], a[30], a[31]);
     default:
+        arc_release(c);
         for (uint64_t i = 0; i < arity; i++)
             arc_release_val(a[i]);
         ocamlcc_fiber_raise_invalid();
@@ -96,7 +97,6 @@ static ArcPap *alloc_pap(ArcClosure *orig, uint64_t total_arity,
     ArcPap *pap = arc_alloc((uint16_t)ARC_TAG_PAP,
                             (uint16_t)(1u + n),
                             (uint32_t)(sizeof(ArcPap) + n * sizeof(int64_t)));
-    arc_retain(orig);
     pap->orig = orig;
     pap->total_arity = total_arity;
     pap->n_applied = n;
@@ -109,135 +109,113 @@ static ArcPap *alloc_pap(ArcClosure *orig, uint64_t total_arity,
     return pap;
 }
 
-int64_t ocamlcc_apply1_raw(int64_t clos_val, int64_t a0)
+/* The PAP takes the original closure and newly supplied arguments.
+ * Previously applied arguments remain shared with the old PAP. */
+static ArcPap *extend_pap(ArcPap *p, uint64_t n, const int64_t *args)
 {
-    if (clos_val & 1)
-        pal_abort();
-    ArcHeader *hdr = (ArcHeader *)(uintptr_t)clos_val - 1;
-    if (hdr->tag == ARC_TAG_CLOSURE) {
-        ArcClosure *c = (ArcClosure *)(uintptr_t)clos_val;
-        if (c->arity == 1)
-            return ((fn1_t)c->code)(clos_val, a0);
-        return (int64_t)(uintptr_t)alloc_pap(c, c->arity, 0, NULL, 1, &a0);
-    }
-    if (hdr->tag == ARC_TAG_PAP) {
-        ArcPap *p = (ArcPap *)(uintptr_t)clos_val;
-        if (p->n_applied + 1 == p->total_arity) {
-            if (p->total_arity > MAX_CLOSURE_ARITY) {
-                arc_release_val(a0);
-                ocamlcc_fiber_raise_invalid();
-                return 1;
-            }
-            int64_t buf[MAX_CLOSURE_ARITY];
-            for (uint64_t i = 0; i < p->n_applied; i++) {
-                arc_retain_val(p->args[i]);
-                buf[i] = p->args[i];
-            }
-            buf[p->n_applied] = a0;
-            return invoke_closure(p->orig, p->total_arity, buf);
-        }
-        return (int64_t)(uintptr_t)alloc_pap(
-            p->orig, p->total_arity, p->n_applied, p->args, 1, &a0);
-    }
-    pal_abort();
+    arc_retain(p->orig);
+    ArcPap *next = alloc_pap(p->orig, p->total_arity, p->n_applied, p->args, n, args);
+    arc_release(p);
+    return next;
 }
 
-int64_t ocamlcc_apply_n_raw(int64_t clos_val, int64_t argc, int64_t *argv)
+int64_t ocamlcc_apply_n_raw(int64_t clos, int64_t argc, int64_t *argv)
 {
-    if (argc <= 0) {
-        arc_retain_val(clos_val);
-        return clos_val;
-    }
-    if (clos_val & 1)
-        pal_abort();
-    ArcHeader *hdr = (ArcHeader *)(uintptr_t)clos_val - 1;
-    if (hdr->tag == ARC_TAG_CLOSURE) {
-        ArcClosure *c = (ArcClosure *)(uintptr_t)clos_val;
+    int64_t buf[MAX_CLOSURE_ARITY];
+    while (argc > 0) {
+        if (clos == 0 || (clos & 1))
+            pal_abort();
+        ArcHeader *hdr = (ArcHeader *)(uintptr_t)clos - 1;
         uint64_t n = (uint64_t)argc;
-        if (c->arity == n)
-            return invoke_closure(c, c->arity, argv);
-        if (c->arity < n) {
-            arc_fiber_push_batch(argv + c->arity, n - c->arity, 0);
-            int64_t res = invoke_closure(c, c->arity, argv);
-            arc_fiber_pop((int64_t)(n - c->arity));
-            if (ocamlcc_get_exn() != 0) {
-                for (uint64_t i = c->arity; i < n; i++)
-                    arc_release_val(argv[i]);
-                return 1;
-            }
-            arc_fiber_push(res);
-            int64_t final = ocamlcc_apply_n_raw(
-                res, argc - (int64_t)c->arity, argv + c->arity);
-            arc_fiber_pop(1);
-            arc_release_val(res);
-            return final;
-        }
-        return (int64_t)(uintptr_t)alloc_pap(c, c->arity, 0, NULL, n, argv);
-    }
-    if (hdr->tag == ARC_TAG_PAP) {
-        ArcPap *p = (ArcPap *)(uintptr_t)clos_val;
-        uint64_t n = (uint64_t)argc;
-        uint64_t rem = p->total_arity - p->n_applied;
-        if (n >= rem) {
-            if (p->total_arity > MAX_CLOSURE_ARITY) {
+        uint64_t arity, needed;
+        ArcClosure *c;
+        const int64_t *args = argv;
+        switch (hdr->tag) {
+        case ARC_TAG_CLOSURE:
+            c = (ArcClosure *)(uintptr_t)clos;
+            arity = needed = c->arity;
+            if (n < needed)
+                return (int64_t)(uintptr_t)alloc_pap(c, arity, 0, NULL, n, argv);
+            break;
+        case ARC_TAG_PAP: {
+            ArcPap *p = (ArcPap *)(uintptr_t)clos;
+            arity = p->total_arity;
+            needed = arity - p->n_applied;
+            if (n < needed)
+                return (int64_t)(uintptr_t)extend_pap(p, n, argv);
+            if (arity > MAX_CLOSURE_ARITY) {
+                arc_release(p);
                 for (uint64_t i = 0; i < n; i++)
                     arc_release_val(argv[i]);
                 ocamlcc_fiber_raise_invalid();
                 return 1;
             }
-            int64_t buf[MAX_CLOSURE_ARITY];
+            c = p->orig;
+            arc_retain(c);
             for (uint64_t i = 0; i < p->n_applied; i++) {
-                arc_retain_val(p->args[i]);
                 buf[i] = p->args[i];
+                arc_retain_val(buf[i]);
             }
-            for (uint64_t i = 0; i < rem; i++)
+            for (uint64_t i = 0; i < needed; i++)
                 buf[p->n_applied + i] = argv[i];
-            if (n > rem)
-                arc_fiber_push_batch(argv + rem, n - rem, 0);
-            int64_t res = invoke_closure(p->orig, p->total_arity, buf);
-            if (n == rem)
-                return res;
-            arc_fiber_pop((int64_t)(n - rem));
-            if (ocamlcc_get_exn() != 0) {
-                for (uint64_t i = rem; i < n; i++)
-                    arc_release_val(argv[i]);
-                return 1;
-            }
-            arc_fiber_push(res);
-            int64_t final = ocamlcc_apply_n_raw(res, argc - (int64_t)rem, argv + rem);
-            arc_fiber_pop(1);
-            arc_release_val(res);
-            return final;
+            arc_release(p);
+            args = buf;
+            break;
         }
-        return (int64_t)(uintptr_t)alloc_pap(
-            p->orig, p->total_arity, p->n_applied, p->args, n, argv);
+        default:
+            pal_abort();
+        }
+
+        if (n == needed)
+            return invoke_closure(c, arity, args);
+
+        argv += needed;
+        argc -= (int64_t)needed;
+        arc_fiber_push_batch(argv, (size_t)argc, 0);
+        clos = invoke_closure(c, arity, args);
+        arc_fiber_pop(argc);
+        if (ocamlcc_get_exn() != 0) {
+            for (int64_t i = 0; i < argc; i++)
+                arc_release_val(argv[i]);
+            return 1;
+        }
     }
-    pal_abort();
-}
-
-int64_t ocamlcc_apply1(int64_t clos_val, int64_t a0)
-{
-    int entered = arc_mutator_enter();
-    int64_t res = ocamlcc_apply1_raw(clos_val, a0);
-    arc_mutator_leave(entered);
-    return res;
-}
-
-int64_t ocamlcc_apply_n(int64_t clos_val, int64_t argc, int64_t *argv)
-{
-    int entered = arc_mutator_enter();
-    int64_t res = ocamlcc_apply_n_raw(clos_val, argc, argv);
-    arc_mutator_leave(entered);
-    return res;
+    return clos;
 }
 
 static ArcClosure *exact_closure(int64_t clos, uint64_t arity)
 {
-    if (clos & 1)
+    if (clos == 0 || (clos & 1))
         return NULL;
     ArcClosure *c = (ArcClosure *)(uintptr_t)clos;
     return (((ArcHeader *)c - 1)->tag == ARC_TAG_CLOSURE && c->arity == arity)
         ? c : NULL;
+}
+
+int64_t ocamlcc_apply1_raw(int64_t clos, int64_t a0)
+{
+    ArcClosure *c = exact_closure(clos, 1);
+    if (c != NULL)
+        return ((fn1_t)c->code)(clos, a0);
+    return ocamlcc_apply_n_raw(clos, 1, &a0);
+}
+
+int64_t ocamlcc_apply1(int64_t clos, int64_t a0)
+{
+    int entered = arc_mutator_enter();
+    arc_retain_val(clos);
+    int64_t res = ocamlcc_apply1_raw(clos, a0);
+    arc_mutator_leave(entered);
+    return res;
+}
+
+int64_t ocamlcc_apply_n(int64_t clos, int64_t argc, int64_t *argv)
+{
+    int entered = arc_mutator_enter();
+    arc_retain_val(clos);
+    int64_t res = ocamlcc_apply_n_raw(clos, argc, argv);
+    arc_mutator_leave(entered);
+    return res;
 }
 
 int64_t ocamlcc_apply2_raw(int64_t clos, int64_t a0, int64_t a1)
@@ -270,6 +248,7 @@ int64_t ocamlcc_apply4_raw(int64_t clos, int64_t a0, int64_t a1, int64_t a2, int
 int64_t ocamlcc_apply2(int64_t clos, int64_t a0, int64_t a1)
 {
     int entered = arc_mutator_enter();
+    arc_retain_val(clos);
     int64_t res = ocamlcc_apply2_raw(clos, a0, a1);
     arc_mutator_leave(entered);
     return res;
@@ -278,6 +257,7 @@ int64_t ocamlcc_apply2(int64_t clos, int64_t a0, int64_t a1)
 int64_t ocamlcc_apply3(int64_t clos, int64_t a0, int64_t a1, int64_t a2)
 {
     int entered = arc_mutator_enter();
+    arc_retain_val(clos);
     int64_t res = ocamlcc_apply3_raw(clos, a0, a1, a2);
     arc_mutator_leave(entered);
     return res;
@@ -286,6 +266,7 @@ int64_t ocamlcc_apply3(int64_t clos, int64_t a0, int64_t a1, int64_t a2)
 int64_t ocamlcc_apply4(int64_t clos, int64_t a0, int64_t a1, int64_t a2, int64_t a3)
 {
     int entered = arc_mutator_enter();
+    arc_retain_val(clos);
     int64_t res = ocamlcc_apply4_raw(clos, a0, a1, a2, a3);
     arc_mutator_leave(entered);
     return res;

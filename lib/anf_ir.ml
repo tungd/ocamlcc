@@ -158,7 +158,7 @@ type cexpr =
   | CreateBytes of atom
   | MakeArrayInit of atom * atom
   | App of atom * atom list
-  | Recur of atom list
+  | Recur of Ident.t option * atom list
   | KeepAlive of atom list
   | DirectApp of imported_function * atom list
   | Builtin of string * Builtins.arg_kind * atom
@@ -195,6 +195,7 @@ and lfunction = {
   params : (Ident.t * Lambda.value_kind) list;
   return : Lambda.value_kind;
   private_entry : bool;
+  closure_owner : Ident.t option;
   periodic_poll : bool;
   loop_scalars : (Ident.t * (scalar_rep * Ident.t)) list;
   body : aexpr;
@@ -332,6 +333,9 @@ let byte_store_vars ?(include_raw = true) acc = function
 let bound_parameters (lf : lfunction) =
   List.map fst lf.params @ List.map (fun (_, (_, owner)) -> owner) lf.loop_scalars
 
+let function_binders lf =
+  Option.to_list lf.closure_owner @ bound_parameters lf
+
 let cexpr_vars ?(include_raw = true) free_aexpr acc ce =
   let scalar_operand_vars acc = function
     | Raw_scalar _ when not include_raw -> acc
@@ -376,8 +380,11 @@ let cexpr_vars ?(include_raw = true) free_aexpr acc ce =
       List.fold_left atom_vars (atom_vars acc fn) args
   | Builtin (_, _, a) -> atom_vars acc a
   | StoreModuleSlot (_, a) -> atom_vars acc a
+  | Recur (self, args) ->
+      let acc = Option.fold ~none:acc ~some:(fun id -> Ident.Set.add id acc) self in
+      List.fold_left atom_vars acc args
   | BigarrayAccess (_, args) | Ccall (_, args) | NativeCcall (_, args)
-  | DirectApp (_, args) | Recur args | KeepAlive args ->
+  | DirectApp (_, args) | KeepAlive args ->
       List.fold_left atom_vars acc args
   | GetGlobal _ | ImportDependency _ | PollFinalizers -> acc
   | Assign (id, a) | AssignImm (id, a) -> Ident.Set.add id (atom_vars acc a)
@@ -388,7 +395,7 @@ let cexpr_vars ?(include_raw = true) free_aexpr acc ce =
       let body_free =
         List.fold_left
           (fun s p -> Ident.Set.remove p s)
-          body_free (bound_parameters lf)
+          body_free (function_binders lf)
       in
       Ident.Set.union acc body_free
 
@@ -417,7 +424,7 @@ let rec free_vars (e : aexpr) : Ident.Set.t =
             let f_b =
               List.fold_left
                 (fun s p -> Ident.Set.remove p s)
-                f_b (bound_parameters rb.def)
+                f_b (function_binders rb.def)
             in
             Ident.Set.union acc (Ident.Set.diff f_b rec_ids))
           Ident.Set.empty bindings
@@ -509,9 +516,10 @@ let pure_defs (e : aexpr) : (Ident.t * lfunction) list =
       Ident.Set.of_list (bound_parameters lf)
     in
     let free = free_vars lf.body in
-    Ident.Set.for_all
-      (fun v -> Ident.Set.mem v params || Ident.Set.mem v known)
-      free
+    Option.is_none lf.closure_owner
+    && Ident.Set.for_all
+         (fun v -> Ident.Set.mem v params || Ident.Set.mem v known)
+         free
   in
   let rec go known acc (e : aexpr) =
     match e with

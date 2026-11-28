@@ -271,11 +271,12 @@ let atom_operands (ce : Anf.cexpr) : Ident.Set.t * Anf.atom list =
   | ArraySet (_, _, arr, idx, v) ->
       (Ident.Set.union (atom_vars arr) (atom_vars idx), [ v ])
   | MakeArrayInit (len, init) -> (atom_vars len, [ init ])
-  | App (fn, args) -> (atom_vars fn, args)
+  | App (fn, args) -> (Ident.Set.empty, fn :: args)
   | DirectApp ({ borrowed_entry = Some (_, flags); _ }, args) ->
       let borrowed, consumed = split_borrowed flags args in
       (atoms_vars borrowed, consumed)
-  | DirectApp (_, args) | Recur args -> (Ident.Set.empty, args)
+  | Recur (Some self, args) -> (Ident.Set.empty, Var self :: args)
+  | DirectApp (_, args) | Recur (None, args) -> (Ident.Set.empty, args)
   | KeepAlive args -> (atoms_vars args, [])
   | Builtin (_, _, a) -> (atom_vars a, [])
   | ScalarValue (_, a) | BoxScalar (_, a) | IntOfFloat a | FloatSign (_, a) ->

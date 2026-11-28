@@ -144,7 +144,7 @@ let compile_function compile_aexpr b id (lf : Anf.lfunction) ~has_closure
       lf.params
   in
   let shadowed_ids =
-    (if has_closure then [ id ] else [])
+    (if has_closure then id :: Option.to_list lf.closure_owner else [])
     @ Anf.bound_parameters lf
     @ env
   in
@@ -172,7 +172,9 @@ let compile_function compile_aexpr b id (lf : Anf.lfunction) ~has_closure
           let ps = List.map (fun (_, n) -> (Long, n)) param_binders in
           let params = if has_closure then (Long, clos_param) :: ps else ps in
           if has_closure then begin
-            bind_value b id (Temp clos_param);
+            let closure = mark_heap b (Temp clos_param) in
+            bind_value b id closure;
+            Option.iter (fun owner -> bind_value b owner closure) lf.closure_owner;
             List.iteri
               (fun i ev ->
                 let addr =
@@ -283,12 +285,14 @@ let compile_scc_group compile_aexpr b gname ~export ~with_closure members =
           start_block b (tail_entry_label entry);
           emit_loc b id;
           let shadowed =
-            (if with_closure then id :: captures else []) @ List.map fst def.params
+            (if with_closure then id :: (Option.to_list def.closure_owner @ captures) else []) @ List.map fst def.params
           in
           with_shadowed_vars b shadowed (fun () ->
               (match closure_phi with
               | Some cphi ->
-                  bind_value b id (Temp cphi);
+                  let closure = mark_heap b (Temp cphi) in
+                  bind_value b id closure;
+                  Option.iter (fun owner -> bind_value b owner closure) def.closure_owner;
                   List.iteri
                     (fun i ev ->
                       let addr =
@@ -355,7 +359,7 @@ let compile_fun_binding compile_aexpr b tail id (lf : Anf.lfunction) body =
   | _ ->
       let env = Codegen_analysis.free_vars_of b lf in
       let g = alloc_global_name b id in
-      let has_closure = env <> [] in
+      let has_closure = Option.is_some lf.closure_owner || env <> [] in
       declare_function b id
         { global = g;
           arity = List.length lf.params;
@@ -395,7 +399,7 @@ let compile_letrec compile_aexpr b tail (bindings : Anf.rec_binding list) body =
   | [ rb ] ->
       let env = Codegen_analysis.free_vars_of b ~self_id:rb.id rb.def in
       let g = alloc_global_name b rb.id in
-      let has_closure = env <> [] in
+      let has_closure = Option.is_some rb.def.closure_owner || env <> [] in
       declare_function b rb.id
         { global = g;
           arity = List.length rb.def.params;

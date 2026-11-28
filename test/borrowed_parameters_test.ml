@@ -260,7 +260,8 @@ let () =
       external create : int -> bytes = "caml_create_bytes"
       let dying length = Provider.write (create length) 0
       type row = { buffer : bytes }
-      let projected row index = Provider.write row.buffer index
+      let projected row index = Provider.write row.buffer index; length row.buffer
+      let tail_projected row index = Provider.write row.buffer index
       type 'a ref = { mutable contents : 'a }
       external ( == ) : int -> int -> bool = "%eq"
       let[@inline] ref contents = { contents }
@@ -269,7 +270,8 @@ let () =
         if index == 0 then slot.contents <- create 1;
         Provider.write slot.contents index
       let[@inline never] write buffer index = Provider.write buffer index
-      let local_projected row index = write row.buffer index
+      let local_projected row index = write row.buffer index; length row.buffer
+      let tail_local row index = write row.buffer index
       type mutable_row = { mutable current : bytes }
       let mutable_projected row index = Provider.write row.current index
   |}) in
@@ -289,6 +291,12 @@ let () =
   let local = function_body consumer "local_projected" in
   require local "call $ocamlcc_Borrow_params.write_borrowed(";
   forbid local "arc_retain";
+  let tail_projected = function_body consumer "tail_projected" in
+  require tail_projected "tailcall extern $ocamlcc_Provider.write__";
+  forbid tail_projected "$ocamlcc_Provider.write_borrowed__";
+  let tail_local = function_body consumer "tail_local" in
+  require tail_local "tailcall extern $ocamlcc_Borrow_params.write(";
+  forbid tail_local "$ocamlcc_Borrow_params.write_borrowed(";
   let mutable_projection = function_body consumer "mutable_projected" in
   require mutable_projection "arc_retain";
   forbid mutable_projection "call extern $ocamlcc_Provider.write_borrowed__"

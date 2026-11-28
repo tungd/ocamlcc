@@ -424,11 +424,9 @@ static void __attribute__((noreturn)) fiber_trampoline(void)
     int64_t clos = self->entry_closure;
     int64_t arg = self->result;
     self->result = 0;
+    self->entry_closure = 0;
 
     int64_t res = ocamlcc_apply1_raw(clos, arg);
-
-    self->entry_closure = 0;
-    arc_release_val(clos);
 
     int64_t cur_exn = ocamlcc_get_exn();
     if (cur_exn != 0) {
@@ -698,13 +696,9 @@ static int64_t effect_drive(Fiber *f, int64_t payload)
     }
     int64_t callback = f->handlers[handler];
     arc_retain_val(callback);
-    arc_fiber_push(callback);
-    int64_t answer = handler == FIBER_EFFC
+    return handler == FIBER_EFFC
         ? ocamlcc_apply3_raw(callback, result, effect_capture(f), 1)
         : ocamlcc_apply1_raw(callback, result);
-    arc_fiber_pop(1);
-    arc_release_val(callback);
-    return answer;
 }
 
 /* Resume messages contain a function and its argument. Unit in the
@@ -752,11 +746,7 @@ int64_t ocamlcc_effect_perform(int64_t effect)
         ocamlcc_set_exn(arg);
         return 1;
     }
-    arc_fiber_push(fn);
-    int64_t result = ocamlcc_apply1_raw(fn, arg);
-    arc_fiber_pop(1);
-    arc_release_val(fn);
-    return result;
+    return ocamlcc_apply1_raw(fn, arg);
 }
 
 int64_t ocamlcc_effect_runstack(int64_t stack, int64_t fn, int64_t arg)

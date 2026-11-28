@@ -188,7 +188,7 @@ let rec count_release_mut id (e : Anf.aexpr) : int =
     | Anf.Builtin (_, _, a) -> count_atom acc a
     | Anf.BigarrayAccess (_, args) | Anf.Ccall (_, args) | Anf.NativeCcall (_, args)
     | Anf.DirectApp (_, args)
-    | Anf.Recur args | Anf.KeepAlive args ->
+    | Anf.Recur (_, args) | Anf.KeepAlive args ->
         List.fold_left count_atom acc args
     | Anf.IntegerOfInt _ | Anf.IntOfInteger _ | Anf.IntegerConvert _ -> acc
     | Anf.SetFloatField _ | Anf.SetBoxedFloatField _

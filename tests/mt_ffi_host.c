@@ -122,7 +122,7 @@ static void *drop_owner(void *arg)
 static int last_calls;
 static int64_t count_last(int64_t closure, int64_t unit)
 {
-    (void)closure;
+    arc_release_val(closure);
     if (unit == 1)
         ++last_calls;
     return 1;
@@ -191,7 +191,7 @@ static int run_other_mutator(void)
 
 static int64_t release_and_wait(int64_t closure, int64_t unit)
 {
-    (void)closure;
+    arc_release_val(closure);
     (void)unit;
     if (!run_other_mutator() || last_calls != 0)
         return 1;

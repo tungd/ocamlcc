@@ -32,6 +32,7 @@ static int64_t apply_lexing_engine(bool with_memory, int64_t tables,
     if (engine == 0)
         pal_abort();
     /* C primitives borrow their arguments. The OCaml closure takes owners. */
+    arc_retain_val(engine);
     arc_retain_val(tables);
     arc_retain_val(buffer);
     return ocamlcc_apply4_raw(engine, tag_int(with_memory), tables, state, buffer);
@@ -1171,7 +1172,6 @@ void ocamlcc_run_at_exit(void)
     if (fn != 0) {
         int64_t r = ocamlcc_apply1_raw(fn, 1);
         arc_release_val(r);
-        arc_release_val(fn);
         if (ocamlcc_get_exn() != 0)
             ocamlcc_set_exn(0);
     }
@@ -1872,7 +1872,9 @@ static void *thread_worker(void *p)
     OcamlccThreadCtx *ctx = (OcamlccThreadCtx *)(uintptr_t)unbox_custom_i64(block);
     int entered = arc_mutator_enter();
     tls_thread_block = block;
-    int64_t r = ocamlcc_apply1_raw(ctx->fn, 1); /* Val_unit */
+    int64_t fn = ctx->fn;
+    ctx->fn = 0;
+    int64_t r = ocamlcc_apply1_raw(fn, 1); /* Val_unit */
     int64_t ex = ocamlcc_get_exn();
     if (ex != 0) {
         ocamlcc_set_exn(0);
@@ -1880,8 +1882,6 @@ static void *thread_worker(void *p)
     } else {
         ctx->result = r;
     }
-    arc_release_val(ctx->fn);
-    ctx->fn = 0;
     tls_thread_block = 0;
     arc_release_val(block); /* the worker's reference; may free the handle */
     arc_mutator_leave(entered);
@@ -2407,6 +2407,7 @@ int64_t caml_memprof_discard(int64_t t)
 
 int64_t caml_ml_gc_ramp_up(int64_t fn)
 {
+    arc_retain_val(fn);
     int64_t res = ocamlcc_apply1_raw(fn, 1);
     if (ocamlcc_get_exn() != 0)
         return 1;
