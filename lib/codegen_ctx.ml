@@ -73,6 +73,7 @@ type t = {
   funs : (Ident.t, fn_info) Hashtbl.t;
   emitted_funs : (Ident.t, string * bool * int) Hashtbl.t;
   clos_wrappers : (Ident.t, string) Hashtbl.t;
+  tail_apply_helpers : (int, string) Hashtbl.t;
   groups : (string, (Ident.t * Anf.lfunction) list) Hashtbl.t;
   compiled_groups : (string, unit) Hashtbl.t;
   mutable group_counter : int;
@@ -121,6 +122,7 @@ let create ?(target = Target.detect_host_target ()) ?(inline_single_thread_rc = 
     funs = Hashtbl.create 16;
     emitted_funs = Hashtbl.create 16;
     clos_wrappers = Hashtbl.create 16;
+    tail_apply_helpers = Hashtbl.create 4;
     groups = Hashtbl.create 8;
     compiled_groups = Hashtbl.create 8;
     group_counter = 0;
@@ -461,7 +463,18 @@ let custom_kind_nativeint = 2l
 
 let unit_const = Int 1L
 
-let fits_tailcall b argc = argc <= b.max_tailcall_args
+let max_tailcall_args b = b.max_tailcall_args
+
+let fits_tailcall b argc = argc <= max_tailcall_args b
+
+let tail_apply_helper b arity emit =
+  match Hashtbl.find_opt b.tail_apply_helpers arity with
+  | Some name -> name
+  | None ->
+      let name = Printf.sprintf "ocamlcc_tail_apply_%s_%d" b.prefix arity in
+      emit name;
+      Hashtbl.add b.tail_apply_helpers arity name;
+      name
 
 let return_call b ~tail call =
   if tail && try_handler b = None && fits_tailcall b (List.length call.args) then begin

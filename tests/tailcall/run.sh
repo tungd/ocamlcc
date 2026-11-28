@@ -16,6 +16,9 @@ for mode in debug release; do
     "$compiler" build "--$mode" --no-cache --stdlib-dir "$stdlib" \
         --work-dir "$work/cps-$mode" "$src/cps.ml" -o "$work/cps"
     "$work/cps"
+    "$compiler" build "--$mode" --no-cache --stdlib-dir "$stdlib" \
+        --work-dir "$work/slow-$mode" "$src/slow.ml" -o "$work/slow"
+    "$work/slow"
 done
 cat > "$work/limits.ml" <<'ML'
 let five a b c d e = Sys.opaque_identity (a + b + c + d + e)

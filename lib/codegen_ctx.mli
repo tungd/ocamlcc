@@ -89,6 +89,8 @@ val insert_entry_phis : t -> tail_entry -> (ty * string) list -> unit
 val jump_to_entry : t -> Qbe_il.t list -> unit
 val insert_header_phis : t -> (ty * string) list -> Qbe_il.t list -> unit
 
+val max_tailcall_args : t -> int
+val tail_apply_helper : t -> int -> (string -> unit) -> string
 val fits_tailcall : t -> int -> bool
 val return_call : t -> tail:bool -> call -> Qbe_il.t
 

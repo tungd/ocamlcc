@@ -125,7 +125,21 @@ static ArcPap *extend_pap(ArcPap *p, uint64_t n, const int64_t *args)
     return next;
 }
 
-int64_t ocamlcc_apply_n_raw(int64_t clos, int64_t argc, int64_t *argv)
+/* A generated tail-apply entry owns this stack buffer. A nonzero arity
+ * transfers the closure and arguments back to that entry for a native jump. */
+typedef struct PendingTailCall {
+    uint64_t arity;
+    int64_t closure;
+    int64_t args[];
+} PendingTailCall;
+
+_Static_assert(offsetof(PendingTailCall, arity) == 0 &&
+               offsetof(PendingTailCall, closure) == 8 &&
+               offsetof(PendingTailCall, args) == 16,
+               "pending application layout used by native tail calls");
+
+static int64_t apply_n(int64_t clos, int64_t argc, int64_t *argv,
+                       PendingTailCall *pending, uint64_t max_arity)
 {
     int64_t buf[MAX_CLOSURE_ARITY];
     while (argc > 0) {
@@ -172,8 +186,16 @@ int64_t ocamlcc_apply_n_raw(int64_t clos, int64_t argc, int64_t *argv)
             pal_abort();
         }
 
-        if (n == needed)
+        if (n == needed) {
+            if (arity > 0 && arity <= max_arity) {
+                pending->arity = arity;
+                pending->closure = (int64_t)(uintptr_t)c;
+                for (uint64_t i = 0; i < arity; i++)
+                    pending->args[i] = args[i];
+                return 1;
+            }
             return invoke_closure(c, arity, args);
+        }
 
         argv += needed;
         argc -= (int64_t)needed;
@@ -187,6 +209,18 @@ int64_t ocamlcc_apply_n_raw(int64_t clos, int64_t argc, int64_t *argv)
         }
     }
     return clos;
+}
+
+int64_t ocamlcc_apply_n_raw(int64_t clos, int64_t argc, int64_t *argv)
+{
+    return apply_n(clos, argc, argv, NULL, 0);
+}
+
+int64_t ocamlcc_prepare_tail_call(int64_t clos, int64_t argc, int64_t *argv,
+                                  PendingTailCall *pending, uint64_t max_arity)
+{
+    pending->arity = 0;
+    return apply_n(clos, argc, argv, pending, max_arity);
 }
 
 static ArcClosure *exact_closure(int64_t clos, uint64_t arity)
