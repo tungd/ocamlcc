@@ -4,6 +4,7 @@ open Result_syntax
 module Request = struct
   type t = {
     steps : Dep_graph.Step.t list;
+    parsed : Ppx.Prepared.t;
     work_dir : string;
     include_dirs : string list;
     stdlib : Stdlib_build.t;
@@ -56,8 +57,8 @@ let fingerprint_bytes label path =
   let+ digest = Sha256.file path in
   label, Sha256.to_hex digest
 
-let read_refs available include_dirs (step : Dep_graph.Step.t) =
-  let* references = Dep_graph.references step in
+let read_refs ~parsed available include_dirs (step : Dep_graph.Step.t) =
+  let* references = Dep_graph.references ~parsed step in
   let rec discover seen files = function
     | [] -> Ok files
     | name :: rest ->
@@ -101,10 +102,10 @@ let read_refs available include_dirs (step : Dep_graph.Step.t) =
   in
   discover Name_set.empty [] (step.modname :: references)
 
-let unit_cache_key ~toolchain_key ~include_dirs ~available ~has_mli ~publish_object
+let unit_cache_key ~parsed ~toolchain_key ~include_dirs ~available ~has_mli ~publish_object
     (step : Dep_graph.Step.t) =
   let* source = fingerprint_bytes "source" step.path in
-  let* imported = read_refs available include_dirs step in
+  let* imported = read_refs ~parsed available include_dirs step in
   let role = match step.kind with `Mli -> "interface" | `Ml -> "implementation" in
   Ok
     (Build_cache.key
@@ -115,6 +116,7 @@ let unit_cache_key ~toolchain_key ~include_dirs ~available ~has_mli ~publish_obj
           "has-mli", string_of_bool has_mli;
           "publish", string_of_bool publish_object;
           source ]
+       @ Ppx.Prepared.cache_fields parsed step.path
        @ List.sort compare imported))
 
 let copy_cached ~source ~destination base extensions =
@@ -160,7 +162,7 @@ let compile_entry_unit ~cache_dir ~toolchain_key ~work_dir ~qbe ~(target : Targe
       (asm, entry.hit)
 
 let compile (request : Request.t) =
-  let { Request.steps; work_dir; include_dirs; stdlib; nostdlib; nopervasives;
+  let { Request.steps; parsed; work_dir; include_dirs; stdlib; nostdlib; nopervasives;
         single_thread; include_main; publish_object; mode; debug_info;
         cache_dir; toolchain_key; qbe; target; verbose } =
     request
@@ -209,7 +211,7 @@ let compile (request : Request.t) =
                   include_dirs; output_prefix = Some prefix; nopervasives; nostdlib;
                   mode; debug_info }
               in
-              let+ _ = Pipeline.compile_interface_file req in
+              let+ _ = Pipeline.compile_interface_file ?ast:(Ppx.Prepared.interface parsed step.path) req in
               ()
             in
             let* hit =
@@ -218,7 +220,7 @@ let compile (request : Request.t) =
                   let+ () = build_cmi cmi_dir in false
               | Some store ->
                   let* key =
-                    unit_cache_key ~toolchain_key ~include_dirs ~available ~has_mli:false
+                    unit_cache_key ~parsed ~toolchain_key ~include_dirs ~available ~has_mli:false
                       ~publish_object:false step
                   in
                   let+ entry = Build_cache.ensure ~store ~key build_cmi in
@@ -241,7 +243,7 @@ let compile (request : Request.t) =
                   inline_single_thread_rc = single_thread;
                   mode; debug_info }
               in
-              let* output = Pipeline.compile_file req in
+              let* output = Pipeline.compile_file ?ast:(Ppx.Prepared.implementation parsed step.path) req in
               let ssa = Filename.concat work_target (base ^ ".ssa") in
               let asm = Filename.concat work_target (base ^ ".s") in
               write_file ssa output.ssa;
@@ -267,7 +269,7 @@ let compile (request : Request.t) =
                   exports, false
               | Some store ->
                   let* key =
-                    unit_cache_key ~toolchain_key ~include_dirs ~available ~has_mli
+                    unit_cache_key ~parsed ~toolchain_key ~include_dirs ~available ~has_mli
                       ~publish_object step
                   in
                   let exports_ref = ref None in

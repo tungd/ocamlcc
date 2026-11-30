@@ -120,3 +120,45 @@ let parse_and_rewrite parse rewrite ~specs ~filename =
 
 let parse_and_rewrite_impl = parse_and_rewrite Parse.implementation rewrite_implementation
 let parse_and_rewrite_intf = parse_and_rewrite Parse.interface rewrite_interface
+
+module Prepared = struct
+  module Files = Map.Make (String)
+
+  type ast =
+    | Implementation of Parsetree.structure
+    | Interface of Parsetree.signature
+
+  type t = ast Files.t
+
+  let empty = Files.empty
+
+  let load ~specs ~dump_source files =
+    if specs = [] && not dump_source then Ok empty
+    else
+      List.fold_left (fun acc filename ->
+        let* trees = acc in
+        if Files.mem filename trees then Ok trees
+        else if Filename.check_suffix filename ".mli" then
+          let+ ast = parse_and_rewrite_intf ~specs ~filename in
+          if dump_source then Format.eprintf "%a@." Pprintast.signature ast;
+          Files.add filename (Interface ast) trees
+        else
+          let+ ast = parse_and_rewrite_impl ~specs ~filename in
+          if dump_source then Format.eprintf "%a@." Pprintast.structure ast;
+          Files.add filename (Implementation ast) trees) (Ok empty) files
+
+  let implementation trees filename =
+    match Files.find_opt filename trees with
+    | Some (Implementation ast) -> Some ast
+    | _ -> None
+
+  let interface trees filename =
+    match Files.find_opt filename trees with
+    | Some (Interface ast) -> Some ast
+    | _ -> None
+
+  let cache_fields trees filename =
+    match Files.find_opt filename trees with
+    | None -> []
+    | Some ast -> ["rewritten_ast", Sha256.(to_hex (string (Marshal.to_string ast [])))]
+end

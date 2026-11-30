@@ -6,11 +6,14 @@ module Step = struct
   }
 end
 
-let parse_deps ~(kind : [ `Mli | `Ml ]) path =
+let parse_deps ~parsed ~(kind : [ `Mli | `Ml ]) path =
   try
-    let src = Sys_util.read_file path in
-    let lb = Lexing.from_string src in
-    lb.Lexing.lex_curr_p <- { lb.Lexing.lex_curr_p with pos_fname = path };
+    let lexbuf () =
+      let src = Sys_util.read_file path in
+      let lb = Lexing.from_string src in
+      Lexing.set_filename lb path;
+      lb
+    in
     let saved = !Depend.free_structure_names in
     Fun.protect
       ~finally:(fun () -> Depend.free_structure_names := saved)
@@ -18,10 +21,16 @@ let parse_deps ~(kind : [ `Mli | `Ml ]) path =
         Depend.free_structure_names := Depend.String.Set.empty;
         (match kind with
         | `Mli ->
-            let sg = Parse.interface lb in
+            let sg = match Ppx.Prepared.interface parsed path with
+              | Some ast -> ast
+              | None -> Parse.interface (lexbuf ())
+            in
             Depend.add_signature Depend.String.Map.empty sg
         | `Ml ->
-            let impl = Parse.implementation lb in
+            let impl = match Ppx.Prepared.implementation parsed path with
+              | Some ast -> ast
+              | None -> Parse.implementation (lexbuf ())
+            in
             Depend.add_implementation Depend.String.Map.empty impl);
         Ok (Depend.String.Set.elements !Depend.free_structure_names))
   with exn ->
@@ -34,7 +43,7 @@ module Plan = struct
   }
 end
 
-let plan_build_dag (ocaml_files : string list) : (Plan.group list, string) result =
+let plan_build_dag ?(parsed = Ppx.Prepared.empty) (ocaml_files : string list) : (Plan.group list, string) result =
   let mli_by_mod : (string, int * string) Hashtbl.t = Hashtbl.create 16 in
   let ml_by_mod : (string, int * string) Hashtbl.t = Hashtbl.create 16 in
   let order_counter = ref 0 in
@@ -95,7 +104,7 @@ let plan_build_dag (ocaml_files : string list) : (Plan.group list, string) resul
       List.iteri
         (fun i (s : Step.t) ->
           if !dep_res = Ok () then
-            match parse_deps ~kind:s.kind s.path with
+            match parse_deps ~parsed ~kind:s.kind s.path with
             | Error _ as e -> dep_res := e
             | Ok mod_refs ->
                 let add_edge ~hard target_key =
@@ -270,7 +279,8 @@ let plan_build_dag (ocaml_files : string list) : (Plan.group list, string) resul
             Error "cyclic module dependency detected"
           else Ok (List.rev !groups))
 
-let plan_build_order ocaml_files =
-  Result.map (List.concat_map (fun (g : Plan.group) -> g.steps)) (plan_build_dag ocaml_files)
+let plan_build_order ?parsed ocaml_files =
+  Result.map (List.concat_map (fun (g : Plan.group) -> g.steps)) (plan_build_dag ?parsed ocaml_files)
 
-let references (step : Step.t) = parse_deps ~kind:step.kind step.path
+let references ?(parsed = Ppx.Prepared.empty) (step : Step.t) =
+  parse_deps ~parsed ~kind:step.kind step.path

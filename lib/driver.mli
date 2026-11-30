@@ -29,6 +29,8 @@ type build_step = Dep_graph.Step.t = {
 
 type config = {
   inputs : string list;
+  ppx : Ppx.spec list;
+  dump_source : bool;
   output : string option;
   target : string option;
   kind : output_kind option;

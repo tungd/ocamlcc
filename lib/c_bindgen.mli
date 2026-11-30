@@ -5,6 +5,7 @@ type generated = {
 }
 
 val generate :
+  ?ast:Parsetree.signature ->
   ?include_dirs:string list ->
   ?nopervasives:bool ->
   ?nostdlib:bool ->
@@ -20,6 +21,7 @@ val generate :
     module initialization, and an explicit [ocamlcc_error_t *] out-parameter. *)
 
 val generate_file :
+  ?ast:Parsetree.signature ->
   ?include_dirs:string list ->
   ?nopervasives:bool ->
   ?nostdlib:bool ->
@@ -33,6 +35,7 @@ val generate_file :
 type headers = { shim_files : string list; symbols : string list }
 
 val generate_headers :
+  ?parsed:Ppx.Prepared.t ->
   include_dirs:string list -> nopervasives:bool -> nostdlib:bool ->
   work_dir:string -> output:string -> (string * string) list ->
   (headers, string) result

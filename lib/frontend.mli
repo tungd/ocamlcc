@@ -29,6 +29,7 @@ val compile_unit :
     interfaces loaded by the typechecker. *)
 
 val compile_implementation :
+  ?ast:Parsetree.structure ->
   ?include_dirs:string list ->
   ?hidden_include_dirs:string list ->
   ?output_prefix:string ->
@@ -63,6 +64,7 @@ val compile_interface :
     Returns the path to the written [.cmi] file. *)
 
 val with_typed_interface :
+  ?ast:Parsetree.signature ->
   ?include_dirs:string list ->
   ?nopervasives:bool ->
   ?nostdlib:bool ->

@@ -11,7 +11,7 @@ let usage =
   "usage: occ build [--target t] [--shared|--static|--exe|-c|-S] \
    [--debug|--release] [-g] [-I dir] [--nostdlib] [--nopervasives] [--no-main] \
    [--emit-header h] [--cache-dir dir] [--no-cache] [--qbe path] [--cc path] \
-   [--sysroot path] [--single-thread-rc] [-v] <files...> -o <out>\n\
+   [--sysroot path] [--single-thread-rc] [--ppx cmd] [--dsource] [-v] <files...> -o <out>\n\
    \       occ compile [--target t] [-I dir] [--nostdlib] [--nopervasives] [--emit-cmi] \
    [--cmi-prefix p] [--mod] [--emit-opt] [--stdlib-dir dir] \
    [--debug|--release] [-g] [--inline-single-thread-rc] <file.ml> [-o <out.ssa>]\n\
@@ -314,23 +314,26 @@ let dump_lambda opts =
       2
   | Some file -> (
       let modname = Pipeline.module_name_of_file file in
-      match Sys_util.read_file file with
-      | exception Sys_error msg ->
+      let open Sys_util.Result_syntax in
+      let result =
+        let* ast = prepare_source opts Ppx.parse_and_rewrite_impl Pprintast.structure file in
+        let* source =
+          try Ok (if Option.is_some ast then "" else Sys_util.read_file file)
+          with Sys_error msg -> Error msg
+        in
+        Frontend.compile_implementation ?ast ~include_dirs:opts.include_dirs
+          ~nopervasives:opts.nopervasives ~nostdlib:opts.nostdlib
+          ~open_modules:opts.open_modules ~filename:file ~modname source
+        |> Result.map_error (fun {Frontend.msg} -> msg)
+      in
+      match result with
+      | Error msg ->
           prerr_endline ("occ: error: " ^ msg);
           2
-      | source -> (
-          match
-            Frontend.compile_implementation ~include_dirs:opts.include_dirs
-              ~nopervasives:opts.nopervasives ~nostdlib:opts.nostdlib
-              ~open_modules:opts.open_modules ~filename:file ~modname source
-          with
-          | Error { msg } ->
-              prerr_endline ("occ: error: " ^ msg);
-              2
-          | Ok program ->
-              Printlambda.lambda Format.std_formatter program.Lambda.code;
-              Format.pp_print_newline Format.std_formatter ();
-              0))
+      | Ok program ->
+          Printlambda.lambda Format.std_formatter program.Lambda.code;
+          Format.pp_print_newline Format.std_formatter ();
+          0)
 
 let bindgen opts =
   match single_input opts with
@@ -345,7 +348,9 @@ let bindgen opts =
         | None -> None
       in
       match
-        C_bindgen.generate_file ~include_dirs:opts.include_dirs
+        let open Sys_util.Result_syntax in
+        let* ast = prepare_source opts Ppx.parse_and_rewrite_intf Pprintast.signature file in
+        C_bindgen.generate_file ?ast ~include_dirs:opts.include_dirs
           ~nopervasives:opts.nopervasives ~nostdlib:opts.nostdlib
           ?header_include ~filename:file ~modname ()
       with
@@ -375,6 +380,8 @@ let build opts =
     let cfg =
       { (Driver.default_config ()) with
         inputs = opts.inputs;
+        ppx = opts.ppx;
+        dump_source = opts.dump_source;
         output = opts.out;
         target = opts.target;
         kind = opts.kind;

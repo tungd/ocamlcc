@@ -1,6 +1,7 @@
 module Request : sig
   type t = {
     steps : Dep_graph.Step.t list;
+    parsed : Ppx.Prepared.t;
     work_dir : string;
     include_dirs : string list;
     stdlib : Stdlib_build.t;

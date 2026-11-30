@@ -15,7 +15,7 @@ PACKAGE_MODULES = {
 
 TEST_ARGS = {
     "driver_test": ["$builddir/qbe/qbe", "$builddir/stdlib.sources"],
-    "occ_ppx_test": ["$builddir/bin/occ"],
+    "occ_ppx_test": ["$builddir/bin/occ", "$builddir/qbe/qbe", "$builddir/stdlib/libocamlstdlib.a", "$builddir/rt/libocamlrt.a"],
     "occ_cache_mode_test": ["$builddir/bin/occ", "$builddir/qbe/qbe", "$builddir/stdlib.sources"],
     "mutrec_closure_tail_test": ["$builddir/qbe/qbe"],
     "phi_split_test": ["$builddir/qbe/qbe"],

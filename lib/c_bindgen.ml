@@ -925,10 +925,10 @@ let emit_shim ~uses_views ~modname ~mod_prefix ~header_include decls vals =
     vals;
   Buffer.contents b
 
-let generate ?(include_dirs = []) ?(nopervasives = false) ?(nostdlib = false)
+let generate ?ast ?(include_dirs = []) ?(nopervasives = false) ?(nostdlib = false)
     ?header_include ~filename ~modname source : (generated, string) result =
   match
-    Frontend.with_typed_interface ~include_dirs ~nopervasives ~nostdlib ~filename
+    Frontend.with_typed_interface ?ast ~include_dirs ~nopervasives ~nostdlib ~filename
       source (fun sg env ->
         try
           let mod_prefix, decls, header_decls, vals =
@@ -970,18 +970,18 @@ let generate ?(include_dirs = []) ?(nopervasives = false) ?(nostdlib = false)
   | Error { msg } -> Error msg
   | Ok r -> r
 
-let generate_file ?(include_dirs = []) ?(nopervasives = false)
+let generate_file ?ast ?(include_dirs = []) ?(nopervasives = false)
     ?(nostdlib = false) ?header_include ~filename ~modname () :
     (generated, string) result =
-  match read_file filename with
+  match (if Option.is_some ast then "" else read_file filename) with
   | exception Sys_error msg -> Error msg
   | source ->
-      generate ~include_dirs ~nopervasives ~nostdlib ?header_include ~filename
+      generate ?ast ~include_dirs ~nopervasives ~nostdlib ?header_include ~filename
         ~modname source
 
 type headers = { shim_files : string list; symbols : string list }
 
-let generate_headers ~include_dirs ~nopervasives ~nostdlib ~work_dir ~output interfaces =
+let generate_headers ?(parsed = Ppx.Prepared.empty) ~include_dirs ~nopervasives ~nostdlib ~work_dir ~output interfaces =
   let open Sys_util.Result_syntax in
   match interfaces with
   | [] -> Error "--emit-header requires at least one .mli input"
@@ -1020,7 +1020,7 @@ let generate_headers ~include_dirs ~nopervasives ~nostdlib ~work_dir ~output int
             let header_include = Filename.basename out_h in
             let* generated =
               generate_file ~include_dirs ~nopervasives ~nostdlib ~header_include
-                ~filename ~modname ()
+                ?ast:(Ppx.Prepared.interface parsed filename) ~filename ~modname ()
             in
             Sys_util.write_file out_h generated.header;
             Sys_util.write_file out_c generated.shim_c;

@@ -36,6 +36,8 @@ type build_step = Dep_graph.Step.t = {
 
 type config = {
   inputs : string list;
+  ppx : Ppx.spec list;
+  dump_source : bool;
   output : string option;
   target : string option;
   kind : output_kind option;
@@ -65,6 +67,8 @@ type config = {
 
 let default_config () =
   { inputs = [];
+    ppx = [];
+    dump_source = false;
     output = None;
     target = None;
     kind = None;
@@ -94,7 +98,7 @@ let default_config () =
 let resolve_target = Target.resolve
 
 (* Extract module references using compiler-libs Depend. *)
-let plan_build_order = Dep_graph.plan_build_order
+let plan_build_order inputs = Dep_graph.plan_build_order inputs
 
 let infer_kind cfg =
   match cfg.kind with
@@ -140,7 +144,7 @@ let default_output (target : target_spec) = function
   | Kind_asm -> "out.s"
   | Kind_xcframework -> "Out.xcframework"
 
-let headers cfg ~include_dirs ~nostdlib ~work_dir steps =
+let headers cfg ~parsed ~include_dirs ~nostdlib ~work_dir steps =
   match cfg.emit_header with
   | None -> Ok { C_bindgen.shim_files = []; symbols = [] }
   | Some output ->
@@ -149,7 +153,7 @@ let headers cfg ~include_dirs ~nostdlib ~work_dir steps =
           match step.kind with `Mli -> Some (step.modname, step.path) | `Ml -> None)
           steps
       in
-      C_bindgen.generate_headers ~include_dirs ~nopervasives:cfg.nopervasives
+      C_bindgen.generate_headers ~parsed ~include_dirs ~nopervasives:cfg.nopervasives
         ~nostdlib ~work_dir ~output interfaces
 
 let compiler_binary () =
@@ -286,12 +290,10 @@ let compile_object cfg ~target ~output (units : Build_units.compiled) =
        with Sys_error msg -> Error msg)
   | _ -> Error "-c requires a single .ml compilation unit"
 
-let build_single cfg ~(target : target_spec) ~kind ~work_dir =
+let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec) ~kind ~work_dir =
   let verbose = cfg.verbose in
   let* qbe = Target.qbe cfg.qbe_path in
   mkdir_p work_dir;
-  let ocaml_inputs, c_inputs, obj_inputs = input_groups cfg.inputs in
-  let* steps = plan_build_order ocaml_inputs in
   let prefer_prebuilt = is_host_default_toolchain cfg target in
   let prefer_archive = match kind with Kind_exe | Kind_obj | Kind_asm -> true | _ -> false in
   let cache_dir =
@@ -332,14 +334,14 @@ let build_single cfg ~(target : target_spec) ~kind ~work_dir =
   in
   let* units =
     Build_units.compile
-      { steps; work_dir; include_dirs; stdlib; nostdlib; nopervasives = cfg.nopervasives;
+      { steps; parsed; work_dir; include_dirs; stdlib; nostdlib; nopervasives = cfg.nopervasives;
         single_thread; include_main; publish_object = (kind = Kind_obj);
         mode = cfg.mode; debug_info = cfg.debug_info; cache_dir; toolchain_key;
         qbe; target; verbose }
   in
   if verbose then
     Printf.eprintf "occ: %d compiled, %d cached\n%!" units.compiled units.hits;
-  let* headers = headers cfg ~include_dirs ~nostdlib ~work_dir steps in
+  let* headers = headers cfg ~parsed ~include_dirs ~nostdlib ~work_dir steps in
   let output = Option.value ~default:(default_output target kind) cfg.output in
   mkdir_p (Filename.dirname output);
   match kind with
@@ -398,7 +400,7 @@ let build_single cfg ~(target : target_spec) ~kind ~work_dir =
           extra_ldflags = cfg.extra_ldflags; verbose }
   | Kind_xcframework -> assert false
 
-let build_xcframework cfg ~work_dir =
+let build_xcframework cfg ~parsed ~steps ~c_inputs ~obj_inputs ~work_dir =
   let output = Option.value ~default:"Out.xcframework" cfg.output in
   let header =
     match cfg.emit_header with
@@ -411,7 +413,7 @@ let build_xcframework cfg ~work_dir =
     let archive = Filename.concat work_dir archive in
     let* target = Target.resolve target_name in
     let cfg = { cfg with output = Some archive; emit_header = header; kind = Some Kind_static } in
-    build_single cfg ~target ~kind:Kind_static ~work_dir:(Filename.concat work_dir directory)
+    build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~target ~kind:Kind_static ~work_dir:(Filename.concat work_dir directory)
   in
   let* device = slice ~target_name:"ios-arm64" ~directory:"dev" ~archive:"ios_arm64.a" in
   let* simulator = slice ~target_name:"ios-sim-arm64" ~directory:"sim" ~archive:"ios_sim_arm64.a" in
@@ -426,12 +428,15 @@ let build_xcframework cfg ~work_dir =
 let build cfg =
   let target_name = Option.value ~default:"host" cfg.target in
   let kind = infer_kind cfg in
+  let ocaml_inputs, c_inputs, obj_inputs = input_groups cfg.inputs in
+  let* parsed = Ppx.Prepared.load ~specs:cfg.ppx ~dump_source:cfg.dump_source ocaml_inputs in
+  let* steps = Dep_graph.plan_build_order ~parsed ocaml_inputs in
   let run work_dir =
     if kind = Kind_xcframework || String.lowercase_ascii target_name = "ios-xcframework"
-    then build_xcframework cfg ~work_dir
+    then build_xcframework cfg ~parsed ~steps ~c_inputs ~obj_inputs ~work_dir
     else
       let* target = resolve_target target_name in
-      build_single cfg ~target ~kind ~work_dir
+      build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~target ~kind ~work_dir
   in
   match cfg.work_dir with
   | Some work_dir -> run work_dir

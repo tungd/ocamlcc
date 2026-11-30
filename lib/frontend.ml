@@ -164,9 +164,9 @@ let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?
              nonsuspending_externals = nonsuspending_externals impl.structure })
   with exn -> Error { msg = error_msg exn }
 
-let compile_implementation ?include_dirs ?hidden_include_dirs ?output_prefix ?emit_cmi ?nopervasives
+let compile_implementation ?ast ?include_dirs ?hidden_include_dirs ?output_prefix ?emit_cmi ?nopervasives
     ?nostdlib ?no_alias_deps ?nolabels ?open_modules ~filename ~modname source =
-  compile_unit ?include_dirs ?hidden_include_dirs ?output_prefix ?emit_cmi ?nopervasives ?nostdlib
+  compile_unit ?ast ?include_dirs ?hidden_include_dirs ?output_prefix ?emit_cmi ?nopervasives ?nostdlib
     ?no_alias_deps ?nolabels ?open_modules ~resolve_imports:false
     ~filename ~modname source
   |> Result.map (fun (unit : Implementation.t) -> unit.lambda)
@@ -204,15 +204,19 @@ let compile_interface ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_pre
         Ok (Unit_info.Artifact.filename cmi_art))
   with exn -> Error { msg = error_msg exn }
 
-let with_typed_interface ?(include_dirs = []) ?(nopervasives = false)
+let with_typed_interface ?ast ?(include_dirs = []) ?(nopervasives = false)
     ?(nostdlib = false) ~filename source f : ('a, error) result =
   try
     with_flags ~include_dirs ~emit_cmi:false ~nopervasives ~nostdlib (fun () ->
         Location.input_name := filename;
-        let lexbuf = Lexing.from_string source in
-        lexbuf.Lexing.lex_curr_p <-
-          { lexbuf.Lexing.lex_curr_p with pos_fname = filename };
-        let parsetree = Parse.interface lexbuf in
+        let parsetree =
+          match ast with
+          | Some ast -> ast
+          | None ->
+              let lexbuf = Lexing.from_string source in
+              Lexing.set_filename lexbuf filename;
+              Parse.interface lexbuf
+        in
         let env = Compmisc.initial_env () in
         let sg = Typemod.type_interface env parsetree in
         Ok (f sg sg.Typedtree.sig_final_env))
