@@ -69,7 +69,8 @@ test "$(./program)" = "output one"
 grep -F '/first/registration_first.ml' app.d >/dev/null
 grep -F '/second/registration_second.ml' app.d >/dev/null
 grep -E '/ppx/[0-9a-f]+/data/ppx_driver' app.d >/dev/null
-if nm program | grep -Ei 'Registration_(first|second)|Ppxlib'; then
+nm program > program.symbols
+if grep -Ei 'Registration_(first|second)|Ppxlib' program.symbols; then
   exit 1
 fi
 "$ocpkg" build -v -o program > build.log 2>&1
@@ -79,10 +80,35 @@ mv edited.mod ocpkg.mod
 "$ocpkg" build -v --depfile with-args.d -o program > build.log 2>&1
 grep -F '1 fresh units, 0 cached units' build.log >/dev/null
 cmp app.d with-args.d
+
+output="$(pwd -P)/program"
+cat > build.ninja <<NINJA
+rule compile
+  command = "$ocpkg" build -v --depfile program.d -o program > build.log 2>&1
+  depfile = program.d
+  deps = gcc
+build $output: compile main.ml ocpkg.mod ocpkg.lock
+NINJA
+ninja -j1 "$output" || { cat build.log; exit 1; }
+grep -F '0 fresh units, 1 cached units' build.log >/dev/null
 printf 'let () = Ppxlib.register "middletext" "output two"\n' > ../second/registration_second.ml
-"$ocpkg" build -v -o program > build.log 2>&1
+ninja -j1 "$output" || { cat build.log; exit 1; }
 grep -F '1 fresh units, 0 cached units' build.log >/dev/null
 test "$(./program)" = "output two"
 "$ocpkg" test check > test.log 2>&1
 grep -F 'output two' test.log >/dev/null
 printf 'merged host PPX, argument and source invalidation, and target isolation: PASS\n'
+
+if [ "${2-}" = --ios-cross ]; then
+  "$ocpkg" build --target ios-arm64 --static --depfile ios.d -o libprogram.a
+  "$ocpkg" build --depfile host.d -o program
+  host_driver=$(grep -oE '/ppx/[0-9a-f]+/data/ppx_driver' host.d)
+  ios_driver=$(grep -oE '/ppx/[0-9a-f]+/data/ppx_driver' ios.d)
+  test "$host_driver" = "$ios_driver"
+  strings libprogram.a | grep -F 'output two' >/dev/null
+  nm libprogram.a > ios.symbols
+  if grep -Ei 'Registration_(first|second)|Ppxlib' ios.symbols; then
+    exit 1
+  fi
+  printf 'iOS target used the same host PPX driver: PASS\n'
+fi
