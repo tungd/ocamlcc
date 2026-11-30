@@ -28,6 +28,8 @@ public_mli api.mli
 single_thread_rc true
 replace cmdliner => ../cmdliner
 path atlas => ../atlas
+ppx first --flag "two words"
+ppx second
 test main test/main.ml test
 test solo test/solo.ml
 |}
@@ -41,6 +43,7 @@ schema 1
 pkg zed 1
   dep cmdliner
   local ports/zed
+  ppx true
   tree %s
   wrapped Zed
   export Zed
@@ -79,8 +82,13 @@ let () =
   expect_error (parse_manifest "module app\nrequire foo 1\npath foo => ../a\n");
   expect_error (parse_manifest "module app\npath foo => ../a\npath foo => ../b\n");
   expect_error (parse_manifest "module app\nwrapped badName\n");
+  let rewriter = require (parse_manifest "module rewriter\nkind ppx\n") in
+  assert (print_manifest rewriter = "module rewriter\nkind ppx\nsnapshot default\n");
+  assert (String.split_on_char '\n' canonical |> List.mem "ppx first --flag \"two words\"");
+  assert (String.split_on_char '\n' canonical |> List.mem "ppx second");
   let packages = require (parse_snapshot catalog) in
   let text = print_snapshot packages in
+  assert (String.split_on_char '\n' text |> List.mem "  ppx true");
   assert (text = print_snapshot (require (parse_snapshot text)));
   let lock = { catalog = "default";
                digest = require (Sha256.of_hex digest); packages;

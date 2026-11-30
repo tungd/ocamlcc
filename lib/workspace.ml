@@ -507,6 +507,7 @@ let output_name tools kind name =
   match kind with
   | Exe -> if tools.Pkg_toolchain.target.os = Windows then name ^ ".exe" else name
   | Static -> "lib" ^ name ^ ".a"
+  | Ppx -> assert false
   | Shared ->
       let ext = match tools.target.os with
         | Darwin | Ios | Ios_sim -> ".dylib"
@@ -542,7 +543,7 @@ let digest_objects index ~work_dir paths =
 
 let link tools ~workspace ~work_dir ~kind ~output ~user_objects ~internal_objects ~dependency_ldflags =
   let mode = match kind with
-    | Exe -> Linker.Executable | Static -> Static | Shared -> Shared None
+    | Exe -> Linker.Executable | Static -> Static | Shared -> Shared None | Ppx -> assert false
   in
   let ldflags = dependency_ldflags @ workspace.Pkg_project.manifest.ldflags in
   let explicit_install_name =
@@ -563,7 +564,7 @@ let link tools ~workspace ~work_dir ~kind ~output ~user_objects ~internal_object
       let+ fingerprints = digest_objects tools.index ~work_dir (user_objects @ internal_objects) in
       let key = Build_cache.key
           (["toolchain", Sha256.to_hex tools.Pkg_toolchain.fingerprint;
-            "mode", (match kind with Exe -> "exe" | Static -> "static" | Shared -> "shared");
+            "mode", (match kind with Exe -> "exe" | Static -> "static" | Shared -> "shared" | Ppx -> assert false);
             "output", output]
             @ List.map (fun flag -> "ldflag", flag) extra_ldflags @ fingerprints) in
       let link_receipt = Filename.concat workspace.root ".ocpkg/cache/link" in
@@ -951,7 +952,7 @@ let select_tests (workspace : Pkg_project.t) selectors =
 
 let executable_target command = function
   | Product.Native {target; kind = None | Some Exe} -> Ok target
-  | Native {kind = Some (Shared | Static); _} | Xcframework ->
+  | Native {kind = Some (Shared | Static | Ppx); _} | Xcframework ->
       Error (command ^ " requires an executable target")
 
 let build workspace options =
@@ -967,7 +968,8 @@ let build workspace options =
           | Xcframework -> build_xcframework workspace options
           | Native {target; kind} ->
               let kind = Option.value ~default:workspace.manifest.kind kind in
-              build_target workspace options ~target ~kind None))
+              if kind = Ppx then Error "build a PPX package through a consumer's ppx directive"
+              else build_target workspace options ~target ~kind None))
 
 let rec copy_tree source destination =
   mkdir_p destination;

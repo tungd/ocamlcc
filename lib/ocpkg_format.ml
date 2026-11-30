@@ -57,7 +57,10 @@ module Comp_input = struct
 end
 
 type requirement = { name : Package_name.t; version : string }
-type kind = Exe | Shared | Static
+type kind = Exe | Shared | Static | Ppx
+module Rewriter = struct
+  type t = { package : Package_name.t; args : string list }
+end
 type test = { name : Package_name.t; entry : string; source_dir : string option }
 type archive = { url : string; digest : Sha256.t; root : Rel_path.t }
 type source = Archive of archive | Local of Rel_path.t | Replacement of string
@@ -69,6 +72,7 @@ type manifest = {
   source_dirs : Rel_path.t list;
   snapshot : string;
   requirements : requirement list;
+  ppx : Rewriter.t list;
   c_sources : Rel_path.t list;
   cflags : string list;
   ldflags : string list;
@@ -86,7 +90,7 @@ type manifest = {
 }
 let project project =
   { project; kind = Exe; entry = None; source_dirs = []; snapshot = "default";
-    requirements = []; c_sources = []; cflags = []; ldflags = []; public_mli = [];
+    requirements = []; ppx = []; c_sources = []; cflags = []; ldflags = []; public_mli = [];
     single_thread_rc = false; replacements = []; paths = []; overlays = [];
     source_files = []; excludes = []; link_objects = []; wrapping = Flat; exports = [];
     tests = [] }
@@ -105,6 +109,7 @@ type recipe = {
   files : Comp_input.t list;
   exports : string list;
   executable : Package_name.t option;
+  is_ppx : bool;
   cflags : string list;
   ldflags : string list;
   license : string option;
@@ -211,6 +216,7 @@ let kind line = function
   | "exe" -> Exe
   | "shared" -> Shared
   | "static" -> Static
+  | "ppx" -> Ppx
   | input -> invalid line ("invalid project kind: " ^ input)
 
 let read_manifest rows =
@@ -240,7 +246,7 @@ let read_manifest rows =
           source_files = List.rev state.source_files; excludes = List.rev state.excludes;
           link_objects = List.rev state.link_objects;
           exports = List.sort_uniq String.compare state.exports;
-          tests = List.rev state.tests }
+          tests = List.rev state.tests; ppx = List.rev state.ppx }
     | (line, tokens) :: rest ->
         match inside, tokens with
         | true, [")"] -> fields_of false state rest
@@ -274,6 +280,10 @@ let read_manifest rows =
               | false, ["path"; package; "=>"; directory] ->
                   {state with paths = (name line package, path_ref ~label:"path dependency directory" line directory)
                       :: state.paths}
+              | false, "ppx" :: package :: args ->
+                  if List.exists (fun arg -> String.contains arg '\000') args then
+                    invalid line "NUL in PPX arguments";
+                  {state with ppx = { Rewriter.package = name line package; args } :: state.ppx}
               | false, ["overlay"; directory] ->
                   {state with overlays = path_ref ~label:"overlay path" line directory :: state.overlays}
               | false, ["source_file"; file] ->
@@ -325,7 +335,7 @@ let print_manifest manifest =
   let line = row buffer ~indent:false in
   let rel directive value = line [directive; Rel_path.to_string value] in
   line ["module"; Package_name.to_string manifest.project];
-  line ["kind"; (match manifest.kind with Exe -> "exe" | Shared -> "shared" | Static -> "static")];
+  line ["kind"; (match manifest.kind with Exe -> "exe" | Shared -> "shared" | Static -> "static" | Ppx -> "ppx")];
   Option.iter (fun path -> line ["entry"; path]) manifest.entry;
   List.iter (rel "source") manifest.source_dirs;
   List.iter (fun path -> line ["source_file"; path]) manifest.source_files;
@@ -344,6 +354,8 @@ let print_manifest manifest =
         row buffer ~indent:true [Package_name.to_string r.name; r.version]);
     line [")"]
   end;
+  List.iter (fun (ppx : Rewriter.t) ->
+    line ("ppx" :: Package_name.to_string ppx.package :: ppx.args)) manifest.ppx;
   List.iter (rel "c_source") manifest.c_sources;
   List.iter (fun flag -> line ["cflag"; flag]) manifest.cflags;
   List.iter (fun flag -> line ["ldflag"; flag]) manifest.ldflags;
@@ -365,7 +377,7 @@ let print_manifest manifest =
 let read_recipe ~allow_replacement line package fields =
   let fields = List.map (fun (line, tokens) -> line, List.hd tokens, List.tl tokens) fields in
   let valid = ["dep"; "url"; "sha256"; "root"; "local"; "replacement"; "tree"; "wrapped";
-               "file"; "export"; "executable"; "license"; "cflag"; "ldflag"] in
+               "file"; "export"; "executable"; "ppx"; "license"; "cflag"; "ldflag"] in
   List.iter (fun (line, key, _) -> if not (List.mem key valid) then
       invalid line ("invalid package directive: " ^ key)) fields;
   let values key read =
@@ -424,10 +436,12 @@ let read_recipe ~allow_replacement line package fields =
   unique "package dependency" Package_name.to_string dependencies;
   let exports = many "export" module_name |> List.sort_uniq String.compare in
   let executable = optional "executable" name in
+  let is_ppx = Option.value ~default:false (optional "ppx" bool) in
+  if is_ppx && Option.is_some executable then invalid line "PPX recipe cannot declare an executable";
   let license = optional "license" as_text in
   { package; dependencies = List.sort Package_name.compare dependencies; source; tree;
     wrapping; files = List.sort (fun a b -> String.compare (Comp_input.name a) (Comp_input.name b)) files;
-    exports; executable; license; cflags = many "cflag" as_text; ldflags = many "ldflag" as_text }
+    exports; executable; is_ppx; license; cflags = many "cflag" as_text; ldflags = many "ldflag" as_text }
 
 let read_packages ~allow_replacement rows =
   let rec read acc = function
@@ -493,6 +507,7 @@ let print_recipe buffer recipe =
   text "tree" (Sha256.to_hex recipe.tree);
   text "wrapped" (match recipe.wrapping with Flat -> "false" | Wrapped name -> name);
   Option.iter (fun name -> text "executable" (Package_name.to_string name)) recipe.executable;
+  if recipe.is_ppx then text "ppx" "true";
   Option.iter (text "license") recipe.license;
   List.iter (text "cflag") recipe.cflags;
   List.iter (text "ldflag") recipe.ldflags;

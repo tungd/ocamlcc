@@ -20,7 +20,10 @@ module Comp_input : sig
 end
 
 type requirement = { name : Package_name.t; version : string }
-type kind = Exe | Shared | Static
+type kind = Exe | Shared | Static | Ppx
+module Rewriter : sig
+  type t = { package : Package_name.t; args : string list }
+end
 type test = { name : Package_name.t; entry : string; source_dir : string option }
 type archive = { url : string; digest : Sha256.t; root : Rel_path.t }
 type source = Archive of archive | Local of Rel_path.t | Replacement of string
@@ -33,6 +36,7 @@ type manifest = {
   source_dirs : Rel_path.t list;
   snapshot : string;
   requirements : requirement list;
+  ppx : Rewriter.t list;
   c_sources : Rel_path.t list;
   cflags : string list;
   ldflags : string list;
@@ -65,6 +69,7 @@ type recipe = {
   files : Comp_input.t list;
   exports : string list;
   executable : Package_name.t option;
+  is_ppx : bool;
   cflags : string list;
   ldflags : string list;
   license : string option;
