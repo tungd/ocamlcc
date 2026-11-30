@@ -1,0 +1,88 @@
+#!/bin/sh
+set -eu
+
+case "$1" in
+  /*) ocpkg=$1 ;;
+  *) ocpkg=$PWD/$1 ;;
+esac
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/ocpkg-ppx.XXXXXX")
+trap 'rm -rf "$scratch"' EXIT HUP INT TERM
+export OCPKG_CACHE="$scratch/cache"
+cd "$scratch"
+mkdir -p app framework first second
+cat > framework/ocpkg.mod <<'MOD'
+module ppxlib
+kind static
+source_file ppxlib.ml
+MOD
+cat > framework/ppxlib.ml <<'ML'
+let actions = ref []
+let register from replacement =
+  assert (String.length from = String.length replacement);
+  actions := (from, replacement) :: !actions
+
+module Driver = struct
+  let standalone () =
+    assert (Sys.argv.(1) = "--as-ppx");
+    let arguments = Array.length Sys.argv in
+    if arguments <> 4 then assert (arguments = 5 && Sys.argv.(2) = "two words");
+    let input = In_channel.with_open_bin Sys.argv.(arguments - 2) In_channel.input_all in
+    let output = Bytes.of_string input in
+    let replace (from, target) =
+      for i = 0 to String.length input - String.length from do
+        if Bytes.sub_string output i (String.length from) = from then
+          Bytes.blit_string target 0 output i (String.length target)
+      done
+    in
+    List.iter replace (List.rev !actions);
+    Out_channel.with_open_bin Sys.argv.(arguments - 1)
+      (fun channel -> output_bytes channel output)
+end
+ML
+for package in first second; do
+  cat > "$package/ocpkg.mod" <<MOD
+module $package
+kind ppx
+source_file registration_$package.ml
+path ppxlib => ../framework
+MOD
+done
+printf 'let () = Ppxlib.register "input text" "middletext"\n' > first/registration_first.ml
+printf 'let () = Ppxlib.register "middletext" "output one"\n' > second/registration_second.ml
+cd app
+cat > ocpkg.mod <<'MOD'
+module app
+kind exe
+entry main.ml
+path first => ../first
+path second => ../second
+ppx first
+ppx second
+test check main.ml
+MOD
+printf 'let () = print_endline "input text"\n' > main.ml
+
+"$ocpkg" tidy
+"$ocpkg" vendor --offline
+"$ocpkg" build -v --depfile app.d -o program > build.log 2>&1 || { cat build.log; exit 1; }
+test "$(./program)" = "output one"
+grep -F '/first/registration_first.ml' app.d >/dev/null
+grep -F '/second/registration_second.ml' app.d >/dev/null
+grep -E '/ppx/[0-9a-f]+/data/ppx_driver' app.d >/dev/null
+if nm program | grep -Ei 'Registration_(first|second)|Ppxlib'; then
+  exit 1
+fi
+"$ocpkg" build -v -o program > build.log 2>&1
+grep -F '0 fresh units, 1 cached units' build.log >/dev/null
+sed 's/^ppx first$/ppx first "two words"/' ocpkg.mod > edited.mod
+mv edited.mod ocpkg.mod
+"$ocpkg" build -v --depfile with-args.d -o program > build.log 2>&1
+grep -F '1 fresh units, 0 cached units' build.log >/dev/null
+cmp app.d with-args.d
+printf 'let () = Ppxlib.register "middletext" "output two"\n' > ../second/registration_second.ml
+"$ocpkg" build -v -o program > build.log 2>&1
+grep -F '1 fresh units, 0 cached units' build.log >/dev/null
+test "$(./program)" = "output two"
+"$ocpkg" test check > test.log 2>&1
+grep -F 'output two' test.log >/dev/null
+printf 'merged host PPX, argument and source invalidation, and target isolation: PASS\n'

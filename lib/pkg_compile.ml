@@ -11,11 +11,20 @@ type scope = {
   package_keys : Sha256.t list;
 }
 
+module Rewriter = struct
+  type t = { executable : string; digest : Sha256.t; args : string list }
+
+  let spec t : Ppx.spec = { prog = t.executable; args = "--as-ppx" :: t.args }
+  let cache_fields t =
+    ("ppx_driver", Sha256.to_hex t.digest) :: List.map (fun arg -> "ppx_arg", arg) t.args
+end
+
 type output = {
   objects : string list;
   units : string list;
   compiled : int;
   hits : int;
+  parsed : Ppx.Prepared.t;
 }
 
 type event =
@@ -74,8 +83,18 @@ let copy_artifacts source destination =
 let fingerprint_bytes label path =
   let+ sha = Sha256.file path in (label, Sha256.to_hex sha)
 
-let read_refs available effective_name step =
-  let* references = Dep_graph.references step in
+let read_refs ~parsed ~scope available effective_name step =
+  let* references = Dep_graph.references ~parsed step in
+  let find_interface name =
+    match Names.find_opt name available with
+    | Some _ as local -> local
+    | None ->
+        let filename = String.uncapitalize_ascii name ^ ".cmi" in
+        List.find_map (fun directory ->
+          let path = Filename.concat directory filename in
+          if Sys.file_exists path then Some path else None)
+          (scope.visible @ scope.hidden)
+  in
   let rec discover seen files = function
     | [] -> Ok files
     | name :: rest ->
@@ -84,7 +103,7 @@ let read_refs available effective_name step =
         if Name_set.mem name seen then discover seen files rest
         else
           let seen = Name_set.add name seen in
-          match Names.find_opt name available with
+          match find_interface name with
           | None -> discover seen files rest
           | Some interface ->
               let* file = fingerprint_bytes (name ^ ".cmi") interface in
@@ -100,9 +119,9 @@ let read_refs available effective_name step =
   in
   discover Name_set.empty [] (step.Dep_graph.Step.modname :: references)
 
-let artifact_key ~tools ~scope ~effective_name available (step : Dep_graph.Step.t) =
+let artifact_key ~parsed ~rewriter ~tools ~scope ~effective_name available (step : Dep_graph.Step.t) =
   let* source = fingerprint_bytes "source" step.path in
-  let* imported = read_refs available effective_name step in
+  let* imported = read_refs ~parsed ~scope available effective_name step in
   let deps =
     List.map Sha256.to_hex scope.package_keys
     |> List.sort String.compare
@@ -113,6 +132,8 @@ let artifact_key ~tools ~scope ~effective_name available (step : Dep_graph.Step.
   let key =
     Build_cache.key (["toolchain", Sha256.to_hex tools.Pkg_toolchain.fingerprint;
                      "unit", unit; "role", role; "path", step.path; source]
+      @ Option.fold ~none:[] ~some:Rewriter.cache_fields rewriter
+      @ Ppx.Prepared.cache_fields parsed step.path
       @ deps @ List.sort compare imported)
   in
   Ok key
@@ -135,7 +156,7 @@ type node =
   | C_unit of int * string
 
 let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
-    ?(unit_renames = []) ?(held = false) ?on_event ~sources ~c_sources ~directory () =
+    ?rewriter ?source_path ?(unit_renames = []) ?(held = false) ?on_event ~sources ~c_sources ~directory () =
   mkdir_p directory;
   let layout, prelude, ending =
     match wrapping with
@@ -147,7 +168,9 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
     | Some renamed -> renamed
     | None -> layout.map_name step.modname
   in
-  let* dag_groups = Dep_graph.plan_build_dag sources in
+  let specs = List.map Rewriter.spec (Option.to_list rewriter) in
+  let* parsed = Ppx.Prepared.load ?source_path ~specs ~dump_source:false sources in
+  let* dag_groups = Dep_graph.plan_build_dag ~parsed sources in
   let alias_step path = { Dep_graph.Step.modname = Pipeline.module_name_of_file path; kind = `Ml; path } in
   let prelude_steps = List.map alias_step prelude in
   let ending_steps = List.map alias_step ending in
@@ -191,9 +214,9 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
       if tools.verbose then Printf.eprintf "compile %s\n%!" step.path;
       match step.kind with
       | `Mli ->
-          let+ _ = Pipeline.compile_interface_file request in ()
+          let+ _ = Pipeline.compile_interface_file ?ast:(Ppx.Prepared.interface parsed step.path) request in ()
       | `Ml ->
-          let* output = Pipeline.compile_file request in
+          let* output = Pipeline.compile_file ?ast:(Ppx.Prepared.implementation parsed step.path) request in
           let ssa = prefix ^ ".ssa" in
           let obj = prefix ^ ".o" in
           write_file ssa output.ssa;
@@ -213,7 +236,7 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
       | Some store ->
           let* key = match precomputed_key with
             | Some key -> Ok key
-            | None -> artifact_key ~tools ~scope ~effective_name available step
+            | None -> artifact_key ~parsed ~rewriter ~tools ~scope ~effective_name available step
           in
           let+ entry = Build_cache.ensure ~hasher:(Digest_index.hasher tools.index) ~store ~key write in
           copy_artifacts entry.directory output_dir;
@@ -278,7 +301,7 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
         let store = Option.get cache in
         let available = !available_ref in
         let imports = !imports_ref in
-        let* key = artifact_key ~tools ~scope ~effective_name available step in
+        let* key = artifact_key ~parsed ~rewriter ~tools ~scope ~effective_name available step in
         match Build_cache.peek ~hasher:(Digest_index.hasher tools.index) ~store ~key () with
         | Some entry ->
             let modname = effective_name step in
@@ -342,4 +365,4 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
     | C_object obj ->
         objects := obj :: !objects;
         incr compiled) outputs;
-  { objects = List.rev !objects; units = List.rev !units; compiled = !compiled; hits = !hits }
+  { objects = List.rev !objects; units = List.rev !units; compiled = !compiled; hits = !hits; parsed }

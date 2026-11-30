@@ -21,7 +21,7 @@ val parse_and_rewrite_intf :
 module Prepared : sig
   type t
   val empty : t
-  val load : specs:spec list -> dump_source:bool -> string list -> (t, string) result
+  val load : ?source_path:(string -> string) -> specs:spec list -> dump_source:bool -> string list -> (t, string) result
   val implementation : t -> string -> Parsetree.structure option
   val interface : t -> string -> Parsetree.signature option
   val cache_fields : t -> string -> (string * string) list

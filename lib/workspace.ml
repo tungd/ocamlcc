@@ -51,11 +51,51 @@ let dep_name = function
 
 let dep_name_str source = Package_name.to_string (dep_name source)
 
-let dep_dependencies = function
+module Packages = Map.Make (Package_name)
+module Package_set = Set.Make (Package_name)
+
+let is_rewriter = function
+  | Vendored recipe -> recipe.is_ppx
+  | Path_pkg pkg -> pkg.path_manifest.kind = Ppx
+
+let manifest_dependencies sources (manifest : manifest) =
+  let runtime_path (name, _) =
+    match Packages.find_opt name sources with
+    | Some source when is_rewriter source -> None
+    | _ -> Some name
+  in
+  List.map (fun (req : requirement) -> req.name) manifest.requirements
+  @ List.filter_map runtime_path manifest.paths
+
+let dep_dependencies sources = function
   | Vendored recipe -> recipe.dependencies
-  | Path_pkg pkg ->
-      List.map fst pkg.path_manifest.paths
-      @ List.map (fun (r : requirement) -> r.name) pkg.path_manifest.requirements
+  | Path_pkg pkg -> manifest_dependencies sources pkg.path_manifest
+
+let dep_rewriters = function
+  | Vendored _ -> []
+  | Path_pkg pkg -> pkg.path_manifest.ppx
+
+let dependency_closure ~sources ~dependencies roots =
+  let rec visit active ((complete, _) as found) name =
+    if Package_set.mem name complete then Ok found
+    else if Package_set.mem name active then
+      Error ("package dependency cycle: " ^ Package_name.to_string name)
+    else
+      match Packages.find_opt name sources with
+      | None -> Error ("missing package: " ^ Package_name.to_string name)
+      | Some source ->
+          let+ complete, ordered =
+            walk (Package_set.add name active) found (dependencies source)
+          in
+          Package_set.add name complete, source :: ordered
+  and walk active found = function
+    | [] -> Ok found
+    | name :: rest ->
+        let* found = visit active found name in
+        walk active found rest
+  in
+  let+ _, ordered = walk Package_set.empty (Package_set.empty, []) roots in
+  List.rev ordered
 
 let dep_wrapping = function
   | Vendored recipe -> recipe.wrapping
@@ -264,7 +304,7 @@ type prepared_pack = {
   elapsed : float;
 }
 
-let path_pkg_fingerprint_key ~tools ~scope (pkg : Pkg_project.path_package) files link_objects =
+let path_pkg_fingerprint_key ~tools ~scope ~rewriter (pkg : Pkg_project.path_package) files link_objects =
   let m = pkg.path_manifest in
   let hasher = Digest_index.file tools.Pkg_toolchain.index in
   let rec digest_pairs acc = function
@@ -288,6 +328,7 @@ let path_pkg_fingerprint_key ~tools ~scope (pkg : Pkg_project.path_package) file
     @ List.map (fun e -> "export", e) (List.sort String.compare m.exports)
     @ List.map (fun f -> "cflag", f) m.cflags
     @ List.map (fun f -> "ldflag", f) m.ldflags
+    @ Option.fold ~none:[] ~some:Pkg_compile.Rewriter.cache_fields rewriter
     @ file_fields
     @ obj_fields
     @ (List.map Sha256.to_hex scope.Pkg_compile.package_keys
@@ -296,7 +337,7 @@ let path_pkg_fingerprint_key ~tools ~scope (pkg : Pkg_project.path_package) file
   in
   Ok (Build_cache.key fields)
 
-let prepare_package_task tools ~vendor ~held ~prior source =
+let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter source =
   let rec all_dependencies seen todo =
     match todo with
     | [] -> seen
@@ -304,13 +345,13 @@ let prepare_package_task tools ~vendor ~held ~prior source =
     | dep :: rest ->
         let next =
           match List.find_opt (fun pack -> dep_name pack.source = dep) prior with
-          | Some pack -> dep_dependencies pack.source
+          | Some pack -> dependencies pack.source
           | None -> []
         in
         all_dependencies (dep :: seen) (next @ rest)
   in
-  let dependencies = all_dependencies [] (dep_dependencies source) in
-  let selected = List.filter (fun pack -> List.mem (dep_name pack.source) dependencies) prior in
+  let needed = all_dependencies [] (dependencies source) in
+  let selected = List.filter (fun pack -> List.mem (dep_name pack.source) needed) prior in
   let scope = package_scope selected in
   let* key, extra_objects, stage_inputs =
     match source with
@@ -331,7 +372,7 @@ let prepare_package_task tools ~vendor ~held ~prior source =
         Ok (key, [], stage_inputs)
     | Path_pkg pkg ->
         let* files, link_objects = collect_manifest_inputs ~root:pkg.path_root pkg.path_manifest in
-        let* key = path_pkg_fingerprint_key ~tools ~scope pkg files link_objects in
+        let* key = path_pkg_fingerprint_key ~tools ~scope ~rewriter pkg files link_objects in
         Ok (key, link_objects, fun () -> Ok files)
   in
   let store = Filename.concat tools.cache "pkg" in
@@ -361,7 +402,9 @@ let prepare_package_task tools ~vendor ~held ~prior source =
                 let target = Filename.concat staging staged_name in
                 mkdir_p (Filename.dirname target);
                 write_file target (read_file disk_source);
-                target) staged_pairs in
+                target, disk_source) staged_pairs in
+            let source_path path = Option.value ~default:path (List.assoc_opt path files) in
+            let files = List.map fst files in
             let sources = module_sources files in
             let c_sources = native_sources files in
             let extra_cflags = match source with
@@ -371,7 +414,7 @@ let prepare_package_task tools ~vendor ~held ~prior source =
             report (Pkg_compiling (List.length sources + List.length c_sources));
             let* output =
               Pkg_compile.compile ~tools ~scope ~wrapping:(dep_wrapping source) ~exports:(dep_exports source)
-                ~cflags:extra_cflags ~held
+                ?rewriter ~source_path ~cflags:extra_cflags ~held
                 ~on_event:(fun total ev -> report (Pkg_unit (total, ev)))
                 ~sources ~c_sources ~directory ()
             in
@@ -388,21 +431,15 @@ let prepare_package_task tools ~vendor ~held ~prior source =
         let elapsed = Unix.gettimeofday () -. started in
         finish_pack ~hit:entry.hit ~compiled:!compiled_count ~elapsed entry.directory))
 
-let prepare_dependencies tools workspace (lock : lock) =
-  let vendor = Pkg_project.vendor_dir workspace in
-  let* path_packages = Pkg_project.resolve_paths workspace in
-  let sources =
-    Array.of_list
-      (List.map (fun r -> Vendored r) lock.packages
-       @ List.map (fun p -> Path_pkg p) path_packages)
-  in
+let prepare_dependencies tools ~vendor ~held ~dependencies ~rewriters sources =
+  let sources = Array.of_list sources in
   let n = Array.length sources in
   if n = 0 then Ok []
   else begin
     let index_by_name = Hashtbl.create n in
     Array.iteri (fun i source -> Hashtbl.replace index_by_name (dep_name source) i) sources;
     let deps i =
-      List.filter_map (fun dep -> Hashtbl.find_opt index_by_name dep) (dep_dependencies sources.(i))
+      List.filter_map (fun dep -> Hashtbl.find_opt index_by_name dep) (dependencies sources.(i))
     in
     let child_held = Pkg_parallel.Pool.jobs tools.Pkg_toolchain.pool > 1 && not Sys.win32 in
     let scope = Pkg_progress.start_scope tools.progress ~prefix:"deps" ~total:n in
@@ -440,10 +477,12 @@ let prepare_dependencies tools workspace (lock : lock) =
           match item with Some p -> p.pack :: acc | None -> acc) [] results
         |> List.rev
       in
-      prepare_package_task tools ~vendor ~held:child_held ~prior sources.(i)
+      let source = sources.(i) in
+      let rewriter = Packages.find_opt (dep_name source) rewriters in
+      prepare_package_task tools ~vendor ~held:child_held ~prior ~dependencies ~rewriter source
     in
     let res =
-      Pkg_parallel.run_dag ~pool:tools.pool ~held:false ~index:tools.index
+      Pkg_parallel.run_dag ~pool:tools.pool ~held ~index:tools.index
         ~on_event ~on_done ~deps ~prepare n
     in
     Pkg_progress.end_scope scope;
@@ -528,6 +567,76 @@ let entry_point tools store modules =
     Sys.remove ssa) in
   Filename.concat entry.directory "entry.o"
 
+let link_ppx_driver (tools : Pkg_toolchain.t) ~held packs =
+  let store = Filename.concat tools.cache "ppx" in
+  let key = Build_cache.key
+      (["toolchain", Sha256.to_hex tools.fingerprint; "ppx_driver", "1"]
+       @ List.map (fun pack -> "package", Sha256.to_hex pack.id) packs) in
+  let* entry =
+    Build_cache.ensure ~hasher:(Digest_index.hasher tools.index) ~store ~key (fun directory ->
+      let work_dir = Filename.temp_dir ~temp_dir:directory "build-" "" in
+      Fun.protect ~finally:(fun () -> rm_rf work_dir) (fun () ->
+        let source = Filename.concat work_dir "ocpkg_ppx_main.ml" in
+        write_file source "let () = Ppxlib.Driver.standalone ()\n";
+        let* driver =
+          Pkg_compile.compile ~tools ~held ~scope:(package_scope packs) ~wrapping:Flat
+            ~exports:[] ~sources:[source] ~c_sources:[] ~directory:work_dir ()
+        in
+        let modules = List.concat_map (fun pack -> pack.units) packs @ driver.units in
+        let* entry = entry_point tools (Filename.concat tools.cache "ppx-entry") modules in
+        (* Rewriter initializers register transformations at startup. Link their
+           objects directly and include every initializer in the entrypoint. *)
+        let objects = List.concat_map package_objects packs in
+        let extra_objects = List.concat_map (fun pack -> pack.extra_objects) (List.rev packs) in
+        let* runtime = Pkg_toolchain.runtime ~held tools ~include_main:true in
+        let internal_objects = Pkg_toolchain.stdlib_link_inputs tools ~archive:true @ runtime in
+        let extra_ldflags = List.concat_map (fun pack -> dep_ldflags pack.source) (List.rev packs) in
+        let+ _ = Linker.link
+          { mode = Executable; target = tools.target; toolchain = tools.commands;
+            work_dir; output = Filename.concat directory "ppx_driver";
+            user_objects = entry :: driver.objects @ objects @ extra_objects;
+            internal_objects; extra_ldflags; verbose = tools.verbose } in
+        ()))
+  in
+  let executable = Filename.concat entry.directory "ppx_driver" in
+  let+ digest = Digest_index.file tools.index executable in
+  executable, digest
+
+let prepare_rewriters ~vendor ~held ~host ~sources ~dependencies =
+  let drivers = Hashtbl.create 4 in
+  let rec invocation active = function
+    | [] -> Ok None
+    | declarations ->
+        let names = List.map (fun (r : Rewriter.t) -> r.package) declarations
+                    |> List.sort_uniq Package_name.compare in
+        let* executable, digest = driver active names in
+        let args = List.concat_map (fun (r : Rewriter.t) -> r.args) declarations in
+        Ok (Some { Pkg_compile.Rewriter.executable; digest; args })
+  and driver active names =
+    match Hashtbl.find_opt drivers names with
+    | Some built -> Ok built
+    | None when List.mem names active ->
+        Error ("PPX driver dependency cycle: " ^
+               String.concat ", " (List.map Package_name.to_string names))
+    | None ->
+        let* tools = Lazy.force host in
+        let* closure = dependency_closure ~sources ~dependencies names in
+        let* rewriters = for_packages (names :: active) closure in
+        let* packs = prepare_dependencies tools ~vendor ~held ~dependencies ~rewriters closure in
+        let+ built = link_ppx_driver tools ~held packs in
+        Hashtbl.add drivers names built;
+        built
+  and for_packages active packages =
+    List.fold_left (fun result source ->
+      let* rewriters = result in
+      let+ selected = invocation active (dep_rewriters source) in
+      match selected with
+      | Some rewriter -> Packages.add (dep_name source) rewriter rewriters
+      | None -> rewriters) (Ok Packages.empty) packages
+  in
+  let paths () = Hashtbl.fold (fun _ (path, _) acc -> path :: acc) drivers [] |> List.sort String.compare in
+  invocation [], for_packages [], paths
+
 let digest_objects index ~work_dir paths =
   let temporary = work_dir ^ Filename.dir_sep in
   let rec collect fields = function
@@ -609,7 +718,7 @@ let link tools ~workspace ~work_dir ~kind ~output ~user_objects ~internal_object
       output)
   end
 
-let app_shims tools ~held scope (workspace : Pkg_project.t) options ~sources ~cache ~output ~compiled_dir =
+let app_shims tools ~held ~parsed scope (workspace : Pkg_project.t) options ~sources ~cache ~output ~compiled_dir =
   let files =
     match workspace.manifest.public_mli, options.emit_header with
     | [], Some _ -> List.filter (fun path -> Filename.check_suffix path ".mli") sources
@@ -631,10 +740,10 @@ let app_shims tools ~held scope (workspace : Pkg_project.t) options ~sources ~ca
         |> List.map (fun key -> "dependency", key)
       in
       let key = Build_cache.key (["toolchain", Sha256.to_hex tools.fingerprint; "bindings", "1"; "header", header]
-          @ dependencies @ digests) in
+          @ dependencies @ digests @ List.concat_map (Ppx.Prepared.cache_fields parsed) files) in
       let* entry = Build_cache.ensure ~hasher:(Digest_index.hasher tools.Pkg_toolchain.index) ~store:cache ~key (fun directory ->
         let headers = Filename.concat directory "headers" in
-        let* generated = C_bindgen.generate_headers ~include_dirs ~nopervasives:false ~nostdlib:true
+        let* generated = C_bindgen.generate_headers ~parsed ~include_dirs ~nopervasives:false ~nostdlib:true
             ~work_dir:directory ~output:(Filename.concat headers header) interfaces in
         let pic = if tools.target.os = Windows then [] else ["-fPIC"] in
         let flags = ["-std=c99"] @ Build_mode.cflags ~debug_info:tools.debug_info tools.mode @ ["-I" ^ headers] @ pic @ tools.cflags in
@@ -669,6 +778,40 @@ let short_path ~root path =
     String.sub path (String.length prefix) (String.length path - String.length prefix)
   else path
 
+type workspace_dependencies = {
+  packs : pack list;
+  rewriter : Pkg_compile.Rewriter.t option;
+  driver_paths : string list;
+  path_packages : Pkg_project.path_package list;
+}
+
+let prepare_workspace_dependencies (tools : Pkg_toolchain.t) ~held ~apply_root workspace (lock : lock) =
+  let vendor = Pkg_project.vendor_dir workspace in
+  let* path_packages = Pkg_project.resolve_paths workspace in
+  let all = List.map (fun recipe -> Vendored recipe) lock.packages
+          @ List.map (fun pkg -> Path_pkg pkg) path_packages in
+  let sources =
+    List.fold_left (fun sources source -> Packages.add (dep_name source) source sources)
+      Packages.empty all
+  in
+  let dependencies = dep_dependencies sources in
+  let* target_closure =
+    dependency_closure ~sources ~dependencies (manifest_dependencies sources workspace.manifest)
+  in
+  let* () =
+    match List.find_opt is_rewriter target_closure with
+    | Some source -> Error ("use ppx to declare host rewriter " ^ dep_name_str source)
+    | None -> Ok ()
+  in
+  let host = lazy (Pkg_toolchain.prepare ~index:tools.index ~cache:tools.cache ~target:"host" ~single_thread:false
+      ~cflags:[] ~verbose:tools.verbose ~pool:tools.pool ~held ~progress:tools.progress ()) in
+  let select_rewriter, rewriters_for_packages, driver_paths =
+    prepare_rewriters ~vendor ~held ~host ~sources ~dependencies in
+  let* rewriter = if apply_root then select_rewriter workspace.manifest.ppx else Ok None in
+  let* rewriters = rewriters_for_packages target_closure in
+  let+ packs = prepare_dependencies tools ~vendor ~held ~dependencies ~rewriters target_closure in
+  { packs; rewriter; driver_paths = driver_paths (); path_packages }
+
 let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (options : options) ~target ~kind selected_test =
   let owned_pool, pool =
     match pool with
@@ -693,7 +836,8 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
   let* tools = Pkg_toolchain.prepare ~index ~cache ~target ~single_thread
       ~cflags:workspace.manifest.cflags ~verbose:options.verbose
       ~mode:options.mode ?debug_info:options.debug_info ~pool ~held ~progress () in
-  let* packs = prepare_dependencies tools workspace lock in
+  let* { packs; rewriter; driver_paths; path_packages } =
+    prepare_workspace_dependencies tools ~held ~apply_root:true workspace lock in
   let catalog_exe =
     if workspace.manifest.source_dirs = [] && workspace.manifest.source_files = [] &&
        workspace.manifest.entry = None
@@ -767,7 +911,7 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
       let* app =
         let res =
           Pkg_compile.compile ~tools ~scope ~wrapping ~exports ~cache ~unit_renames
-            ~held ~on_event ~sources ~c_sources ~directory:compiled_dir ()
+            ?rewriter ~held ~on_event ~sources ~c_sources ~directory:compiled_dir ()
         in
         Option.iter (fun s ->
           let elapsed = Pkg_progress.format_duration (Unix.gettimeofday () -. app_started) in
@@ -780,7 +924,7 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
       in
       if tools.verbose then
         Printf.eprintf "%d fresh units, %d cached units\n%!" app.compiled app.hits;
-      let* shims = app_shims tools ~held scope workspace options ~sources ~cache ~output ~compiled_dir in
+      let* shims = app_shims tools ~held ~parsed:app.parsed scope workspace options ~sources ~cache ~output ~compiled_dir in
       let modules = List.concat_map (fun pack -> pack.units) packs @ app.units in
       let* entry = match kind with
         | Exe -> let+ obj = entry_point tools cache modules in [obj]
@@ -809,19 +953,16 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
           if Filename.is_relative dep_raw then Filename.concat (Sys.getcwd ()) dep_raw else dep_raw
         in
         let pack_deps =
-          List.concat_map (fun pack ->
-            match pack.source with
-            | Vendored _ -> []
-            | Path_pkg pkg ->
-                let mod_path = Filename.concat pkg.path_root "ocpkg.mod" in
-                match collect_manifest_inputs ~root:pkg.path_root pkg.path_manifest with
-                | Ok (pairs, objs) -> mod_path :: List.map snd pairs @ objs
-                | Error _ -> [mod_path]) packs
+          List.concat_map (fun (pkg : Pkg_project.path_package) ->
+            let mod_path = Filename.concat pkg.path_root "ocpkg.mod" in
+            match collect_manifest_inputs ~root:pkg.path_root pkg.path_manifest with
+            | Ok (pairs, objs) -> mod_path :: List.map snd pairs @ objs
+            | Error _ -> [mod_path]) path_packages
         in
         let all_deps =
           [ Filename.concat workspace.root "ocpkg.mod";
             Filename.concat workspace.root "ocpkg.lock" ]
-          @ sources @ c_sources @ root_link_objects @ pack_deps
+          @ sources @ c_sources @ root_link_objects @ pack_deps @ driver_paths
         in
         let seen = Hashtbl.create 128 in
         let unique_deps =
@@ -1005,7 +1146,8 @@ let publish (workspace : Pkg_project.t) (options : options) ~into ~names =
             Pkg_toolchain.prepare ~index ~cache ~target ~single_thread
               ~cflags:workspace.manifest.cflags ~verbose:options.verbose
               ~mode:options.mode ?debug_info:options.debug_info ~pool ~progress () in
-          let* packs = prepare_dependencies tools workspace lock in
+          let* { packs; _ } =
+            prepare_workspace_dependencies tools ~held:false ~apply_root:false workspace lock in
           let* selected =
             if names = [] then Ok packs
             else

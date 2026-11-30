@@ -132,18 +132,18 @@ module Prepared = struct
 
   let empty = Files.empty
 
-  let load ~specs ~dump_source files =
+  let load ?(source_path = Fun.id) ~specs ~dump_source files =
     if specs = [] && not dump_source then Ok empty
     else
       List.fold_left (fun acc filename ->
         let* trees = acc in
         if Files.mem filename trees then Ok trees
         else if Filename.check_suffix filename ".mli" then
-          let+ ast = parse_and_rewrite_intf ~specs ~filename in
+          let+ ast = parse_and_rewrite_intf ~specs ~filename:(source_path filename) in
           if dump_source then Format.eprintf "%a@." Pprintast.signature ast;
           Files.add filename (Interface ast) trees
         else
-          let+ ast = parse_and_rewrite_impl ~specs ~filename in
+          let+ ast = parse_and_rewrite_impl ~specs ~filename:(source_path filename) in
           if dump_source then Format.eprintf "%a@." Pprintast.structure ast;
           Files.add filename (Implementation ast) trees) (Ok empty) files
 
