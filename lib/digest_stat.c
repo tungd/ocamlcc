@@ -2,20 +2,39 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include <errno.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/stat.h>
 
 #include <caml/alloc.h>
 #include <caml/memory.h>
-#include <caml/unixsupport.h>
+#ifdef OCAMLCC_CAML_ALLOC
+#define CAMLparam0() ((void)0)
+#define Store_field(block, index, field) (Field(block, index) = (field))
+#define caml_alloc_tuple(size) caml_alloc_small((size), 0)
+#endif
 
-CAMLprim value ocpkg_digest_stat(value path)
+static value stat_error(const char *message)
+{
+    CAMLparam0();
+    CAMLlocal2(text, result);
+    text = caml_copy_string(message);
+    result = caml_alloc_small(1, 1);
+    Store_field(result, 0, text);
+    CAMLreturn(result);
+}
+
+static value digest_stat(value path)
 {
     CAMLparam1(path);
     CAMLlocal4(result, device, inode, size);
     struct stat info;
-    caml_unix_check_path(path, "stat");
-    if (stat(String_val(path), &info) != 0) caml_uerror("stat", path);
+    const char *name = String_val(path);
+    if (memchr(name, '\0', caml_string_length(path)) != NULL)
+        CAMLreturn(stat_error("path contains NUL"));
+    if (stat(name, &info) != 0)
+        CAMLreturn(stat_error(strerror(errno)));
 
     device = caml_copy_int64((int64_t) info.st_dev);
     inode = caml_copy_int64((int64_t) info.st_ino);
@@ -36,5 +55,23 @@ CAMLprim value ocpkg_digest_stat(value path)
     Store_field(result, 4, Val_long(info.st_mtim.tv_nsec));
     Store_field(result, 6, Val_long(info.st_ctim.tv_nsec));
 #endif
-    CAMLreturn(result);
+    device = caml_alloc_small(1, 0);
+    Store_field(device, 0, result);
+    CAMLreturn(device);
+}
+
+#ifdef OCAMLCC_CAML_ALLOC
+static value arc_digest_stat(const value *args)
+{
+    return digest_stat(args[0]);
+}
+#endif
+
+CAMLprim value ocpkg_digest_stat(value path)
+{
+#ifdef OCAMLCC_CAML_ALLOC
+    return ocamlcc_caml_call(arc_digest_stat, (const value[]){path});
+#else
+    return digest_stat(path);
+#endif
 }

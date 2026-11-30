@@ -688,6 +688,21 @@ build bootstrap_stage1: run_bootstrap | $builddir/bin/occ $builddir/qbe/qbe $bui
 build bootstrap: run_bootstrap | $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a
   stage = all
 
+rule build_bootstrap_ocpkg
+  command = python3 tools/bootstrap-ocpkg.py "$builddir/bootstrap/stage2" "$host/generated/ocpkg_version.ml"
+  description = BOOTSTRAP ocpkg
+  pool = console
+
+build $builddir/bootstrap/stage2/ocpkg: build_bootstrap_ocpkg tools/bootstrap-ocpkg.py | bootstrap $host/generated/ocpkg_version.ml
+build bootstrap_ocpkg: phony $builddir/bootstrap/stage2/ocpkg
+
+rule run_bootstrap_ppx
+  command = $host/test/occ_ppx_test.exe $builddir/bootstrap/stage2/occ $builddir/qbe/qbe $builddir/bootstrap/stage2/stdlib/libocamlstdlib.a $builddir/rt/libocamlrt.a && sh tests/ocpkg/ppx.sh $builddir/bootstrap/stage2/ocpkg && sh tests/ocpkg/ppx_jsont.sh $builddir/bootstrap/stage2/ocpkg
+  description = TEST self-hosted PPX
+  pool = console
+
+build test_ppx_bootstrap: run_bootstrap_ppx | $builddir/bootstrap/stage2/ocpkg $host/test/occ_ppx_test.exe tests/ppx_wire.ml tests/ocpkg/ppx.sh tests/ocpkg/ppx_jsont.sh
+
 # ----------------------------------------------------- toolchain bundle ----
 
 build toolchain: phony $builddir/bin/occ $builddir/bin/ocpkg $builddir/qbe/qbe $builddir/rt/libocamlrt.a $builddir/rt-single/libocamlrt_st.a $stdlibdir/libocamlstdlib.a $stdlibdir/libocamlstdlib.a.opt $builddir/stdlib.sources

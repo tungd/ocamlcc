@@ -8,7 +8,7 @@ type stamp = {
   ctime_ns : int;
 }
 
-external stamp : string -> stamp = "ocpkg_digest_stat"
+external stamp : string -> (stamp, string) result = "ocpkg_digest_stat"
 
 type memo = {
   entries : (string, stamp * Sha256.t) Hashtbl.t;
@@ -42,21 +42,21 @@ let merge_updates index delta =
 let file index path = match index with
   | Verify -> Sha256.file path
   | Memoize index ->
-    try
-      let before = stamp path in
+      let open Sys_util.Result_syntax in
+      let stat () = Result.map_error (fun message -> path ^ ": " ^ message) (stamp path) in
+      let* before = stat () in
       match Hashtbl.find_opt index.entries path with
       | Some (seen, digest) when seen = before -> Ok digest
       | _ ->
-          Result.bind (Sha256.file path) (fun digest ->
-            if stamp path <> before then Error ("file changed during hashing: " ^ path)
-            else begin
-              let entry = before, digest in
-              Hashtbl.replace index.entries path entry;
-              Hashtbl.replace index.updates path entry;
-              Ok digest
-            end)
-    with Unix.Unix_error (error, _, _) ->
-      Error (path ^ ": " ^ Unix.error_message error)
+          let* digest = Sha256.file path in
+          let* after = stat () in
+          if after <> before then Error ("file changed during hashing: " ^ path)
+          else begin
+            let entry = before, digest in
+            Hashtbl.replace index.entries path entry;
+            Hashtbl.replace index.updates path entry;
+            Ok digest
+          end
 
 let tree index path = Sha256.tree_hash ~file:(file index) path
 let hasher index : Build_cache.hasher = { file = file index; tree = tree index }

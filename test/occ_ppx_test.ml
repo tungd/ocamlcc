@@ -40,7 +40,7 @@ let contains text substring =
 
 let () =
   match Array.to_list Sys.argv with
-  | [_; occ; qbe; _; _] when Filename.basename qbe = "qbe" ->
+  | [_; occ; qbe; stdlib_archive; _] when Filename.basename qbe = "qbe" ->
       let dir = Filename.temp_dir "occ ppx " "" in
       Fun.protect ~finally:(fun () -> Sys_util.rm_rf dir) (fun () ->
         let path = Filename.concat dir in
@@ -50,9 +50,12 @@ let () =
         let rewriter = Filename.quote Sys.executable_name in
         let wire = path "native rewriter" in
         let run = Sys_util.run_cmd ~verbose:false occ in
+        let compile args =
+          run (["compile"; "--nostdlib"; "-I"; Filename.dirname stdlib_archive] @ args)
+        in
         check (run ["build"; "--no-cache"; "tests/ppx_wire.ml"; "-o"; wire]);
         let native_rewriter = Filename.quote wire in
-        check (run ["compile"; "--ppx"; rewriter; solution; "-o"; output]);
+        check (compile ["--ppx"; rewriter; solution; "-o"; output]);
         assert (Sys.file_exists output);
 
         let log = path "invocations" in
@@ -77,12 +80,12 @@ let () =
 
         let bad = path "bad.ml" in
         Sys_util.write_file bad "\n\nlet answer = [%broken]\n";
-        (match run ["compile"; "--ppx"; rewriter; bad; "-o"; output] with
+        (match compile ["--ppx"; rewriter; bad; "-o"; output] with
         | Error message ->
             assert (contains message (bad ^ "\", line 3"));
             assert (contains message "missing_value")
         | Ok () -> failwith "expected a type error");
-        (match run ["compile"; "--ppx"; rewriter ^ " --fail"; bad; "-o"; output] with
+        (match compile ["--ppx"; rewriter ^ " --fail"; bad; "-o"; output] with
         | Error message ->
             assert (contains message bad);
             assert (contains message "--fail");

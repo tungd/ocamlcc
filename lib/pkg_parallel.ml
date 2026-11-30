@@ -284,7 +284,7 @@ let run_dag
                 | Some msg -> Error msg
                 | None ->
                     if !pending <> None || !ready <> [] then begin
-                      Unix.sleepf 0.005;
+                      ignore (Unix.select [] [] [] 0.005);
                       wait_loop ()
                     end else
                       Ok (Array.map Option.get results))

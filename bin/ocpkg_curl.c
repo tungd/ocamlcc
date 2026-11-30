@@ -29,7 +29,7 @@ static size_t write_archive(char *bytes, size_t size, size_t count, void *data)
     return written;
 }
 
-CAMLprim value ocpkg_curl_init(value unit)
+static value curl_init(value unit)
 {
     CAMLparam1(unit);
     CURLcode status = curl_global_init(CURL_GLOBAL_DEFAULT);
@@ -40,7 +40,7 @@ CAMLprim value ocpkg_curl_init(value unit)
     CAMLreturn(caml_copy_string(curl_easy_strerror(status)));
 }
 
-CAMLprim value ocpkg_curl_download(value url, value filename)
+static value curl_download(value url, value filename)
 {
     CAMLparam2(url, filename);
     CURLcode status;
@@ -92,4 +92,34 @@ done:
         error = "could not write archive";
     if (curl != NULL) curl_easy_cleanup(curl);
     CAMLreturn(caml_copy_string(error));
+}
+
+#ifdef OCAMLCC_CAML_ALLOC
+static value arc_curl_init(const value *args)
+{
+    return curl_init(args[0]);
+}
+
+static value arc_curl_download(const value *args)
+{
+    return curl_download(args[0], args[1]);
+}
+#endif
+
+CAMLprim value ocpkg_curl_init(value unit)
+{
+#ifdef OCAMLCC_CAML_ALLOC
+    return ocamlcc_caml_call(arc_curl_init, (const value[]){unit});
+#else
+    return curl_init(unit);
+#endif
+}
+
+CAMLprim value ocpkg_curl_download(value url, value filename)
+{
+#ifdef OCAMLCC_CAML_ALLOC
+    return ocamlcc_caml_call(arc_curl_download, (const value[]){url, filename});
+#else
+    return curl_download(url, filename);
+#endif
 }
