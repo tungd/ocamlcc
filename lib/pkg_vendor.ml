@@ -29,7 +29,7 @@ let rec fold_result f acc = function
 
 let each f = fold_result (fun () -> f) ()
 
-let resolve ~catalog requirements =
+let resolve ?(ppx = []) ~catalog requirements =
   let* entries = fold_result (fun entries recipe ->
     let key = package_name recipe in
     if Names.mem key entries then Error ("duplicate package: " ^ show key)
@@ -45,7 +45,7 @@ let resolve ~catalog requirements =
           fold_result (visit (Name_set.add key active)) resolved recipe.dependencies in
         Name_set.add key complete, recipe :: ordered
   in
-  let+ _, ordered = fold_result (fun resolved (required : requirement) ->
+  let* resolved = fold_result (fun resolved (required : requirement) ->
     match Names.find_opt required.name entries with
     | Some recipe when recipe.package.version = required.version ->
         visit Name_set.empty resolved required.name
@@ -53,6 +53,11 @@ let resolve ~catalog requirements =
         Error (Printf.sprintf "package %s is pinned at %s, requested %s"
                  (show required.name) recipe.package.version required.version)
     | None -> missing required.name) (Name_set.empty, []) requirements in
+  let+ _, ordered = fold_result (fun resolved key ->
+    match Names.find_opt key entries with
+    | Some recipe when recipe.is_ppx -> visit Name_set.empty resolved key
+    | Some _ -> Error ("not a PPX package: " ^ show key)
+    | None -> missing key) resolved ppx in
   List.rev ordered
 
 let checked_local ~catalog_root relative =

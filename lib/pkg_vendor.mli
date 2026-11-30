@@ -1,6 +1,7 @@
 type fetch = url:string -> destination:string -> (unit, string) result
 
 val resolve :
+  ?ppx:Ocpkg_format.Package_name.t list ->
   catalog:Ocpkg_format.recipe list ->
   Ocpkg_format.requirement list -> (Ocpkg_format.recipe list, string) result
 (** Return dependencies before their users. *)

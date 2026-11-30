@@ -137,8 +137,8 @@ let resolve_paths (workspace : t) =
               let* m = decode modfile parse_manifest in
               if m.project <> dep_name then
                 Error (Printf.sprintf "path package %s claims module %s" name_str (Package_name.to_string m.project))
-              else if m.kind <> Static then
-                Error ("path package must have kind static: " ^ name_str)
+              else if m.kind <> Static && m.kind <> Ppx then
+                Error ("path package must have kind static or ppx: " ^ name_str)
               else if m.replacements <> [] then
                 Error ("path package cannot declare replace: " ^ name_str)
               else
@@ -188,6 +188,25 @@ let merged_requirements (manifest : manifest) (path_packages : path_package list
   in
   collect Pkg_map.empty all_reqs
 
+let catalog_rewriters (manifest : manifest) path_packages =
+  let paths =
+    List.fold_left (fun acc pkg -> Pkg_map.add pkg.path_pkg_name pkg acc)
+      Pkg_map.empty path_packages
+  in
+  let declarations =
+    manifest.ppx @ List.concat_map (fun pkg -> pkg.path_manifest.ppx) path_packages
+  in
+  let+ names =
+    List.fold_left (fun acc (rewriter : Rewriter.t) ->
+      let* names = acc in
+      match Pkg_map.find_opt rewriter.package paths with
+      | None -> Ok (Pkg_set.add rewriter.package names)
+      | Some pkg when pkg.path_manifest.kind = Ppx -> Ok names
+      | Some _ -> Error ("not a PPX package: " ^ Package_name.to_string rewriter.package))
+      (Ok Pkg_set.empty) declarations
+  in
+  Pkg_set.elements names
+
 let make_path_locks ~root path_packages =
   io (fun () ->
     let canonical_root = Unix.realpath root in
@@ -199,7 +218,8 @@ let make_path_locks ~root path_packages =
 let make_lock (workspace : t) (catalog : Catalog.t) =
   let* path_packages = resolve_paths workspace in
   let* requirements = merged_requirements workspace.manifest path_packages in
-  let* closure = Pkg_vendor.resolve ~catalog:catalog.recipes requirements in
+  let* ppx = catalog_rewriters workspace.manifest path_packages in
+  let* closure = Pkg_vendor.resolve ~ppx ~catalog:catalog.recipes requirements in
   let path_names =
     List.fold_left (fun s p -> Pkg_set.add p.path_pkg_name s) Pkg_set.empty path_packages
   in
@@ -226,7 +246,8 @@ let validate_lock (workspace : t) (saved : lock) =
   else
     let* path_packages = resolve_paths workspace in
     let* requirements = merged_requirements manifest path_packages in
-    let* packages = Pkg_vendor.resolve ~catalog:saved.packages requirements in
+    let* ppx = catalog_rewriters manifest path_packages in
+    let* packages = Pkg_vendor.resolve ~ppx ~catalog:saved.packages requirements in
     let* expected_paths = make_path_locks ~root:workspace.root path_packages in
     let saved_paths =
       List.sort (fun a b -> Package_name.compare a.path_name b.path_name) saved.path_packages
