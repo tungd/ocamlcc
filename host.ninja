@@ -194,7 +194,7 @@ build $host/lib/codegen_fn.cmx | $host/lib/codegen_fn.o: host_compile lib/codege
 build $host/lib/codegen_fn.cmi: host_compile lib/codegen_fn.mli | $host/lib/codegen_expr.cmi
 build $host/lib/codegen_scalar.cmx | $host/lib/codegen_scalar.o: host_compile lib/codegen_scalar.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/codegen_ctx.cmi $host/lib/codegen_ctx.cmx $host/lib/codegen_scalar.cmi $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx
 build $host/lib/codegen_scalar.cmi: host_compile lib/codegen_scalar.mli | $host/lib/anf.cmi $host/lib/codegen_ctx.cmi $host/lib/qbe_il.cmi
-build $host/lib/dep_graph.cmx | $host/lib/dep_graph.o: host_compile lib/dep_graph.ml | $host/lib/dep_graph.cmi $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
+build $host/lib/dep_graph.cmx | $host/lib/dep_graph.o: host_compile lib/dep_graph.ml | $host/lib/dep_graph.cmi $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/dep_graph.cmi: host_compile lib/dep_graph.mli | $host/lib/ppx.cmi
 build $host/lib/digest_index.cmx | $host/lib/digest_index.o: host_compile lib/digest_index.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/digest_index.cmi $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/digest_index.cmi: host_compile lib/digest_index.mli | $host/lib/build_cache.cmi $host/lib/sha256.cmi

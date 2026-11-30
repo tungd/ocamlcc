@@ -77,15 +77,14 @@ let run_cmd ~verbose ?stdout_file prog args =
         let fd = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o644 in
         Fun.protect ~finally:(fun () -> Unix.close fd) (fun () -> run fd)
   in
+  let diagnostic = function "" -> "" | stderr -> ": " ^ stderr in
   match result with
   | Error _ as error -> error
   | Ok (Unix.WEXITED 0, _) -> Ok ()
   | Ok (Unix.WEXITED c, msg) ->
-      Error
-        (Printf.sprintf "command `%s` exited with %d%s" prog c
-           (if msg = "" then "" else ": " ^ msg))
-  | Ok ((Unix.WSIGNALED s | Unix.WSTOPPED s), _) ->
-      Error (Printf.sprintf "command `%s` terminated by signal %d" prog s)
+      Error (Printf.sprintf "command `%s` exited with %d%s" prog c (diagnostic msg))
+  | Ok ((Unix.WSIGNALED s | Unix.WSTOPPED s), msg) ->
+      Error (Printf.sprintf "command `%s` terminated by signal %d%s" prog s (diagnostic msg))
 
 let capture_cmd prog args =
   match capture_process prog args `Stdout with

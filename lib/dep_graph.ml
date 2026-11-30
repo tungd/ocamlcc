@@ -34,7 +34,7 @@ let parse_deps ~parsed ~(kind : [ `Mli | `Ml ]) path =
             Depend.add_implementation Depend.String.Map.empty impl);
         Ok (Depend.String.Set.elements !Depend.free_structure_names))
   with exn ->
-    Error (Printf.sprintf "dependency parse failed for %s: %s" path (Printexc.to_string exn))
+    Error (Printf.sprintf "dependency parse failed for %s:\n%s" path (Frontend.error_msg exn))
 
 module Plan = struct
   type group = {

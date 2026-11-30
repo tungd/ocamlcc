@@ -103,9 +103,9 @@ let rewrite syntax ~specs ~filename ast =
 let rewrite_implementation = rewrite Impl
 let rewrite_interface = rewrite Intf
 
-let parse_and_rewrite parse rewrite ~specs ~filename =
+let parse_and_rewrite parse rewrite ~specs ~filename ~path =
   match
-    let source = Sys_util.read_file filename in
+    let source = Sys_util.read_file path in
     let lexbuf = Lexing.from_string source in
     Lexing.set_filename lexbuf filename;
     parse lexbuf
@@ -118,8 +118,11 @@ let parse_and_rewrite parse rewrite ~specs ~filename =
       in
       Error msg
 
-let parse_and_rewrite_impl = parse_and_rewrite Parse.implementation rewrite_implementation
-let parse_and_rewrite_intf = parse_and_rewrite Parse.interface rewrite_interface
+let load_impl = parse_and_rewrite Parse.implementation rewrite_implementation
+let load_intf = parse_and_rewrite Parse.interface rewrite_interface
+
+let parse_and_rewrite_impl ~specs ~filename = load_impl ~specs ~filename ~path:filename
+let parse_and_rewrite_intf ~specs ~filename = load_intf ~specs ~filename ~path:filename
 
 module Prepared = struct
   module Files = Map.Make (String)
@@ -139,11 +142,11 @@ module Prepared = struct
         let* trees = acc in
         if Files.mem filename trees then Ok trees
         else if Filename.check_suffix filename ".mli" then
-          let+ ast = parse_and_rewrite_intf ~specs ~filename:(source_path filename) in
+          let+ ast = load_intf ~specs ~filename:(source_path filename) ~path:filename in
           if dump_source then Format.eprintf "%a@." Pprintast.signature ast;
           Files.add filename (Interface ast) trees
         else
-          let+ ast = parse_and_rewrite_impl ~specs ~filename:(source_path filename) in
+          let+ ast = load_impl ~specs ~filename:(source_path filename) ~path:filename in
           if dump_source then Format.eprintf "%a@." Pprintast.structure ast;
           Files.add filename (Implementation ast) trees) (Ok empty) files
 

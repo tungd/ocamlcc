@@ -1,5 +1,7 @@
 type error = { msg : string }
 
+val error_msg : exn -> string
+
 module Implementation : sig
   type t = {
     lambda : Lambda.program;

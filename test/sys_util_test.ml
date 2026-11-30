@@ -22,3 +22,9 @@ let () =
       let read path = In_channel.with_open_bin path In_channel.input_all in
       assert (read original = "first\000artifact");
       assert (read file = "second\000artifact"))
+
+let () =
+  match Sys_util.run_cmd ~verbose:false "/bin/sh"
+          ["-c"; "echo rewriter-stderr >&2; kill -TERM $$"] with
+  | Error msg -> assert (String.ends_with ~suffix:": rewriter-stderr" msg)
+  | Ok () -> failwith "expected a signal failure"
