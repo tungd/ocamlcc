@@ -57,6 +57,8 @@ type cli_opts = {
   extra_cflags : string list;
   extra_ldflags : string list;
   verbose : bool;
+  ppx : Ppx.spec list;
+  dump_source : bool;
 }
 
 let default_opts =
@@ -92,7 +94,9 @@ let default_opts =
     no_cache = false;
     extra_cflags = [];
     extra_ldflags = [];
-    verbose = false }
+    verbose = false;
+    ppx = [];
+    dump_source = false }
 
 let parse_opts args =
   let rec go opts = function
@@ -102,12 +106,18 @@ let parse_opts args =
             include_dirs = List.rev opts.include_dirs;
             open_modules = List.rev opts.open_modules;
             inputs = List.rev opts.inputs;
+            ppx = List.rev opts.ppx;
             extra_cflags = List.rev opts.extra_cflags;
             extra_ldflags = List.rev opts.extra_ldflags }
     | "-I" :: dir :: rest ->
         go { opts with include_dirs = dir :: opts.include_dirs } rest
     | ("-open" | "--open") :: m :: rest ->
         go { opts with open_modules = m :: opts.open_modules } rest
+    | ("-ppx" | "--ppx") :: cmd :: rest ->
+        (match Ppx.parse_command cmd with
+        | Ok spec -> go { opts with ppx = spec :: opts.ppx } rest
+        | Error _ as error -> error)
+    | ("-dsource" | "--dsource") :: rest -> go { opts with dump_source = true } rest
     | "--nostdlib" :: rest -> go { opts with nostdlib = true } rest
     | "--nopervasives" :: rest -> go { opts with nopervasives = true } rest
     | "--no-alias-deps" :: rest -> go { opts with no_alias_deps = true } rest
@@ -176,6 +186,13 @@ let single_input opts =
   | [ f ] -> Some f
   | _ -> None
 
+let prepare_source opts parse print filename =
+  if opts.ppx = [] && not opts.dump_source then Ok None
+  else
+    Result.map (fun ast ->
+      if opts.dump_source then Format.eprintf "%a@." print ast;
+      Some ast) (parse ~specs:opts.ppx ~filename)
+
 let compile opts =
   let target = Target.resolve (Option.value opts.target ~default:"host") in
   match single_input opts, target with
@@ -218,7 +235,11 @@ let compile opts =
           target; mode = opts.mode; debug_info;
           emit_entry = not opts.is_mod }
       in
-      match Pipeline.compile_file request with
+      match
+        let open Sys_util.Result_syntax in
+        let* ast = prepare_source opts Ppx.parse_and_rewrite_impl Pprintast.structure file in
+        Pipeline.compile_file ?ast request
+      with
       | Ok { ssa; exports; _ } ->
           (try
              if opts.emit_opt then begin
@@ -276,7 +297,11 @@ let compile_mli opts =
           no_alias_deps = opts.no_alias_deps; nolabels = opts.nolabels;
           open_modules = opts.open_modules }
       in
-      match Pipeline.compile_interface_file request with
+      match
+        let open Sys_util.Result_syntax in
+        let* ast = prepare_source opts Ppx.parse_and_rewrite_intf Pprintast.signature file in
+        Pipeline.compile_interface_file ?ast request
+      with
       | Ok _ -> 0
       | Error msg ->
           prerr_endline ("occ: error: " ^ msg);

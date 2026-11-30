@@ -46,7 +46,7 @@ module Output = struct
   }
 end
 
-let compile_source (request : Request.t) source =
+let compile_source ?ast (request : Request.t) source =
   let open Sys_util.Result_syntax in
   let { Request.filename; modname; include_dirs; hidden_include_dirs; stdlib_dir; output_prefix;
         emit_cmi; nopervasives; nostdlib; no_alias_deps; nolabels; open_modules;
@@ -56,7 +56,7 @@ let compile_source (request : Request.t) source =
   in
   let optimize = Build_mode.optimize mode in
   let* implementation =
-    Frontend.compile_unit ~include_dirs ~hidden_include_dirs ?output_prefix ~emit_cmi ~nopervasives
+    Frontend.compile_unit ?ast ~include_dirs ~hidden_include_dirs ?output_prefix ~emit_cmi ~nopervasives
       ~nostdlib ~no_alias_deps ~nolabels ~open_modules
       ~resolve_imports:(Option.is_some summaries) ~filename ~modname source
     |> Result.map_error (fun { Frontend.msg } -> msg)
@@ -100,17 +100,17 @@ let compile_source (request : Request.t) source =
 let read_source filename =
   try Ok (Sys_util.read_file filename) with Sys_error msg -> Error msg
 
-let compile_file (request : Request.t) =
+let compile_file ?ast (request : Request.t) =
   let open Sys_util.Result_syntax in
-  let* source = read_source request.filename in
-  compile_source request source
+  let* source = if Option.is_some ast then Ok "" else read_source request.filename in
+  compile_source ?ast request source
 
-let compile_interface_file (request : Request.t) =
+let compile_interface_file ?ast (request : Request.t) =
   let open Sys_util.Result_syntax in
   let { Request.filename; modname; include_dirs; hidden_include_dirs; output_prefix; nopervasives;
         nostdlib; no_alias_deps; nolabels; open_modules; _ } = request
   in
-  let* source = read_source filename in
-  Frontend.compile_interface ~include_dirs ~hidden_include_dirs ?output_prefix ~nopervasives
+  let* source = if Option.is_some ast then Ok "" else read_source filename in
+  Frontend.compile_interface ?ast ~include_dirs ~hidden_include_dirs ?output_prefix ~nopervasives
     ~nostdlib ~no_alias_deps ~nolabels ~open_modules ~filename ~modname source
   |> Result.map_error (fun { Frontend.msg } -> msg)

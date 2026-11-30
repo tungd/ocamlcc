@@ -113,7 +113,7 @@ let nonsuspending_externals structure =
   iterator.structure iterator structure;
   List.sort_uniq String.compare !symbols
 
-let compile_unit ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?(emit_cmi = false)
+let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?(emit_cmi = false)
     ?(nopervasives = false) ?(nostdlib = false) ?(no_alias_deps = false)
     ?(nolabels = false) ?(open_modules = []) ~resolve_imports
     ~filename ~modname source : (Implementation.t, error) result =
@@ -121,10 +121,14 @@ let compile_unit ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?(emit
     with_flags ~include_dirs ?hidden_include_dirs ~emit_cmi ~nopervasives ~nostdlib ~no_alias_deps
       ~nolabels ~open_modules (fun () ->
         Location.input_name := filename;
-        let lexbuf = Lexing.from_string source in
-        lexbuf.Lexing.lex_curr_p <-
-          { lexbuf.Lexing.lex_curr_p with pos_fname = filename };
-        let parsetree = Parse.implementation lexbuf in
+        let parsetree =
+          match ast with
+          | Some ast -> ast
+          | None ->
+              let lexbuf = Lexing.from_string source in
+              Lexing.set_filename lexbuf filename;
+              Parse.implementation lexbuf
+        in
         let env = Compmisc.initial_env () in
         let prefix =
           Option.value ~default:(Filename.remove_extension filename)
@@ -167,7 +171,7 @@ let compile_implementation ?include_dirs ?hidden_include_dirs ?output_prefix ?em
     ~filename ~modname source
   |> Result.map (fun (unit : Implementation.t) -> unit.lambda)
 
-let compile_interface ?(include_dirs = []) ?hidden_include_dirs ?output_prefix
+let compile_interface ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix
     ?(nopervasives = false) ?(nostdlib = false) ?(no_alias_deps = false)
     ?(nolabels = false) ?(open_modules = []) ~filename ~modname source :
     (string, error) result =
@@ -176,10 +180,14 @@ let compile_interface ?(include_dirs = []) ?hidden_include_dirs ?output_prefix
     with_flags ~include_dirs ?hidden_include_dirs ~emit_cmi:true ~nopervasives ~nostdlib
       ~no_alias_deps ~nolabels ~open_modules (fun () ->
         Location.input_name := filename;
-        let lexbuf = Lexing.from_string source in
-        lexbuf.Lexing.lex_curr_p <-
-          { lexbuf.Lexing.lex_curr_p with pos_fname = filename };
-        let parsetree = Parse.interface lexbuf in
+        let parsetree =
+          match ast with
+          | Some ast -> ast
+          | None ->
+              let lexbuf = Lexing.from_string source in
+              Lexing.set_filename lexbuf filename;
+              Parse.interface lexbuf
+        in
         let env = Compmisc.initial_env () in
         let prefix =
           Option.value ~default:(Filename.remove_extension filename)

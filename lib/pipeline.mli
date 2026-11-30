@@ -37,12 +37,12 @@ module Output : sig
   }
 end
 
-val compile_source : Request.t -> string -> (Output.t, string) result
+val compile_source : ?ast:Parsetree.structure -> Request.t -> string -> (Output.t, string) result
 (** Compile an in-memory OCaml implementation. The output includes its emitted
     or selected CMI, when present, and the requested cross-unit facts. *)
 
-val compile_file : Request.t -> (Output.t, string) result
+val compile_file : ?ast:Parsetree.structure -> Request.t -> (Output.t, string) result
 (** Read and compile an OCaml implementation file. *)
 
-val compile_interface_file : Request.t -> (string, string) result
+val compile_interface_file : ?ast:Parsetree.signature -> Request.t -> (string, string) result
 (** Compile an OCaml interface file and return the path to its CMI. *)

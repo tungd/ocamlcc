@@ -39,6 +39,7 @@ OCAMLCC_MODULES: list[tuple[str, bool, bool]] = [
     ("qbe_il", True, True),
     ("ccalls", True, True),
     ("builtins", True, True),
+    ("ppx", True, True),
     ("frontend", True, True),
     ("bounds", True, True),
     ("anf_ir", True, True),

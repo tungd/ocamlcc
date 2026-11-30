@@ -10,6 +10,7 @@ module Implementation : sig
 end
 
 val compile_unit :
+  ?ast:Parsetree.structure ->
   ?include_dirs:string list ->
   ?hidden_include_dirs:string list ->
   ?output_prefix:string ->
@@ -45,6 +46,7 @@ val compile_implementation :
     the capitalised module name implied by [filename]. *)
 
 val compile_interface :
+  ?ast:Parsetree.signature ->
   ?include_dirs:string list ->
   ?hidden_include_dirs:string list ->
   ?output_prefix:string ->
