@@ -6,7 +6,7 @@ tags: [bootstrap, self-hosting, compiler-libs, runtime]
 status: draft
 generated:
   by: codex/1
-  at: 2026-11-28
+  at: 2026-11-30T04:30:34Z
 sources:
   - id: compiler-stubs
     resource: ../bootstrap/stubs/compiler_stubs.c
@@ -14,6 +14,9 @@ sources:
   - id: bootstrap-unix
     resource: ../bootstrap/unix/unix.ml
     title: Minimal Unix compatibility shim for self-hosted driver
+  - id: bootstrap-ocpkg
+    resource: ../tools/bootstrap-ocpkg.py
+    title: Native ocpkg built with the Stage 2 compiler
   - id: fetch-compiler-libs
     resource: ../tools/fetch-ocaml-compiler-libs.py
     title: On-demand SHA-256-pinned OCaml 5.5.0 compiler-libs.common fetcher
@@ -42,10 +45,18 @@ tracing GC):
    `ocamlcc`'s own left-to-right semantics.
 3. **Stage 2** — `stage1` compiles the same sources into `stage2/`.
 4. **Stage 3 & fixed point (`ninja -j1 bootstrap`)** — `stage2` compiles the
-   same modules into `stage3/`, verifies **438/438 bit-for-bit `.ssa` and
+   same modules into `stage3/`, verifies **440/440 bit-for-bit `.ssa` and
    `.s` equality** between `stage2` and `stage3`, and validates the Stage 2
    compiler across `hello`, `fib`, `closures`, `exn`, `mod_main`, `fiber_test`,
    `fiber_io`, `primitives_test`, `bindgen`, and ASan checks.
+
+# Native package tool
+
+`ninja -j1 bootstrap_ocpkg` uses Stage 2 `occ` to build the sibling
+`build/bootstrap/stage2/ocpkg`. It links the ARC Unix port and the
+native libcurl and file-stat adapters. `test_ppx_bootstrap` exercises
+binary AST exchange and package preprocessing with these two
+executables.[^bootstrap-ocpkg]
 
 # Native compiler stack use
 
@@ -96,3 +107,5 @@ The bootstrap source order includes `Sys_util` and builds `Bounds`,
 converter. `Arc_analysis` and `Arc_views` then build before the ownership
 transformer. `Target` precedes `Codegen_ctx` and `Codegen_apply` so
 native tail calls use the selected backend's argument register limit.
+
+[^bootstrap-ocpkg]: Stage 2 package-tool build inputs and link recipe.

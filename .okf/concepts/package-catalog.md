@@ -4,7 +4,7 @@ title: Native package catalog and workspace builder
 description: Pinned package metadata, verified vendoring, offline incremental compilation, and the Crunch integration.
 status: draft
 tags: [packages, supply-chain, build-cache, compatibility]
-generated: { by: codex/1, at: 2026-11-27T12:05:56Z }
+generated: { by: codex/1, at: 2026-11-30T04:12:26Z }
 sources:
   - id: user-design
     resource: conversation:ocamlcc-package-companion-2026-11-18
@@ -60,6 +60,13 @@ ARC Unix descriptor package, and Astring, Base64, Bytesrw, Cmdliner, Fmt, Jsonm,
 Jsont, Logs, Ptime, Re, Tyxml, and Uutf. [ARC Unix compatibility](/concepts/stdlib-compatibility.md#posix-unix-compatibility)
 Package names, relative paths, compilation inputs, and SHA-256 values are
 validated before they enter the parsed model.
+
+# Host PPX packages
+
+[Native PPX](/concepts/native-ppx.md) adds `kind ppx` path packages, `ppx`
+consumer directives, and catalog rewriter recipes. Locks include the
+rewriter closure and `ocpkg` compiles it into a reusable host executable.
+Applications declare their generated-code runtime packages explicitly.
 
 # Dispatch queues on macOS
 

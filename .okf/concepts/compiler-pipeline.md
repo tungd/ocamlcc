@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-11-28T10:59:06Z
+  at: 2026-11-30T04:12:26Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -71,6 +71,10 @@ The pipeline has four stages[^design-doc]:
    generation and xcframework/AAR packaging.
 
 # Compilation requests
+
+[Native PPX](/concepts/native-ppx.md) expands implementations and interfaces
+before dependency scanning. The frontend can typecheck the prepared tree
+with the original source locations.
 
 `Pipeline.Request.t` holds the per-unit source, compiler options, `Build_mode.t`
 (`Release` default or `Debug`), `debug_info` toggle (`-g`), and import inputs.

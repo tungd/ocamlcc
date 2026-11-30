@@ -6,7 +6,7 @@ tags: [build, ninja, ocamlopt, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-11-23
+  at: 2026-11-30T04:30:34Z
 sources:
   - id: build-ninja
     resource: ../build.ninja
@@ -41,7 +41,9 @@ test executables live under `build/host/`.
 `ninja smoke` builds and runs `build/hello`. `ninja test` runs the host
 OCaml suites, native examples, and `ocpkg` integration tests. Use
 `ninja test_host` for the compiler and driver suites and `ninja asan_test`
-for sanitizer checks. `.github/workflows/ci.yml` runs the
+for sanitizer checks. `ninja test_ppx_bootstrap` exercises
+[native PPX](/concepts/native-ppx.md) with the Stage 2 compiler and
+package tool. `.github/workflows/ci.yml` runs the
 compiler and runtime suites on both Linux (epoll) and macOS (kqueue).
 The Linux job installs the libcurl development headers, `pkg-config`, and
 Python 3. Both jobs run `ninja -j1 dist_smoke ocpkg_catalog` to verify
