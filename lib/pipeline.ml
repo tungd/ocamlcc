@@ -46,7 +46,7 @@ module Output = struct
   }
 end
 
-let compile_source ?ast (request : Request.t) source =
+let compile_source_with_input ?ast ?input (request : Request.t) source =
   let open Sys_util.Result_syntax in
   let { Request.filename; modname; include_dirs; hidden_include_dirs; stdlib_dir; output_prefix;
         emit_cmi; nopervasives; nostdlib; no_alias_deps; nolabels; open_modules;
@@ -58,7 +58,7 @@ let compile_source ?ast (request : Request.t) source =
   let* implementation =
     Frontend.compile_unit ?ast ~include_dirs ~hidden_include_dirs ?output_prefix ~emit_cmi ~nopervasives
       ~nostdlib ~no_alias_deps ~nolabels ~open_modules
-      ~resolve_imports:(Option.is_some summaries) ~filename ~modname source
+      ~resolve_imports:(Option.is_some summaries) ?source_file:input ~filename ~modname source
     |> Result.map_error (fun { Frontend.msg } -> msg)
   in
   let { Frontend.Implementation.lambda; cmis; interface; nonsuspending_externals } = implementation in
@@ -97,20 +97,24 @@ let compile_source ?ast (request : Request.t) source =
   in
   Ok { Output.ssa; interface; exports }
 
+let compile_source ?ast request source = compile_source_with_input ?ast request source
+
 let read_source filename =
   try Ok (Sys_util.read_file filename) with Sys_error msg -> Error msg
 
-let compile_file ?ast (request : Request.t) =
+let compile_file ?ast ?input (request : Request.t) =
   let open Sys_util.Result_syntax in
-  let* source = if Option.is_some ast then Ok "" else read_source request.filename in
-  compile_source ?ast request source
+  let* source = if Option.is_some ast then Ok ""
+    else read_source (Option.value ~default:request.filename input) in
+  compile_source_with_input ?ast ?input request source
 
-let compile_interface_file ?ast (request : Request.t) =
+let compile_interface_file ?ast ?input (request : Request.t) =
   let open Sys_util.Result_syntax in
   let { Request.filename; modname; include_dirs; hidden_include_dirs; output_prefix; nopervasives;
         nostdlib; no_alias_deps; nolabels; open_modules; _ } = request
   in
-  let* source = if Option.is_some ast then Ok "" else read_source filename in
+  let* source = if Option.is_some ast then Ok ""
+    else read_source (Option.value ~default:filename input) in
   Frontend.compile_interface ?ast ~include_dirs ~hidden_include_dirs ?output_prefix ~nopervasives
     ~nostdlib ~no_alias_deps ~nolabels ~open_modules ~filename ~modname source
   |> Result.map_error (fun { Frontend.msg } -> msg)

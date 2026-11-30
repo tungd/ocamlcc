@@ -116,7 +116,8 @@ let nonsuspending_externals structure =
 let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?(emit_cmi = false)
     ?(nopervasives = false) ?(nostdlib = false) ?(no_alias_deps = false)
     ?(nolabels = false) ?(open_modules = []) ~resolve_imports
-    ~filename ~modname source : (Implementation.t, error) result =
+    ?source_file ~filename ~modname source : (Implementation.t, error) result =
+  let source_file = Option.value ~default:filename source_file in
   try
     with_flags ~include_dirs ?hidden_include_dirs ~emit_cmi ~nopervasives ~nostdlib ~no_alias_deps
       ~nolabels ~open_modules (fun () ->
@@ -134,7 +135,7 @@ let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?
           Option.value ~default:(Filename.remove_extension filename)
             output_prefix
         in
-        let unit_info = Unit_info.make ~source_file:filename Impl prefix in
+        let unit_info = Unit_info.make ~source_file Impl prefix in
         let impl = Typemod.type_implementation unit_info env parsetree in
         let program =
           Translmod.transl_implementation modname
@@ -146,7 +147,7 @@ let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?
           | exception Not_found -> None
         in
         let interface =
-          if Sys.file_exists (Filename.remove_extension filename ^ ".mli") then
+          if Sys.file_exists (Filename.remove_extension source_file ^ ".mli") then
             find_cmi modname
           else if emit_cmi then
             let path = Unit_info.Artifact.filename (Unit_info.cmi unit_info) in

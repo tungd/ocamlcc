@@ -67,19 +67,19 @@ let read_ast : type a. a syntax -> string -> a = fun syntax path ->
     let (_ : string) = Marshal.from_channel input in
     Marshal.from_channel input)
 
+let protect filename label f =
+  try f () with
+  | Sys_error msg | Failure msg -> Error (filename ^ ": " ^ label ^ ": " ^ msg)
+  | End_of_file -> Error (filename ^ ": " ^ label ^ ": truncated OCaml AST")
+  | Unix.Unix_error (code, op, path) ->
+      Error (Printf.sprintf "%s: %s: %s %s: %s"
+               filename label op path (Unix.error_message code))
+
 let rewrite syntax ~specs ~filename ast =
   match specs with
   | [] -> Ok ast
   | _ ->
-      let protect label f =
-        try f () with
-        | Sys_error msg | Failure msg -> Error (filename ^ ": " ^ label ^ ": " ^ msg)
-        | End_of_file -> Error (filename ^ ": " ^ label ^ ": truncated OCaml AST")
-        | Unix.Unix_error (code, op, path) ->
-            Error (Printf.sprintf "%s: %s: %s %s: %s"
-                     filename label op path (Unix.error_message code))
-      in
-      protect "PPX" (fun () ->
+      protect filename "PPX" (fun () ->
         let dir = Filename.temp_dir "occ-ppx-" "" in
         Fun.protect ~finally:(fun () -> Sys_util.rm_rf dir) (fun () ->
           let initial = Filename.concat dir "input.ast" in
@@ -95,7 +95,7 @@ let rewrite syntax ~specs ~filename ast =
                   |> Result.map_error (fun msg -> filename ^ ": " ^ label ^ ": " ^ msg)
                 in
                 match rest with
-                | [] -> protect label (fun () -> Ok (drop_context syntax (read_ast syntax output)))
+                | [] -> protect filename label (fun () -> Ok (drop_context syntax (read_ast syntax output)))
                 | _ -> run output (index + 1) rest
           in
           run initial 0 specs))
@@ -135,20 +135,49 @@ module Prepared = struct
 
   let empty = Files.empty
 
-  let load ?(source_path = Fun.id) ~specs ~dump_source files =
+  type cache = { store : string; hasher : Build_cache.hasher; recipe : (string * string) list }
+
+  let load_syntax : type a. a syntax -> specs:spec list -> filename:string -> path:string -> (a, string) result = function
+    | Impl -> load_impl
+    | Intf -> load_intf
+
+  let load_ast : type a. cache option -> a syntax -> specs:spec list -> filename:string -> path:string -> (a, string) result =
+    fun cache syntax ~specs ~filename ~path ->
+      match cache with
+      | None -> load_syntax syntax ~specs ~filename ~path
+      | Some { store; hasher; recipe } ->
+          let* digest = Sha256.file path in
+          let key = Build_cache.key
+            (["ppx_ast", "1"; "kind", magic syntax; "source_path", filename;
+              "source", Sha256.to_hex digest] @ recipe) in
+          let artifact dir = Filename.concat dir "rewritten.ast" in
+          let* entry = Build_cache.ensure ~hasher ~store ~key (fun dir ->
+            let+ ast = load_syntax syntax ~specs ~filename ~path in
+            write_ast syntax ~filename (artifact dir) ast) in
+          protect filename "PPX cache" (fun () -> Ok (read_ast syntax (artifact entry.directory)))
+
+  let load_files ?(source_path = Fun.id) ?cache ~specs ~dump_source files =
     if specs = [] && not dump_source then Ok empty
     else
       List.fold_left (fun acc filename ->
         let* trees = acc in
         if Files.mem filename trees then Ok trees
         else if Filename.check_suffix filename ".mli" then
-          let+ ast = load_intf ~specs ~filename:(source_path filename) ~path:filename in
+          let+ ast = load_ast cache Intf ~specs ~filename:(source_path filename) ~path:filename in
           if dump_source then Format.eprintf "%a@." Pprintast.signature ast;
           Files.add filename (Interface ast) trees
         else
-          let+ ast = load_impl ~specs ~filename:(source_path filename) ~path:filename in
+          let+ ast = load_ast cache Impl ~specs ~filename:(source_path filename) ~path:filename in
           if dump_source then Format.eprintf "%a@." Pprintast.structure ast;
           Files.add filename (Implementation ast) trees) (Ok empty) files
+
+  let load ?source_path ~specs ~dump_source files =
+    load_files ?source_path ~specs ~dump_source files
+
+  let load_cached ?source_path ~store ~hasher ~driver_digest spec files =
+    let recipe = ["driver", Sha256.to_hex driver_digest; "cwd", Sys.getcwd ()]
+      @ List.map (fun arg -> "arg", arg) spec.args in
+    load_files ?source_path ~cache:{ store; hasher; recipe } ~specs:[spec] ~dump_source:false files
 
   let implementation trees filename =
     match Files.find_opt filename trees with

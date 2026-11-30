@@ -311,7 +311,7 @@ let path_pkg_fingerprint_key ~tools ~scope ~rewriter (pkg : Pkg_project.path_pac
     | [] -> Ok (List.rev acc)
     | (rel_name, disk_path) :: rest ->
         let* d = hasher disk_path in
-        digest_pairs (("file:" ^ rel_name, Sha256.to_hex d) :: acc) rest
+        digest_pairs (("file:" ^ rel_name, Sha256.to_hex d) :: ("source_path", disk_path) :: acc) rest
   in
   let rec digest_objs acc = function
     | [] -> Ok (List.rev acc)
@@ -404,7 +404,12 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
                 mkdir_p (Filename.dirname target);
                 write_file target (read_file disk_source);
                 target, disk_source) staged_pairs in
-            let source_path path = Option.value ~default:path (List.assoc_opt path files) in
+            let source_path path =
+              match List.assoc_opt path files, source with
+              | Some original, _ -> original
+              | None, Path_pkg pkg -> Filename.concat pkg.path_root ("aliases/" ^ Filename.basename path)
+              | None, Vendored _ -> path
+            in
             let files = List.map fst files in
             let sources = module_sources files in
             let c_sources = native_sources files in
@@ -412,10 +417,14 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
               | Vendored _ -> dep_cflags source
               | Path_pkg _ -> ("-I" ^ staging) :: dep_cflags source
             in
+            let cache = match source with
+              | Vendored _ -> None
+              | Path_pkg _ -> Some (Filename.concat tools.cache "path-unit")
+            in
             report (Pkg_compiling (List.length sources + List.length c_sources));
             let* output =
               Pkg_compile.compile ~tools ~scope ~wrapping:(dep_wrapping source) ~exports:(dep_exports source)
-                ?rewriter ~source_path ~cflags:extra_cflags ~held
+                ?cache ?rewriter ~source_path ~cflags:extra_cflags ~held
                 ~on_event:(fun total ev -> report (Pkg_unit (total, ev)))
                 ~sources ~c_sources ~directory ()
             in

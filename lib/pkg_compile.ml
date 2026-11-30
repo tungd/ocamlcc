@@ -83,7 +83,7 @@ let copy_artifacts source destination =
 let fingerprint_bytes label path =
   let+ sha = Sha256.file path in (label, Sha256.to_hex sha)
 
-let read_refs ~parsed ~scope available effective_name step =
+let read_refs ~parsed ~scope ~generated_aliases available effective_name step =
   let* references = Dep_graph.references ~parsed step in
   let find_interface name =
     match Names.find_opt name available with
@@ -108,20 +108,24 @@ let read_refs ~parsed ~scope available effective_name step =
           | Some interface ->
               let* file = fingerprint_bytes (name ^ ".cmi") interface in
               let sidecar = Filename.remove_extension interface ^ ".exports" in
-              let* files = if Sys.file_exists sidecar then
+              let* files = if step.kind = `Ml && Sys.file_exists sidecar then
                   let+ metadata = fingerprint_bytes (name ^ ".exports") sidecar in metadata :: file :: files
                 else Ok (file :: files) in
               let more =
                 let info = Cmi_format.read_cmi interface in
-                List.map fst info.cmi_crcs
+                (* Generated wrappers mention every module, but absent CRCs
+                   are alias targets the typechecker did not load. *)
+                let generated = List.mem name generated_aliases in
+                List.filter_map (fun (unit, crc) ->
+                  if generated && Option.is_none crc then None else Some unit) info.cmi_crcs
               in
               discover seen files (more @ rest)
   in
   discover Name_set.empty [] (step.Dep_graph.Step.modname :: references)
 
-let artifact_key ~parsed ~rewriter ~tools ~scope ~effective_name available (step : Dep_graph.Step.t) =
+let artifact_key ~parsed ~rewriter ~tools ~scope ~generated_aliases ~effective_name ~source_path available (step : Dep_graph.Step.t) =
   let* source = fingerprint_bytes "source" step.path in
-  let* imported = read_refs ~parsed ~scope available effective_name step in
+  let* imported = read_refs ~parsed ~scope ~generated_aliases available effective_name step in
   let deps =
     List.map Sha256.to_hex scope.package_keys
     |> List.sort String.compare
@@ -131,7 +135,7 @@ let artifact_key ~parsed ~rewriter ~tools ~scope ~effective_name available (step
   let role = match step.kind with `Mli -> "interface" | `Ml -> "implementation" in
   let key =
     Build_cache.key (["toolchain", Sha256.to_hex tools.Pkg_toolchain.fingerprint;
-                     "unit", unit; "role", role; "path", step.path; source]
+                     "unit", unit; "role", role; "path", source_path step.path; source]
       @ Option.fold ~none:[] ~some:Rewriter.cache_fields rewriter
       @ Ppx.Prepared.cache_fields parsed step.path
       @ deps @ List.sort compare imported)
@@ -156,7 +160,7 @@ type node =
   | C_unit of int * string
 
 let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
-    ?rewriter ?source_path ?(unit_renames = []) ?(held = false) ?on_event ~sources ~c_sources ~directory () =
+    ?rewriter ?(source_path = Fun.id) ?(unit_renames = []) ?(held = false) ?on_event ~sources ~c_sources ~directory () =
   mkdir_p directory;
   let layout, prelude, ending =
     match wrapping with
@@ -168,8 +172,14 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
     | Some renamed -> renamed
     | None -> layout.map_name step.modname
   in
-  let specs = List.map Rewriter.spec (Option.to_list rewriter) in
-  let* parsed = Ppx.Prepared.load ?source_path ~specs ~dump_source:false sources in
+  let* parsed = match rewriter with
+    | None -> Ok Ppx.Prepared.empty
+    | Some (driver : Rewriter.t) ->
+        let store = Filename.concat tools.Pkg_toolchain.cache "ppx-ast" in
+        let hasher = Digest_index.hasher tools.index in
+        Ppx.Prepared.load_cached ~source_path ~store ~hasher ~driver_digest:driver.digest
+          (Rewriter.spec driver) sources
+  in
   let* dag_groups = Dep_graph.plan_build_dag ~parsed sources in
   let alias_step path = { Dep_graph.Step.modname = Pipeline.module_name_of_file path; kind = `Ml; path } in
   let prelude_steps = List.map alias_step prelude in
@@ -193,6 +203,8 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
   let summaries = Some (Export_summary.Loader.create ~archives ~exclude_units:local_units ()) in
   let runtime_flags =
     Option.to_list (Option.map (fun dir -> "-I" ^ dir) (Target.runtime_sources None)) in
+  let unit_key = artifact_key ~parsed ~rewriter ~tools ~scope
+      ~generated_aliases:layout.closed_aliases ~effective_name ~source_path in
   let compile_unit available imports ?precomputed_key (step : Dep_graph.Step.t) =
     let modname = effective_name step in
     let output_dir = if layout.public step.modname then directory else private_dir in
@@ -202,7 +214,7 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
       let prefix = Filename.concat target_dir file_prefix in
       let generated_alias = List.mem step.modname layout.closed_aliases in
       let request =
-        { (Pipeline.Request.create ~filename:step.path ~modname) with
+        { (Pipeline.Request.create ~filename:(source_path step.path) ~modname) with
           include_dirs; hidden_include_dirs = hide_dirs; stdlib_dir = Some tools.stdlib;
           output_prefix = Some prefix; nostdlib = true; emit_cmi = not has_interface;
           emit_entry = false; no_alias_deps = layout.open_modules <> [];
@@ -211,12 +223,14 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
           target = tools.target; mode = tools.mode; debug_info = tools.debug_info;
           export_policy = Seal; summaries; imports }
       in
-      if tools.verbose then Printf.eprintf "compile %s\n%!" step.path;
+      if tools.verbose then Printf.eprintf "compile %s\n%!" request.filename;
       match step.kind with
       | `Mli ->
-          let+ _ = Pipeline.compile_interface_file ?ast:(Ppx.Prepared.interface parsed step.path) request in ()
+          let+ _ = Pipeline.compile_interface_file ~input:step.path
+            ?ast:(Ppx.Prepared.interface parsed step.path) request in ()
       | `Ml ->
-          let* output = Pipeline.compile_file ?ast:(Ppx.Prepared.implementation parsed step.path) request in
+          let* output = Pipeline.compile_file ~input:step.path
+            ?ast:(Ppx.Prepared.implementation parsed step.path) request in
           let ssa = prefix ^ ".ssa" in
           let obj = prefix ^ ".o" in
           write_file ssa output.ssa;
@@ -236,7 +250,7 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
       | Some store ->
           let* key = match precomputed_key with
             | Some key -> Ok key
-            | None -> artifact_key ~parsed ~rewriter ~tools ~scope ~effective_name available step
+            | None -> unit_key available step
           in
           let+ entry = Build_cache.ensure ~hasher:(Digest_index.hasher tools.index) ~store ~key write in
           copy_artifacts entry.directory output_dir;
@@ -301,7 +315,7 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
         let store = Option.get cache in
         let available = !available_ref in
         let imports = !imports_ref in
-        let* key = artifact_key ~parsed ~rewriter ~tools ~scope ~effective_name available step in
+        let* key = unit_key available step in
         match Build_cache.peek ~hasher:(Digest_index.hasher tools.index) ~store ~key () with
         | Some entry ->
             let modname = effective_name step in

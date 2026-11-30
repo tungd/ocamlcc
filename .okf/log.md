@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-30 (codex/1) — Reuse compiled OCaml units on path-package archive misses and cache rewritten trees for managed PPX drivers. The PPX fixture invokes the driver once after a single implementation edit. An AutoAgent debug rebuild after a comment-only edit compiled `console_widgets.ml` and eight native stubs. [Package catalog](/concepts/package-catalog.md#monorepo-path-packages) · [Native PPX rewriting](/concepts/native-ppx.md)
+
 - 2026-11-30 (codex/1) — Add binary AST rewriting and cached native host drivers for PPX. Verify Jsont deriving in implementations and interfaces, Ninja invalidation, iOS cross-build driver reuse, and the Stage 2 toolchain. The compiler bootstrap compared 440 Stage 2 and Stage 3 files with zero differences. [Native PPX rewriting](/concepts/native-ppx.md)
 
 - 2026-11-28 (codex/1) — Add register-only direct and closure tail calls, consuming closure entries, and iterative PAP and over-application dispatch. Verify bounded-stack execution in both build modes and ARC ownership across exception, fiber, and C FFI paths. The AutoAgent Cloudflare URL probe drops from 577,680 to 4,528 sampled stack bytes. [Native tail calls](/concepts/tail-calls.md)

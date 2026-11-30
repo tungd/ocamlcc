@@ -20,6 +20,9 @@ sources:
   - id: ppxlib-tests
     resource: ../tests/ocpkg/ppx_jsont.sh
     title: Native Metaquot and Jsont end-to-end verification
+  - id: incremental-tests
+    resource: ../tests/ocpkg/ppx.sh
+    title: PPX reuse across path-package edits
 ---
 
 # Compiler interface
@@ -66,6 +69,13 @@ driver digest and ordered arguments. The dependency scan fingerprints
 imports introduced by the rewritten code, and Ninja depfiles include
 the driver and local path package inputs.[^workspace]
 
+Managed `ocpkg` drivers store verified rewritten trees under
+`$OCPKG_CACHE/ppx-ast`. The key covers the source bytes and filename, AST
+kind and version, driver digest, ordered arguments, and working directory.
+After a path-package edit the dependency scan reuses the other trees. The
+incremental fixture counts each driver invocation and checks that changing
+the driver or its arguments invalidates cached results.[^protocol][^incremental-tests]
+
 # Catalog ports
 
 The default snapshot pins `ppxlib` 0.38.0 with OCaml 5.5 AST migration,
@@ -101,3 +111,4 @@ locations in deriver errors.[^ppxlib-tests]
 [^workspace]: Driver synthesis and selection, build cache, and source inputs.
 [^catalog]: Locked source and dependency recipes for the host drivers.
 [^ppxlib-tests]: Jsont round trip and build diagnostics.
+[^incremental-tests]: Driver invocation count, source and argument changes, and Ninja depfiles.

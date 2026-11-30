@@ -75,11 +75,18 @@ cat > libs/lib_a/overridden.ml <<'ML'
 let value = 999
 ML
 cat > libs/lib_a/gen/overridden.ml <<'ML'
+type t = int
 let value = 20
+let[@inline] step n = n + 1
 ML
 cat > libs/lib_a/a.ml <<'ML'
 let answer () = Lib_b.B.total () + Overridden.value + Json_one.offset
 ML
+printf 'val answer : unit -> Overridden.t\n' > libs/lib_a/a.mli
+cat > libs/lib_a/unrelated.ml <<'ML'
+let label = "keep this unit cached"
+ML
+printf 'val label : string\n' > libs/lib_a/unrelated.mli
 cat > libs/lib_a/tests/main.ml <<'ML'
 let () = assert (A.answer () = 36)
 ML
@@ -142,23 +149,51 @@ if grep -q "Built lib_a\|Built lib_b" "$build2_log"; then
     exit 1
 fi
 
-# 3. Live edit inside transitive path package (header & ML) without re-running tidy or vendor
+# 3. A live edit to one unit still reuses unrelated units in the same archive.
+cat > libs/lib_a/gen/overridden.ml <<'ML'
+type t = int
+let value = 30
+let new_export = true
+let[@inline] step n = n + 1
+ML
+edit_log="$scratch/edit.log"
+(cd app2 && "$runner" build -v -j 1 -o "$scratch/app2.exe" > "$edit_log" 2>&1) || { cat "$edit_log" >&2; exit 1; }
+test "$("$scratch/app2.exe")" = "app2=46"
+grep -q '^compile .*/overridden\.ml$' "$edit_log"
+if grep -q '^compile .*/unrelated\.ml$' "$edit_log"; then
+    echo 'a path package edit recompiled an unrelated unit' >&2
+    cat "$edit_log" >&2
+    exit 1
+fi
+
+# 4. An optimization-only change does not invalidate a dependent interface.
+sed 's/n + 1/n + 2/' libs/lib_a/gen/overridden.ml > libs/lib_a/gen/edited.ml.tmp
+mv libs/lib_a/gen/edited.ml.tmp libs/lib_a/gen/overridden.ml
+(cd app2 && "$runner" build -v -j 1 -o "$scratch/app2.exe" > "$edit_log" 2>&1) || { cat "$edit_log" >&2; exit 1; }
+test "$("$scratch/app2.exe")" = "app2=46"
+grep -q '^compile .*/overridden\.ml$' "$edit_log"
+if grep -q '^compile .*/a\.mli$' "$edit_log"; then
+    echo 'an optimization-only change recompiled a dependent interface' >&2
+    cat "$edit_log" >&2
+    exit 1
+fi
+
+# 5. Live edit inside a transitive path package without re-running tidy or vendor.
 cat > libs/lib_b/sub/c_val.h <<'H'
 #define LIB_B_CVAL 8
 H
-cat > libs/lib_a/gen/overridden.ml <<'ML'
-let value = 30
-ML
 out1_updated=$(cd app1 && "$runner" run)
 # base(10) + c_val(8) + value(30) + json_one(1) = 49
 test "$out1_updated" = "49"
 
-# 4. Run library test target directly via ocpkg build --test (2-arg test without source_dir)
+# 6. Run library test target directly via ocpkg build --test (2-arg test without source_dir).
 cat > libs/lib_b/sub/c_val.h <<'H'
 #define LIB_B_CVAL 5
 H
 cat > libs/lib_a/gen/overridden.ml <<'ML'
+type t = int
 let value = 20
+let[@inline] step n = n + 1
 ML
 cat > libs/lib_a/ocpkg.mod <<'MOD'
 module lib_a
@@ -175,5 +210,15 @@ MOD
 (cd libs/lib_a && "$runner" tidy && "$runner" vendor --offline && "$runner" build --test check --depfile "$scratch/lib_a_test.d" -o "$scratch/lib_a_test.exe")
 "$scratch/lib_a_test.exe"
 grep -q "lib_b/sub/c_val.h" "$scratch/lib_a_test.d"
+
+# An implementation from an overlay still has to match the selected interface.
+printf 'type t = int\nval value : int\n' > libs/lib_a/overridden.mli
+printf 'type t = int\nlet value = "wrong type"\n' > libs/lib_a/gen/overridden.ml
+mismatch_log="$scratch/interface-mismatch.log"
+if (cd app1 && "$runner" build -j 1 -o "$scratch/mismatch.exe" > "$mismatch_log" 2>&1); then
+    echo 'an overlay implementation bypassed its interface' >&2
+    exit 1
+fi
+grep -q 'does not match the interface' "$mismatch_log" || { cat "$mismatch_log" >&2; exit 1; }
 
 echo "monorepo path packages: PASS"

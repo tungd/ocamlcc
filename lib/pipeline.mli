@@ -41,8 +41,9 @@ val compile_source : ?ast:Parsetree.structure -> Request.t -> string -> (Output.
 (** Compile an in-memory OCaml implementation. The output includes its emitted
     or selected CMI, when present, and the requested cross-unit facts. *)
 
-val compile_file : ?ast:Parsetree.structure -> Request.t -> (Output.t, string) result
-(** Read and compile an OCaml implementation file. *)
+val compile_file : ?ast:Parsetree.structure -> ?input:string -> Request.t -> (Output.t, string) result
+(** Read and compile an implementation. [input] overrides the disk path while
+    the request filename remains its source location. *)
 
-val compile_interface_file : ?ast:Parsetree.signature -> Request.t -> (string, string) result
-(** Compile an OCaml interface file and return the path to its CMI. *)
+val compile_interface_file : ?ast:Parsetree.signature -> ?input:string -> Request.t -> (string, string) result
+(** Compile an interface with the same source location rules and return its CMI. *)

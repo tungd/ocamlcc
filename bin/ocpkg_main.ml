@@ -180,7 +180,7 @@ let run = function
   | ["clean"] -> with_project (fun workspace -> clean (Filename.concat workspace.root ".ocpkg") ["bin"; "cache"])
   | ["clean"; "--global"] ->
       let* cache = Pkg_project.cache_dir () in
-      clean cache ["pkg"; "stdlib"; "runtime"; "stat-index"; "archives"; "occ-unit"; "occ-obj"; "occ-c"]
+      clean cache ["pkg"; "path-unit"; "ppx-ast"; "stdlib"; "runtime"; "stat-index"; "archives"; "occ-unit"; "occ-obj"; "occ-c"]
   | ["version"] | ["--version"] -> print_endline ("ocpkg " ^ Ocpkg_version.value); Ok ()
   | ["vendor"] -> with_project (fun workspace -> vendor workspace ~offline:false)
   | ["vendor"; "--offline"] -> with_project (fun workspace -> vendor workspace ~offline:true)

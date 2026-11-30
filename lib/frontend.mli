@@ -23,12 +23,14 @@ val compile_unit :
   ?nolabels:bool ->
   ?open_modules:string list ->
   resolve_imports:bool ->
+  ?source_file:string ->
   filename:string ->
   modname:string ->
   string ->
   (Implementation.t, error) result
 (** Return Lambda and its interface. [resolve_imports] also records the
-    interfaces loaded by the typechecker. *)
+    interfaces loaded by the typechecker. [source_file] can select the disk
+    path for the companion interface while [filename] holds source locations. *)
 
 val compile_implementation :
   ?ast:Parsetree.structure ->

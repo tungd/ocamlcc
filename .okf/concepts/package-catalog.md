@@ -232,7 +232,22 @@ Manifests (`ocpkg.mod`) support local workspace packages and monorepo graphs via
 
 `Pkg_vendor` unions `require` constraints across the root manifest and every reachable path package before locking into `ocpkg.lock`. Path package edges are recorded as `path <name> => <rel_dir>` in `ocpkg.lock` without hashing live source trees into the lock, and `Pkg_project.tidy` updates the lock without rewriting `ocpkg.mod`, allowing source edits inside path packages to rebuild directly with `ocpkg build` without re-running `tidy` or `vendor`.
 
-`Workspace` hashes live path-package inputs via `Build_cache` using sorted transitive `package_keys` and canonicalized toolchain paths (`Target` + `Pkg_toolchain`), omitting the caller workspace root so sibling binaries and test suites share compiled package archives in `$OCPKG_CACHE/pkg`. `ocpkg build` also accepts `--test <name>`, `--ldflag <flag>`, and `--depfile <path>` (Ninja GCC depfiles), and renames colliding executable entrypoints to `Ocpkg_entry`.
+`Workspace` hashes path-package inputs, source locations, transitive package
+keys, and the toolchain. Sibling binaries and test suites that build the same
+sources share archives in `$OCPKG_CACHE/pkg`. When an archive misses, OCaml
+implementations, interfaces, and generated wrappers can reuse compiled units in
+`$OCPKG_CACHE/path-unit`. The cache uses the original source filename with the
+staged file's bytes, so a temporary directory's name does not invalidate a unit.
+Typechecking uses the staged file to find its companion interface, including
+when an overlay supplies one of the pair. Imported interfaces enter every
+unit key, and compiled implementations also key on optimization metadata.
+Generated wrapper references with absent CRCs
+are skipped because they record aliases to units the typechecker did not load.
+Native C and Objective-C objects are compiled on an archive miss.
+
+`ocpkg build` also accepts `--test <name>`, `--ldflag <flag>`, and
+`--depfile <path>` (Ninja GCC depfiles). It renames colliding executable
+entrypoints to `Ocpkg_entry`.
 
 # Parallel builds and progress
 
