@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-11-30 (codex/1) — Set an 8 MiB minimum for native OCaml worker stacks when pthread attributes support it. Cover a 12,000-call non-tail recursion on a worker in `ocpkg_threads`. [Systhread stack size](/concepts/stdlib-compatibility.md#systhread-stack-size)
+
 - 2026-11-30 (codex/1) — Reuse compiled OCaml units on path-package archive misses and cache rewritten trees for managed PPX drivers. The PPX fixture invokes the driver once after a single implementation edit. An AutoAgent debug rebuild after a comment-only edit compiled `console_widgets.ml` and eight native stubs. [Package catalog](/concepts/package-catalog.md#monorepo-path-packages) · [Native PPX rewriting](/concepts/native-ppx.md)
 
 - 2026-11-30 (codex/1) — Add binary AST rewriting and cached native host drivers for PPX. Verify Jsont deriving in implementations and interfaces, Ninja invalidation, iOS cross-build driver reuse, and the Stage 2 toolchain. The compiler bootstrap compared 440 Stage 2 and Stage 3 files with zero differences. [Native PPX rewriting](/concepts/native-ppx.md)

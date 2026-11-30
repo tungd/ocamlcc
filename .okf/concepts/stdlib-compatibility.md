@@ -36,6 +36,12 @@ sources:
     resource: stdlib/camlinternalBulkOps.ml
   - id: runtime-tests
     resource: tests/stdlib_runtime.c
+  - id: systhreads
+    resource: runtime/primitives.c
+    title: Native worker thread creation
+  - id: systhreads-test
+    resource: tests/ocpkg/threads.sh
+    title: Worker thread recursion regression
 ---
 
 
@@ -364,6 +370,17 @@ All 72 interfaces and implementations compile, and all 11 API fixtures pass on s
 # After allocation-driven finalizer delivery
 
 On the same macOS arm64 toolchain, all 72 modules compile and all 119 upstream files retain their previous status. The 11 repository fixtures pass on both compilers. The finalizer fixture runs an alarm from a loop with no explicit collection, suppresses it after deletion, and catches a last-finalizer exception during tail recursion. It also passes linked against the ASan/UBSan runtime.
+
+## Systhread stack size
+
+OCaml systhreads use the native stack for their call frames. The runtime
+requests at least 8 MiB when the pthread attributes report a smaller default,
+as on macOS. Thread creation can use the platform default when the runtime
+cannot configure the attributes. The `ocpkg_threads` fixture joins a worker
+after 12,000 non-tail recursive calls and checks its result.[^systhreads][^systhreads-test]
+
+[^systhreads]: Stack attributes used by the runtime when creating OCaml workers.
+[^systhreads-test]: Package-level threading and recursion checks.
 
 ## ARC Unix local calendar conversion
 

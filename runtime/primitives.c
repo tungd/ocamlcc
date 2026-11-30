@@ -1901,7 +1901,22 @@ int64_t caml_ml_thread_spawn(int64_t fn)
     ctx->id = atomic_fetch_add_explicit(&next_thread_id, 1, memory_order_relaxed);
     int64_t block = ocamlcc_alloc_custom(ARC_CUSTOM_THREAD, (uint64_t)(uintptr_t)ctx);
     arc_retain_val(block); /* the worker's reference */
-    if (pthread_create(&ctx->tid, NULL, thread_worker, (void *)(uintptr_t)block) != 0) {
+    /* Match the 8 MiB main-thread stack on hosts (e.g. macOS) whose default
+     * pthread stack is only 512 KiB, since OCaml frames run on the C stack. */
+    pthread_attr_t attr;
+    pthread_attr_t *attr_ptr = NULL;
+    if (pthread_attr_init(&attr) == 0) {
+        size_t stack_sz = 0;
+        const size_t min_stack_sz = (size_t)8u * 1024u * 1024u;
+        if (pthread_attr_getstacksize(&attr, &stack_sz) == 0 && stack_sz < min_stack_sz) {
+            (void)pthread_attr_setstacksize(&attr, min_stack_sz);
+        }
+        attr_ptr = &attr;
+    }
+    int rc = pthread_create(&ctx->tid, attr_ptr, thread_worker, (void *)(uintptr_t)block);
+    if (attr_ptr != NULL)
+        pthread_attr_destroy(attr_ptr);
+    if (rc != 0) {
         arc_release_val(block);
         arc_release_val(block);
         raise_sys_error_errno(EAGAIN);

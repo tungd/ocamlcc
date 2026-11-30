@@ -92,6 +92,15 @@ let () =
 
   (* 8. self and id *)
   Printf.printf "main-id=%d\n" (Thread.id (Thread.self ()));
+
+  (* 9. deep non-tail stack recursion (> 512 KiB macOS default pthread stack) *)
+  let rec sum_non_tail n =
+    if n <= 0 then 0 else n + Sys.opaque_identity (sum_non_tail (n - 1))
+  in
+  let deep = ref 0 in
+  let dt = Thread.create (fun () -> deep := sum_non_tail 12000) () in
+  Thread.join dt;
+  Printf.printf "deep=%d\n" !deep;
   print_endline "done"
 ML
 
@@ -108,6 +117,7 @@ exit=ok
 uncaught=Failure("caught")
 delay=ok
 main-id=0
+deep=72006000
 done
 EXPECT
 diff -u expected.txt out.txt
