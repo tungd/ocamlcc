@@ -41,9 +41,16 @@ let resolve ?(ppx = []) ~catalog requirements =
     else match Names.find_opt key entries with
     | None -> missing key
     | Some recipe ->
-        let+ complete, ordered =
-          fold_result (visit (Name_set.add key active)) resolved recipe.dependencies in
+        let active = Name_set.add key active in
+        let* resolved = fold_result (visit active) resolved recipe.dependencies in
+        let+ complete, ordered = fold_result (fun resolved (rewriter : Rewriter.t) ->
+          visit_rewriter active resolved rewriter.package) resolved recipe.preprocess in
         Name_set.add key complete, recipe :: ordered
+  and visit_rewriter active resolved key =
+    match Names.find_opt key entries with
+    | Some recipe when recipe.is_ppx -> visit active resolved key
+    | Some _ -> Error ("not a PPX package: " ^ show key)
+    | None -> missing key
   in
   let* resolved = fold_result (fun resolved (required : requirement) ->
     match Names.find_opt required.name entries with
@@ -53,11 +60,7 @@ let resolve ?(ppx = []) ~catalog requirements =
         Error (Printf.sprintf "package %s is pinned at %s, requested %s"
                  (show required.name) recipe.package.version required.version)
     | None -> missing required.name) (Name_set.empty, []) requirements in
-  let+ _, ordered = fold_result (fun resolved key ->
-    match Names.find_opt key entries with
-    | Some recipe when recipe.is_ppx -> visit Name_set.empty resolved key
-    | Some _ -> Error ("not a PPX package: " ^ show key)
-    | None -> missing key) resolved ppx in
+  let+ _, ordered = fold_result (visit_rewriter Name_set.empty) resolved ppx in
   List.rev ordered
 
 let checked_local ~catalog_root relative =

@@ -72,7 +72,7 @@ let dep_dependencies sources = function
   | Path_pkg pkg -> manifest_dependencies sources pkg.path_manifest
 
 let dep_rewriters = function
-  | Vendored _ -> []
+  | Vendored recipe -> recipe.preprocess
   | Path_pkg pkg -> pkg.path_manifest.ppx
 
 let dependency_closure ~sources ~dependencies roots =
@@ -359,6 +359,7 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
         let key =
           Build_cache.key (["toolchain", Sha256.to_hex tools.Pkg_toolchain.fingerprint;
                               "recipe", print_snapshot [recipe]]
+              @ Option.fold ~none:[] ~some:Pkg_compile.Rewriter.cache_fields rewriter
               @ (List.map Sha256.to_hex scope.package_keys
                  |> List.sort String.compare
                  |> List.map (fun key -> "dependency", key)))
@@ -813,6 +814,9 @@ let prepare_workspace_dependencies (tools : Pkg_toolchain.t) ~held ~apply_root w
   { packs; rewriter; driver_paths = driver_paths (); path_packages }
 
 let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (options : options) ~target ~kind selected_test =
+  if (kind = Ppx || workspace.manifest.kind = Ppx) && Option.is_none selected_test then
+    Error "build a PPX package through a consumer's ppx directive"
+  else
   let owned_pool, pool =
     match pool with
     | Some p -> None, p
@@ -1109,8 +1113,7 @@ let build workspace options =
           | Xcframework -> build_xcframework workspace options
           | Native {target; kind} ->
               let kind = Option.value ~default:workspace.manifest.kind kind in
-              if kind = Ppx then Error "build a PPX package through a consumer's ppx directive"
-              else build_target workspace options ~target ~kind None))
+              build_target workspace options ~target ~kind None))
 
 let rec copy_tree source destination =
   mkdir_p destination;

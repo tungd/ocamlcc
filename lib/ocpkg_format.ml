@@ -110,6 +110,7 @@ type recipe = {
   exports : string list;
   executable : Package_name.t option;
   is_ppx : bool;
+  preprocess : Rewriter.t list;
   cflags : string list;
   ldflags : string list;
   license : string option;
@@ -219,6 +220,11 @@ let kind line = function
   | "ppx" -> Ppx
   | input -> invalid line ("invalid project kind: " ^ input)
 
+let rewriter line package args =
+  if List.exists (fun arg -> String.contains arg '\000') args then
+    invalid line "NUL in PPX arguments";
+  { Rewriter.package = name line package; args }
+
 let read_manifest rows =
   let fields = Hashtbl.create 8 in
   let scalar line field =
@@ -281,9 +287,7 @@ let read_manifest rows =
                   {state with paths = (name line package, path_ref ~label:"path dependency directory" line directory)
                       :: state.paths}
               | false, "ppx" :: package :: args ->
-                  if List.exists (fun arg -> String.contains arg '\000') args then
-                    invalid line "NUL in PPX arguments";
-                  {state with ppx = { Rewriter.package = name line package; args } :: state.ppx}
+                  {state with ppx = rewriter line package args :: state.ppx}
               | false, ["overlay"; directory] ->
                   {state with overlays = path_ref ~label:"overlay path" line directory :: state.overlays}
               | false, ["source_file"; file] ->
@@ -330,6 +334,9 @@ let row buffer ~indent fields =
   Buffer.add_string buffer (String.concat " " (List.map atom fields));
   Buffer.add_char buffer '\n'
 
+let print_rewriter line key (ppx : Rewriter.t) =
+  line (key :: Package_name.to_string ppx.package :: ppx.args)
+
 let print_manifest manifest =
   let buffer = Buffer.create 128 in
   let line = row buffer ~indent:false in
@@ -354,8 +361,7 @@ let print_manifest manifest =
         row buffer ~indent:true [Package_name.to_string r.name; r.version]);
     line [")"]
   end;
-  List.iter (fun (ppx : Rewriter.t) ->
-    line ("ppx" :: Package_name.to_string ppx.package :: ppx.args)) manifest.ppx;
+  List.iter (print_rewriter line "ppx") manifest.ppx;
   List.iter (rel "c_source") manifest.c_sources;
   List.iter (fun flag -> line ["cflag"; flag]) manifest.cflags;
   List.iter (fun flag -> line ["ldflag"; flag]) manifest.ldflags;
@@ -377,7 +383,7 @@ let print_manifest manifest =
 let read_recipe ~allow_replacement line package fields =
   let fields = List.map (fun (line, tokens) -> line, List.hd tokens, List.tl tokens) fields in
   let valid = ["dep"; "url"; "sha256"; "root"; "local"; "replacement"; "tree"; "wrapped";
-               "file"; "export"; "executable"; "ppx"; "license"; "cflag"; "ldflag"] in
+               "file"; "export"; "executable"; "ppx"; "preprocess"; "license"; "cflag"; "ldflag"] in
   List.iter (fun (line, key, _) -> if not (List.mem key valid) then
       invalid line ("invalid package directive: " ^ key)) fields;
   let values key read =
@@ -438,10 +444,13 @@ let read_recipe ~allow_replacement line package fields =
   let executable = optional "executable" name in
   let is_ppx = Option.value ~default:false (optional "ppx" bool) in
   if is_ppx && Option.is_some executable then invalid line "PPX recipe cannot declare an executable";
+  let preprocess = values "preprocess" (fun line -> function
+    | package :: args -> rewriter line package args
+    | [] -> invalid line "expected a PPX package after preprocess") in
   let license = optional "license" as_text in
   { package; dependencies = List.sort Package_name.compare dependencies; source; tree;
     wrapping; files = List.sort (fun a b -> String.compare (Comp_input.name a) (Comp_input.name b)) files;
-    exports; executable; is_ppx; license; cflags = many "cflag" as_text; ldflags = many "ldflag" as_text }
+    exports; executable; is_ppx; preprocess; license; cflags = many "cflag" as_text; ldflags = many "ldflag" as_text }
 
 let read_packages ~allow_replacement rows =
   let rec read acc = function
@@ -508,6 +517,7 @@ let print_recipe buffer recipe =
   text "wrapped" (match recipe.wrapping with Flat -> "false" | Wrapped name -> name);
   Option.iter (fun name -> text "executable" (Package_name.to_string name)) recipe.executable;
   if recipe.is_ppx then text "ppx" "true";
+  List.iter (print_rewriter line "preprocess") recipe.preprocess;
   Option.iter (text "license") recipe.license;
   List.iter (text "cflag") recipe.cflags;
   List.iter (text "ldflag") recipe.ldflags;

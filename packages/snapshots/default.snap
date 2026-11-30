@@ -1450,3 +1450,337 @@ pkg zipc 0.2.0
   file zipc.mli <= src/zipc.mli
   file zipc_deflate.ml <= src/zipc_deflate.ml
   file zipc_deflate.mli <= src/zipc_deflate.mli
+
+# OCaml 5.5 host PPX ports
+
+pkg compiler-libs-parse 5.5.0
+  local ports/compiler-libs-parse
+  tree d42bc12839d94ee89582f4937cb04e8b7d422a74627615611fe8f02edb823a30
+  wrapped false
+  dep compiler-libs-parsetree
+  file lexer.ml <= lexer.ml
+  file lexer.mli <= lexer.mli
+  file parse.ml <= parse.ml
+  file parse.mli <= parse.mli
+  file pprintast.ml <= pprintast.ml
+  file pprintast.mli <= pprintast.mli
+
+pkg compiler-libs-parsetree 5.5.0
+  url https://github.com/ocaml/ocaml/releases/download/5.5.0/ocaml-5.5.0.tar.gz
+  sha256 c018052c8264a3791a8f54f84179e6bcc78ed82eb889bacc2773df445259aed3
+  root ocaml-5.5.0
+  tree 218ce2c315d73df6b5e37da64bd34afd7d2267f3cc4892412b7490f2d379e5f8
+  wrapped false
+  dep compiler-libs-platform
+  file arg_helper.ml <= utils/arg_helper.ml
+  file arg_helper.mli <= utils/arg_helper.mli
+  file ast_helper.ml <= parsing/ast_helper.ml
+  file ast_helper.mli <= parsing/ast_helper.mli
+  file ast_iterator.ml <= parsing/ast_iterator.ml
+  file ast_iterator.mli <= parsing/ast_iterator.mli
+  file ast_mapper.ml <= parsing/ast_mapper.ml
+  file ast_mapper.mli <= parsing/ast_mapper.mli
+  file asttypes.ml <= parsing/asttypes.ml
+  file asttypes.mli <= parsing/asttypes.mli
+  file builtin_attributes.ml <= parsing/builtin_attributes.ml
+  file builtin_attributes.mli <= parsing/builtin_attributes.mli
+  file clflags.ml <= utils/clflags.ml
+  file clflags.mli <= utils/clflags.mli
+  file docstrings.ml <= parsing/docstrings.ml
+  file docstrings.mli <= parsing/docstrings.mli
+  file identifiable.ml <= utils/identifiable.ml
+  file identifiable.mli <= utils/identifiable.mli
+  file load_path.ml <= utils/load_path.ml
+  file load_path.mli <= utils/load_path.mli
+  file local_store.ml <= utils/local_store.ml
+  file local_store.mli <= utils/local_store.mli
+  file location.ml <= parsing/location.ml
+  file location.mli <= parsing/location.mli
+  file longident.ml <= parsing/longident.ml
+  file longident.mli <= parsing/longident.mli
+  file menhirLib.ml <= boot/menhir/menhirLib.ml
+  file menhirLib.mli <= boot/menhir/menhirLib.mli
+  file numbers.ml <= utils/numbers.ml
+  file numbers.mli <= utils/numbers.mli
+  file parser.ml <= boot/menhir/parser.ml
+  file parser.mli <= boot/menhir/parser.mli
+  file parsetree.mli <= parsing/parsetree.mli
+  file syntaxerr.ml <= parsing/syntaxerr.ml
+  file syntaxerr.mli <= parsing/syntaxerr.mli
+  file warnings.ml <= utils/warnings.ml
+  file warnings.mli <= utils/warnings.mli
+
+pkg compiler-libs-platform 5.5.0
+  local ports/compiler-libs-platform
+  tree 7bf8b3f0282b20ae6f4298227ffb446b77aabdbc905dc9eae8c6104173942891
+  wrapped false
+  file build_path_prefix_map.ml <= build_path_prefix_map.ml
+  file build_path_prefix_map.mli <= build_path_prefix_map.mli
+  file config.ml <= config.ml
+  file config.mli <= config.mli
+  file format_doc.ml <= format_doc.ml
+  file format_doc.mli <= format_doc.mli
+  file misc.ml <= misc.ml
+  file misc.mli <= misc.mli
+  file terminfo.ml <= terminfo.ml
+  file terminfo.mli <= terminfo.mli
+
+pkg ocaml-compiler-libs-common v0.17.0
+  local ports/ocaml-compiler-libs-common
+  tree 3c2b84cda47ce19c33de96812d267d8d65e67da5a053476f362411ecd5b44c85
+  wrapped false
+  dep compiler-libs-parse
+  file ocaml_common.ml <= ocaml_common.ml
+
+pkg ocaml-compiler-libs-shadow v0.17.0
+  local ports/ocaml-compiler-libs-shadow
+  tree 905a669662954489db19de77e518a18a91b9d3286d0a76f496ab7cb840e1e2d8
+  wrapped false
+  file ocaml_shadow.ml <= ocaml_shadow.ml
+
+pkg ppx_derivers 1.2.1
+  local ports/ppx_derivers
+  tree 43f63c4afbdb56dc03c6a7929b17819ad69db4cf8d64ebd9189700066286740d
+  wrapped false
+  file ppx_derivers.ml <= ppx_derivers.ml
+  file ppx_derivers.mli <= ppx_derivers.mli
+
+pkg ppx_deriving_jsont 0.2.1
+  local ports/ppx_deriving_jsont
+  tree 2cdfb210dc579950a0aaaccf560cf60fcfd20701c44bac8c7d8b059802905c62
+  wrapped false
+  dep ppxlib
+  ppx true
+  preprocess ppxlib-metaquot
+  file analysis.ml <= analysis.ml
+  file names.ml <= names.ml
+  file ppx_deriving_jsont.ml <= ppx_deriving_jsont.ml
+
+pkg ppxlib 0.38.0
+  local ports/ppxlib
+  tree 381d79e225800cb7a38ca132677e524094cc8053d3ca8abbc6bce78957c42de2
+  wrapped Ppxlib
+  dep ocaml-compiler-libs-shadow
+  dep ppx_derivers
+  dep ppxlib-ast
+  dep ppxlib-print-diff
+  dep ppxlib-stdppx
+  dep ppxlib-traverse-builtins
+  file ast_builder.ml <= ast_builder.ml
+  file ast_builder.mli <= ast_builder.mli
+  file ast_builder_generated.ml <= ast_builder_generated.ml
+  file ast_builder_intf.ml <= ast_builder_intf.ml
+  file ast_pattern.ml <= ast_pattern.ml
+  file ast_pattern.mli <= ast_pattern.mli
+  file ast_pattern0.ml <= ast_pattern0.ml
+  file ast_pattern_generated.ml <= ast_pattern_generated.ml
+  file ast_traverse.ml <= ast_traverse.ml
+  file ast_traverse.mli <= ast_traverse.mli
+  file ast_traverse0.ml <= ast_traverse0.ml
+  file ast_traverse0.mli <= ast_traverse0.mli
+  file attribute.ml <= attribute.ml
+  file attribute.mli <= attribute.mli
+  file caller_id.ml <= caller_id.ml
+  file clean.ml <= clean.ml
+  file clean.mli <= clean.mli
+  file code_matcher.ml <= code_matcher.ml
+  file code_matcher.mli <= code_matcher.mli
+  file code_path.ml <= code_path.ml
+  file code_path.mli <= code_path.mli
+  file common.ml <= common.ml
+  file common.mli <= common.mli
+  file context_free.ml <= context_free.ml
+  file context_free.mli <= context_free.mli
+  file deriving.ml <= deriving.ml
+  file deriving.mli <= deriving.mli
+  file driver.ml <= driver.ml
+  file driver.mli <= driver.mli
+  file expansion_context.ml <= expansion_context.ml
+  file expansion_context.mli <= expansion_context.mli
+  file expansion_helpers.ml <= expansion_helpers.ml
+  file expansion_helpers.mli <= expansion_helpers.mli
+  file extension.ml <= extension.ml
+  file extension.mli <= extension.mli
+  file ignore_unused_warning.ml <= ignore_unused_warning.ml
+  file ignore_unused_warning.mli <= ignore_unused_warning.mli
+  file import.ml <= import.ml
+  file keyword.ml <= keyword.ml
+  file keyword.mli <= keyword.mli
+  file loc.ml <= loc.ml
+  file loc.mli <= loc.mli
+  file location.ml <= location.ml
+  file location.mli <= location.mli
+  file location_check.ml <= location_check.ml
+  file location_check.mli <= location_check.mli
+  file longident.ml <= longident.ml
+  file longident.mli <= longident.mli
+  file merlin_helpers.ml <= merlin_helpers.ml
+  file merlin_helpers.mli <= merlin_helpers.mli
+  file name.ml <= name.ml
+  file name.mli <= name.mli
+  file options.ml <= options.ml
+  file pp_ast.ml <= pp_ast.ml
+  file pp_ast.mli <= pp_ast.mli
+  file ppxlib.ml <= ppxlib.ml
+  file quoter.ml <= quoter.ml
+  file quoter.mli <= quoter.mli
+  file reconcile.ml <= reconcile.ml
+  file reconcile.mli <= reconcile.mli
+  file skip_hash_bang.ml <= skip_hash_bang.ml
+  file skip_hash_bang.mli <= skip_hash_bang.mli
+  file spellcheck.ml <= spellcheck.ml
+  file utils.ml <= utils.ml
+  file utils.mli <= utils.mli
+
+pkg ppxlib-ast 0.38.0
+  local ports/ppxlib-ast
+  tree 31063b6cd3c88fb1e6b2f96caf371014c6aa013ece6331332647dd077671dc27
+  wrapped Ppxlib_ast
+  dep ppxlib-astlib
+  dep stdlib-shims
+  file ast.ml <= ast.ml
+  file ast_helper_lite.ml <= ast_helper_lite.ml
+  file ast_helper_lite.mli <= ast_helper_lite.mli
+  file import.ml <= import.ml
+  file location_error.ml <= location_error.ml
+  file location_error.mli <= location_error.mli
+  file ppxlib_ast.ml <= ppxlib_ast.ml
+  file stdlib0.ml <= stdlib0.ml
+  file supported_version.ml <= supported_version.ml
+  file supported_version.mli <= supported_version.mli
+  file versions.ml <= versions.ml
+  file versions.mli <= versions.mli
+  file warn.ml <= warn.ml
+  file warn.mli <= warn.mli
+
+pkg ppxlib-astlib 0.38.0
+  local ports/ppxlib-astlib
+  tree 02ebe36825876e11dc5b9af22a4b4034f8b82da923d0119c46b390b4da4b63a4
+  wrapped Astlib
+  dep ocaml-compiler-libs-common
+  file ast_408.ml <= ast_408.ml
+  file ast_409.ml <= ast_409.ml
+  file ast_410.ml <= ast_410.ml
+  file ast_411.ml <= ast_411.ml
+  file ast_412.ml <= ast_412.ml
+  file ast_413.ml <= ast_413.ml
+  file ast_414.ml <= ast_414.ml
+  file ast_500.ml <= ast_500.ml
+  file ast_501.ml <= ast_501.ml
+  file ast_502.ml <= ast_502.ml
+  file ast_503.ml <= ast_503.ml
+  file ast_504.ml <= ast_504.ml
+  file ast_505.ml <= ast_505.ml
+  file ast_metadata.ml <= ast_metadata.ml
+  file ast_metadata.mli <= ast_metadata.mli
+  file astlib.ml <= astlib.ml
+  file clean.ml <= clean.ml
+  file clean.mli <= clean.mli
+  file config.ml <= config.ml
+  file config.mli <= config.mli
+  file encoding_502.ml <= encoding_502.ml
+  file encoding_503.ml <= encoding_503.ml
+  file encoding_503.mli <= encoding_503.mli
+  file encoding_504.ml <= encoding_504.ml
+  file encoding_504.mli <= encoding_504.mli
+  file encoding_505.ml <= encoding_505.ml
+  file encoding_505.mli <= encoding_505.mli
+  file keyword.ml <= keyword.ml
+  file keyword.mli <= keyword.mli
+  file location.ml <= location.ml
+  file location.mli <= location.mli
+  file longident.ml <= longident.ml
+  file longident.mli <= longident.mli
+  file longident_504.ml <= longident_504.ml
+  file longident_504.mli <= longident_504.mli
+  file migrate_408_409.ml <= migrate_408_409.ml
+  file migrate_409_408.ml <= migrate_409_408.ml
+  file migrate_409_410.ml <= migrate_409_410.ml
+  file migrate_410_409.ml <= migrate_410_409.ml
+  file migrate_410_411.ml <= migrate_410_411.ml
+  file migrate_411_410.ml <= migrate_411_410.ml
+  file migrate_411_412.ml <= migrate_411_412.ml
+  file migrate_412_411.ml <= migrate_412_411.ml
+  file migrate_412_413.ml <= migrate_412_413.ml
+  file migrate_413_412.ml <= migrate_413_412.ml
+  file migrate_413_414.ml <= migrate_413_414.ml
+  file migrate_414_413.ml <= migrate_414_413.ml
+  file migrate_414_500.ml <= migrate_414_500.ml
+  file migrate_500_414.ml <= migrate_500_414.ml
+  file migrate_500_501.ml <= migrate_500_501.ml
+  file migrate_501_500.ml <= migrate_501_500.ml
+  file migrate_501_502.ml <= migrate_501_502.ml
+  file migrate_502_501.ml <= migrate_502_501.ml
+  file migrate_502_503.ml <= migrate_502_503.ml
+  file migrate_503_502.ml <= migrate_503_502.ml
+  file migrate_503_504.ml <= migrate_503_504.ml
+  file migrate_504_503.ml <= migrate_504_503.ml
+  file migrate_504_505.ml <= migrate_504_505.ml
+  file migrate_505_504.ml <= migrate_505_504.ml
+  file parse.ml <= parse.ml
+  file parse.mli <= parse.mli
+  file pprintast.ml <= pprintast.ml
+  file pprintast.mli <= pprintast.mli
+  file stdlib0.ml <= stdlib0.ml
+
+pkg ppxlib-metaquot 0.38.0
+  local ports/ppxlib-metaquot
+  tree 64f0ad2ba9ab6be2bfd951927900c02c8f4f589aa103b5971c1fd7550d93d1da
+  wrapped false
+  dep ppxlib
+  dep ppxlib-metaquot-lifters
+  ppx true
+  file ppxlib_metaquot.ml <= ppxlib_metaquot.ml
+
+pkg ppxlib-metaquot-lifters 0.38.0
+  local ports/ppxlib-metaquot-lifters
+  tree 0867dae41b1cf87af662d98e47bb9359f0858c79dacd3517a9a02c0be833fa9e
+  wrapped false
+  dep ppxlib
+  file ppxlib_metaquot_lifters.ml <= ppxlib_metaquot_lifters.ml
+
+pkg ppxlib-print-diff 0.38.0
+  local ports/ppxlib-print-diff
+  tree 814cdb9347456135fedc77b260ed8524cb71fa15594a35ad298468075745581d
+  wrapped false
+  file ppxlib_print_diff.ml <= ppxlib_print_diff.ml
+  file ppxlib_print_diff.mli <= ppxlib_print_diff.mli
+
+pkg ppxlib-stdppx 0.38.0
+  local ports/ppxlib-stdppx
+  tree eb5cd4173365150e626afe36d263682da55e2aca88271a8eaa0532f4170f1900
+  wrapped false
+  dep sexplib0
+  dep stdlib-shims
+  file stdppx.ml <= stdppx.ml
+
+pkg ppxlib-traverse-builtins 0.38.0
+  local ports/ppxlib-traverse-builtins
+  tree 4f098197f985859c672d68cfc4d98d16813d13633178b6b5ebadc2faf184d3ea
+  wrapped false
+  file ppxlib_traverse_builtins.ml <= ppxlib_traverse_builtins.ml
+
+pkg sexplib0 v0.17.0
+  local ports/sexplib0
+  tree 446d6dd00cd7c8b0049b2ee86ba00d458e4fae3ee5cc920534b0382d30bbf06c
+  wrapped Sexplib0
+  file sexp.ml <= sexp.ml
+  file sexp.mli <= sexp.mli
+  file sexp_conv.ml <= sexp_conv.ml
+  file sexp_conv.mli <= sexp_conv.mli
+  file sexp_conv_error.ml <= sexp_conv_error.ml
+  file sexp_conv_grammar.ml <= sexp_conv_grammar.ml
+  file sexp_conv_grammar.mli <= sexp_conv_grammar.mli
+  file sexp_conv_labeled_tuple.ml <= sexp_conv_labeled_tuple.ml
+  file sexp_conv_labeled_tuple.mli <= sexp_conv_labeled_tuple.mli
+  file sexp_conv_record.ml <= sexp_conv_record.ml
+  file sexp_conv_record.mli <= sexp_conv_record.mli
+  file sexp_grammar.ml <= sexp_grammar.ml
+  file sexpable.ml <= sexpable.ml
+  file sexplib0.ml <= sexplib0.ml
+
+pkg stdlib-shims 0.3.0
+  local ports/stdlib-shims
+  tree 494f5121d373357df641a4c1cc6b555c79dab5aa1f1fc27fffb7ae2766da6830
+  wrapped false
+  file stdlib_shims.ml <= stdlib_shims.ml

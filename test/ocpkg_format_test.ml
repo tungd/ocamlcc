@@ -44,6 +44,7 @@ pkg zed 1
   dep cmdliner
   local ports/zed
   ppx true
+  preprocess metaquot --cookie "mode=build mode"
   tree %s
   wrapped Zed
   export Zed
@@ -89,6 +90,7 @@ let () =
   let packages = require (parse_snapshot catalog) in
   let text = print_snapshot packages in
   assert (String.split_on_char '\n' text |> List.mem "  ppx true");
+  assert (String.split_on_char '\n' text |> List.mem "  preprocess metaquot --cookie \"mode=build mode\"");
   assert (text = print_snapshot (require (parse_snapshot text)));
   let lock = { catalog = "default";
                digest = require (Sha256.of_hex digest); packages;
@@ -108,10 +110,18 @@ let () =
     let catalog = In_channel.with_open_bin Sys.argv.(1) In_channel.input_all in
     let packages = require (parse_snapshot catalog) in
     let names = List.map (fun package -> Package_name.to_string package.package.name) packages in
-    assert (names = ["alcotest"; "alcotest-engine"; "alcotest-stdlib-ext"; "alcotest-stubs";
-                     "angstrom"; "arc-threads"; "arc-unix"; "astring"; "backoff"; "base64"; "bigstringaf";
-                     "bos"; "bytesrw"; "cmarkit"; "cmdliner"; "console"; "console-input"; "console-text"; "console-width"; "crunch"; "crunch-unix"; "curl"; "digestif"; "dispatch";
-                     "domain-local-await"; "domainslib"; "eqaf";
-                     "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "matrix"; "mirage-crypto"; "mirage-crypto-ec";
-                     "mirage-crypto-rng"; "mirage-crypto-rng-unix"; "mosaic_ui"; "multicore-magic"; "ptime"; "re"; "rresult"; "saturn"; "sqlite3"; "str"; "stringext"; "thread-table"; "toffee"; "tree_sitter"; "tree_sitter_json"; "tyxml"; "uri"; "uucp"; "uuseg"; "uutf"; "webs"; "yaml"; "zipc"])
+    assert (names = ["alcotest"; "alcotest-engine"; "alcotest-stdlib-ext"; "alcotest-stubs"; "angstrom";
+                     "arc-threads"; "arc-unix"; "astring"; "backoff"; "base64"; "bigstringaf"; "bos";
+                     "bytesrw"; "cmarkit"; "cmdliner"; "compiler-libs-parse"; "compiler-libs-parsetree";
+                     "compiler-libs-platform"; "console"; "console-input"; "console-text"; "console-width";
+                     "crunch"; "crunch-unix"; "curl"; "digestif"; "dispatch"; "domain-local-await";
+                     "domainslib"; "eqaf"; "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "matrix";
+                     "mirage-crypto"; "mirage-crypto-ec"; "mirage-crypto-rng"; "mirage-crypto-rng-unix";
+                     "mosaic_ui"; "multicore-magic"; "ocaml-compiler-libs-common";
+                     "ocaml-compiler-libs-shadow"; "ppx_derivers"; "ppx_deriving_jsont"; "ppxlib";
+                     "ppxlib-ast"; "ppxlib-astlib"; "ppxlib-metaquot"; "ppxlib-metaquot-lifters";
+                     "ppxlib-print-diff"; "ppxlib-stdppx"; "ppxlib-traverse-builtins"; "ptime"; "re";
+                     "rresult"; "saturn"; "sexplib0"; "sqlite3"; "stdlib-shims"; "str"; "stringext";
+                     "thread-table"; "toffee"; "tree_sitter"; "tree_sitter_json"; "tyxml"; "uri"; "uucp";
+                     "uuseg"; "uutf"; "webs"; "yaml"; "zipc"])
   end

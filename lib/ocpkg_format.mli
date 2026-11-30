@@ -70,6 +70,7 @@ type recipe = {
   exports : string list;
   executable : Package_name.t option;
   is_ppx : bool;
+  preprocess : Rewriter.t list;
   cflags : string list;
   ldflags : string list;
   license : string option;
