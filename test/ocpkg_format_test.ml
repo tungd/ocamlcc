@@ -29,7 +29,7 @@ single_thread_rc true
 replace cmdliner => ../cmdliner
 path atlas => ../atlas
 ppx first --flag "two words"
-ppx second
+ppx ppx_deriving.show
 test main test/main.ml test
 test solo test/solo.ml
 |}
@@ -86,7 +86,7 @@ let () =
   let rewriter = require (parse_manifest "module rewriter\nkind ppx\n") in
   assert (print_manifest rewriter = "module rewriter\nkind ppx\nsnapshot default\n");
   assert (String.split_on_char '\n' canonical |> List.mem "ppx first --flag \"two words\"");
-  assert (String.split_on_char '\n' canonical |> List.mem "ppx second");
+  assert (String.split_on_char '\n' canonical |> List.mem "ppx ppx_deriving.show");
   let packages = require (parse_snapshot catalog) in
   let text = print_snapshot packages in
   assert (String.split_on_char '\n' text |> List.mem "  ppx true");
@@ -103,7 +103,8 @@ let () =
   List.iter (fun path -> expect_error (Rel_path.of_string path)) invalid_paths;
   expect_error (Comp_input.create ~name:"bin/main.ml" ~source:"other.ml");
   expect_error (Comp_input.create ~name:"main.cs" ~source:"other.ml");
-  expect_error (Package_name.of_string "org/app")
+  List.iter (fun input -> expect_error (Package_name.of_string input))
+    ["org/app"; ".show"; "show."; "show..ext"; ".."]
 
 let () =
   if Array.length Sys.argv = 2 then begin

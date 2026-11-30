@@ -266,16 +266,16 @@ let () =
       "module local_ppx\nkind ppx\nrequire support 1\n";
     let tree = require (Sha256.tree_hash source) in
     let metaquot = {(specimen "metaquot" tree) with is_ppx = true; dependencies = [name "support"]} in
-    let ppx = {(specimen "catalog_ppx" tree) with is_ppx = true;
+    let ppx = {(specimen "catalog_ppx.show" tree) with is_ppx = true;
                preprocess = [{ Rewriter.package = name "metaquot"; args = [] }]} in
     let support = specimen "support" tree in
     Sys_util.write_file (Filename.concat root "fixture.snap") (print_snapshot [ppx; metaquot; support]);
     let manifest text = require (parse_manifest ("module app\nsnapshot fixture.snap\n" ^ text)) in
     let workspace : Pkg_project.t = {root; manifest = manifest
-      "path local_ppx => local\nppx local_ppx\nppx catalog_ppx\n"} in
+      "path local_ppx => local\nppx local_ppx\nppx catalog_ppx.show\n"} in
     let catalog = require (Pkg_project.catalog workspace) in
     let lock = require (Pkg_project.make_lock workspace catalog) in
-    assert (List.map (fun r -> r.package.name) lock.packages = [name "support"; name "metaquot"; name "catalog_ppx"]);
+    assert (List.map (fun r -> r.package.name) lock.packages = [name "support"; name "metaquot"; name "catalog_ppx.show"]);
     assert (List.map (fun p -> p.path_name) lock.path_packages = [name "local_ppx"]);
     require (Pkg_project.write_lock workspace lock);
     ignore (require (Pkg_project.read_lock workspace));

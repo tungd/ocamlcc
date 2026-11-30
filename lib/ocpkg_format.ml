@@ -8,7 +8,10 @@ let identifier = function '_' -> true | c -> alphanumeric c
 module Package_name = struct
   type t = string
   let of_string text =
-    if text <> "" && String.for_all (function '_' | '-' -> true | c -> alphanumeric c) text
+    let component value =
+      value <> "" && String.for_all (function '_' | '-' -> true | c -> alphanumeric c) value
+    in
+    if List.for_all component (String.split_on_char '.' text)
     then Ok text else Error ("invalid package name: " ^ text)
   let to_string name = name
   let compare = String.compare
