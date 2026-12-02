@@ -27,6 +27,17 @@ done
     "$source/projection_probe.c" "$runtime/ocamlcc_embedded.c" \
     "$out/projection_generated.c" -o "$out/projection_probe"
 "$out/projection_probe"
+python3 - "$out/projection_probe" <<'PY'
+import signal
+import subprocess
+import sys
+
+for case in ('0', 'outside', 'interior', 'misaligned'):
+    result = subprocess.run([sys.argv[1], case], capture_output=True, timeout=5)
+    if result.returncode not in (-signal.SIGILL, -signal.SIGTRAP) or result.stderr:
+        sys.exit(f'arena pointer {case}: expected a trap, got {result.returncode}\n'
+                 + result.stderr.decode(errors='replace'))
+PY
 
 unsupported=$(mktemp -d "$out/unsupported.XXXXXX")
 trap 'rm -rf "$unsupported"' EXIT

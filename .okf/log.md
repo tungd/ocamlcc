@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-02 (antigravity/1) — Harden `owned_block` pointer validation in `runtime/embedded/ocamlcc_embedded.c` to verify arena bounds and slot alignment before dereferencing refcounts. The host ASan/UBSan probe traps cleanly on null, out-of-bounds, interior, and misaligned pointers. [Embedded C emission](/concepts/compiler-pipeline.md#embedded-c-emission)
+
 - 2026-12-02 (codex/1) — Reject embedded integer literals outside the signed 31-bit range. The host compiler test checks both endpoints and rejects values that previously truncated. [Embedded C emission](/concepts/compiler-pipeline.md#embedded-c-emission)
 
 - 2026-12-02 (codex/1) — Retain owned heap field projections in embedded C. The host ASan/UBSan probe reads and releases the inner pair after its parent drops, ending with zero live objects. [Embedded C emission](/concepts/compiler-pipeline.md#embedded-c-emission)

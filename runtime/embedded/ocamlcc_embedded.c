@@ -41,7 +41,14 @@ ocamlcc_embedded_value ocamlcc_embedded_block(unsigned count, const ocamlcc_embe
 
 static struct block *owned_block(ocamlcc_embedded_value value)
 {
-    struct block *block = (struct block *)value;
+    uintptr_t base = (uintptr_t)arena;
+    uintptr_t limit = base + sizeof(arena);
+    if (value < base || value >= limit)
+        __builtin_trap();
+    uintptr_t offset = value - base;
+    if (offset % sizeof(arena[0]) != 0)
+        __builtin_trap();
+    struct block *block = &arena[offset / sizeof(arena[0])];
     if (block->refs == 0)
         __builtin_trap();
     return block;

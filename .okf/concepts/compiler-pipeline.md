@@ -5,8 +5,8 @@ description: The four-stage architecture — official OCaml frontend, middle-end
 tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
-  by: codex/1
-  at: 2026-12-02T06:08:09Z
+  by: antigravity/1
+  at: 2026-12-02T06:13:00Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -276,6 +276,8 @@ directly. The host sanitizer probe returns an inner pair through a
 consuming projection and checks that only the pair remains live.
 Integer literals must be in the signed 31-bit range, from −1,073,741,824
 through 1,073,741,823. Arithmetic on tagged values wraps at that width.
+The embedded runtime validates that every heap pointer falls within the
+arena bounds and aligns to a block slot before dereferencing its refcount.
 [Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library)
 
 # Self tail-calls
