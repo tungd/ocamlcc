@@ -266,13 +266,24 @@ application forms use a shared runtime dispatch path.
 
 `occ compile-embedded` shares the OCaml frontend, ANF lowering, and ARC
 pass with the QBE pipeline. It emits a C translation unit and an optional
-header for one OCaml unit. The tagged-value ABI consumes owned arguments
+header for one OCaml unit (with `--emit-cmi` / `--cmi-prefix` for
+multi-module builds). The tagged-value ABI consumes owned arguments
 and returns owned results. The backend covers direct functions, self-tail
 recursive loops (`for (;;)` with bounded stack), 31-bit integer arithmetic,
 bitwise, shift, comparison, and boolean primitives (with overflow-free C11
 helpers and explicit trap on division or modulo by zero), branches, ADTs
 and pattern matching (`Switch`, `StaticCatch`, `StaticRaise`, tagged blocks),
-and acyclic blocks. Embedded compilation respects the caller's `Build_mode.t`
+flash-resident `.rodata` constants (`OCAMLCC_EMBEDDED_CONST_PTR` with
+immortal `0xffff` refcount for top-level constant records, variants, strings,
+and arrays with zero arena allocations), cross-module calls and constant
+getters resolved from imported `.cmi` signatures, mutable record fields,
+`ref`s, mutable `array` / `bytes`, `for`/`while` loops, tagged `external` C
+calls (borrowing arguments and returning owned values), and closures
+(flash-resident `.rodata` thunks for non-capturing functions, arena-allocated
+capturing closures, partial application, and over-application via
+`ocamlcc_embedded_apply`). Generated units emit a compile-time
+`_Static_assert` when required fields exceed `OCAMLCC_EMBEDDED_MAX_FIELDS`.
+Embedded compilation respects the caller's `Build_mode.t`
 (defaulting to `Release`). The SDK compiles and links the output with the
 configurable static arena in `runtime/embedded` (`OCAMLCC_EMBEDDED_ARENA_SLOTS`
 and `OCAMLCC_EMBEDDED_MAX_FIELDS`), which releases deep chains iteratively in
@@ -284,7 +295,9 @@ consuming projection and checks that only the pair remains live.
 Integer literals must be in the signed 31-bit range, from −1,073,741,824
 through 1,073,741,823. Arithmetic on tagged values wraps at that width.
 The embedded runtime validates that every heap pointer falls within the
-arena bounds and aligns to a block slot before dereferencing its refcount.
+arena bounds and aligns to a block slot before dereferencing its refcount,
+and verifies immortal `.rodata` pointers lie outside the arena with the
+`OCAMLCC_EMBEDDED_REFS_IMMORTAL` sentinel.
 Perceus in-place reuse (`DropReuse`, `AllocReuse`, `FreeReuse`) lowers to
 `ocamlcc_embedded_drop_reuse`, `ocamlcc_embedded_alloc_reuse`, and
 `ocamlcc_embedded_free_reuse`, reusing unique slots in place without
@@ -293,7 +306,10 @@ consuming additional arena capacity.
 to emit a typed C11 header and shim returning `ocamlcc_embedded_status`
 (`OK`, `ERR_NULL`, `ERR_RANGE`, `ERR_CAPACITY`), validating 31-bit integer
 bounds, opaque handle ownership (including atomic state transitions and
-double-destroy guards), and arena slot headroom (`[@embedded.slots N]`)
+double-destroy guards), `char` (`uint8_t`), `string`/`bytes`
+(`ocamlcc_embedded_bytes_view` / `ocamlcc_embedded_bytes_buf`), `int array`
+(`ocamlcc_embedded_int_array_view` / `ocamlcc_embedded_int_array_buf`),
+and arena slot headroom (`[@embedded.slots N]`)
 without manual retain/release or heap allocation in user code.
 [Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library)
 
