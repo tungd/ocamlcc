@@ -6,7 +6,7 @@ tags: [planning, roadmap, risks]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-02T03:54:00Z
+  at: 2026-12-02T04:53:22Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -17,6 +17,9 @@ sources:
   - id: rp2040-spec
     resource: https://www.raspberrypi.com/products/rp2040/specifications/
     title: Raspberry Pi RP2040 specifications
+  - id: cortex-m-probe
+    resource: ../tests/embedded_prototype/README.md
+    title: Cortex-M library prototype and reproduction commands
 ---
 
 # Phases
@@ -63,6 +66,30 @@ The 64-bit Linux archive exercises the [embedded library interface](/concepts/pl
 with host-owned startup and platform services. The shared runtime keeps
 its existing ARC ownership model.
 
+## Cortex-M prototype
+
+The prototype reuses the OCaml frontend, ANF lowering, and ARC pass. A
+fixture-specific C emitter lowers the resulting retain and release operations
+into a single-threaded runtime for acyclic pairs. The C caller links that
+runtime and the emitted function as a static archive and owns startup and UART
+output.[^cortex-m-probe]
+
+The same generated C ran in Wokwi's local RP2040 emulator with Pico SDK 2.3.1
+and in Renode for the nRF52840 with Zephyr 4.2.0. Each simulator reported 514
+correct calls, including 31-bit integer wraparound, 514 allocations and retains,
+one peak live pair, and zero live pairs after each call.
+The generated C and arena also passed the same checks on macOS with
+AddressSanitizer and UndefinedBehaviorSanitizer enabled.
+
+| Target | Firmware flash image | Archive code (`.text*`) | Arena |
+| --- | ---: | ---: | ---: |
+| RP2040 | 14,768 B | 330 B | 96 B |
+| nRF52840 | 19,968 B | 346 B | 96 B |
+
+The archive uses 112 B of static RAM on both targets, including the arena and
+four counters. These are build sizes and emulator results for the pair fixture.
+The port still needs general block layouts and the rest of the runtime.
+
 # Key risks
 
 | Risk | Mitigation |
@@ -74,3 +101,4 @@ its existing ARC ownership model.
 [^design-doc]: Phases, durations, and risk table mirror `docs/design.md` §6–§7.
 [^nrf52840-spec]: Nordic's product specification lists the processor and FPU.
 [^rp2040-spec]: Raspberry Pi's product specification lists the processor.
+[^cortex-m-probe]: The prototype directory contains the OCaml fixture, emitter, arena, SDK apps, and simulator runners.

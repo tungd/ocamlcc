@@ -6,7 +6,7 @@ tags: [runtime, c, freestanding, pal]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-02T03:47:15Z
+  at: 2026-12-02T04:53:22Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -79,6 +79,8 @@ firmware. The host owns startup, invokes the module initializer, and
 supplies the platform services the library needs. A 64-bit archive with
 a host-supplied PAL is the first target for this boundary. MCU support also
 needs a supported backend and a target-specific runtime port.
+The [Cortex-M prototype](/concepts/roadmap.md#cortex-m-prototype) exercises
+the same host-owned startup model with a small C emitter and a fixed RAM arena.
 
 ## Libc-free Linux runtime probe
 

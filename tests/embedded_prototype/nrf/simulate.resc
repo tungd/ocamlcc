@@ -1,0 +1,7 @@
+using sysbus
+mach create
+machine LoadPlatformDescription @platforms/cpus/nrf52840.repl
+sysbus LoadELF $firmware
+sysbus.uart0 CreateFileBackend $uart_log
+emulation RunFor "0.25"
+quit

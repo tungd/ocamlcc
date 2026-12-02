@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-02 (codex/1) — Run one post-ARC OCaml library as an SDK-linked archive on emulated RP2040 and nRF52840. Both run 514 calls and return the 96-byte pair arena to zero live objects after every call. [Cortex-M prototype](/concepts/roadmap.md#cortex-m-prototype)
+
 - 2026-12-02 (codex/1) — Record the nRF52840 and RP2040 as the primary embedded firmware targets. [Embedded targets](/concepts/roadmap.md#embedded-targets)
 
 - 2026-12-02 (codex/1) — Document the default OS-backed runtime and the planned embedded profile. Exercise the libc-free runtime as an archive linked by a separate Linux host providing startup and platform services. [Runtime profiles](/concepts/platform-abstraction-layer.md#runtime-profiles)
