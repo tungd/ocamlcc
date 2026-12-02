@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-02 (codex/1) — Record the nRF52840 and RP2040 as the primary embedded firmware targets. [Embedded targets](/concepts/roadmap.md#embedded-targets)
+
 - 2026-12-02 (codex/1) — Document the default OS-backed runtime and the planned embedded profile. Exercise the libc-free runtime as an archive linked by a separate Linux host providing startup and platform services. [Runtime profiles](/concepts/platform-abstraction-layer.md#runtime-profiles)
 
 - 2026-12-02 (codex/1) — Reserve the cycle trial table from buffered roots and use power-of-two probing. The paired 32,768-node ring median drops from 4.698 ms to 2.877 ms. [ARC trial table](/concepts/perceus-arc.md#trial-table-sizing)
