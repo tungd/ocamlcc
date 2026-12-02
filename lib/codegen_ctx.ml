@@ -48,6 +48,7 @@ type fn_state = {
   mutable known_heap_slots : Ident.Set.t;
   untagged_indices : (Ident.t, Qbe_il.t) Hashtbl.t;
   entry : tail_entry;
+  incoming_arity : int;
   self : Ident.t option;
   group_entries : tail_entry Ident.Map.t;
   tagged_entries : (int * (int64 * tail_entry) list) option;
@@ -60,7 +61,7 @@ type fn_state = {
 
 type t = {
   prefix : string;
-  max_tailcall_args : int;
+  target : Target.t;
   inline_single_thread_rc : bool;
   may_suspend : Ident.t -> bool;
   optimize : bool;
@@ -85,7 +86,7 @@ type t = {
 
 let fresh_fn_state ?(entry_label = "start") ?(self = None)
     ?(group_entries = Ident.Map.empty) ?tagged_entries
-    ?(in_init = false) () =
+    ?(in_init = false) ~incoming_arity () =
   { open_label = "start";
     insts = [];
     start_allocs = [];
@@ -97,6 +98,7 @@ let fresh_fn_state ?(entry_label = "start") ?(self = None)
     known_heap_slots = Ident.Set.empty;
     untagged_indices = Hashtbl.create 4;
     entry = tail_entry entry_label;
+    incoming_arity;
     self;
     group_entries;
     tagged_entries;
@@ -109,7 +111,7 @@ let fresh_fn_state ?(entry_label = "start") ?(self = None)
 let create ?(target = Target.detect_host_target ()) ?(inline_single_thread_rc = false) ?(may_suspend = fun _ -> true)
     ?(optimize = true) ?(locs = Ident.Map.empty) prefix =
   { prefix;
-    max_tailcall_args = Target.max_tailcall_gpr_args target;
+    target;
     inline_single_thread_rc;
     may_suspend;
     optimize;
@@ -129,13 +131,13 @@ let create ?(target = Target.detect_host_target ()) ?(inline_single_thread_rc = 
     used_globals = Hashtbl.create 16;
     funcs = [];
     datas = [];
-    cur_fn = fresh_fn_state ~in_init:true () }
+    cur_fn = fresh_fn_state ~in_init:true ~incoming_arity:0 () }
 
 (* Execute [f ()] with an isolated [fn_state], restoring the enclosing
    function's state even if [f] raises. *)
-let with_fn_state ?group_entries ?tagged_entries b ~self ~entry_label ~in_init f =
+let with_fn_state ?group_entries ?tagged_entries b ~self ~entry_label ~in_init ~incoming_arity f =
   let saved = b.cur_fn in
-  b.cur_fn <- fresh_fn_state ~entry_label ~self ?group_entries ?tagged_entries ~in_init ();
+  b.cur_fn <- fresh_fn_state ~entry_label ~self ?group_entries ?tagged_entries ~in_init ~incoming_arity ();
   Fun.protect ~finally:(fun () -> b.cur_fn <- saved) f
 
 (* Temporarily shadow [b.vars] entries for [bindings] and restore prior
@@ -463,9 +465,10 @@ let custom_kind_nativeint = 2l
 
 let unit_const = Int 1L
 
-let max_tailcall_args b = b.max_tailcall_args
+let max_tailcall_args b = Target.max_tailcall_args b.target ~incoming_arity:b.cur_fn.incoming_arity
 
-let fits_tailcall b argc = argc <= max_tailcall_args b
+let fits_tailcall b ?(incoming_arity = b.cur_fn.incoming_arity) argc =
+  argc <= Target.max_tailcall_args b.target ~incoming_arity
 
 let tail_apply_helper b arity emit =
   match Hashtbl.find_opt b.tail_apply_helpers arity with

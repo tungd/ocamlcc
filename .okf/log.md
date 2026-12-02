@@ -1,5 +1,11 @@
 # Change Log
 
+- 2026-12-02 (codex/1) — Document the default OS-backed runtime and the planned embedded profile. Exercise the libc-free runtime as an archive linked by a separate Linux host providing startup and platform services. [Runtime profiles](/concepts/platform-abstraction-layer.md#runtime-profiles)
+
+- 2026-12-02 (codex/1) — Reserve the cycle trial table from buffered roots and use power-of-two probing. The paired 32,768-node ring median drops from 4.698 ms to 2.877 ms. [ARC trial table](/concepts/perceus-arc.md#trial-table-sizing)
+
+- 2026-12-02 (codex/1) — Reuse incoming stack argument slots for wide ARM64 and AMD64 SysV or Apple tail calls. Cover argument rotation and ARC live counts across OCaml modules. [Native tail calls](/concepts/tail-calls.md) · [Roadmap](/concepts/roadmap.md)
+
 - 2026-11-30 (codex/1) — Set an 8 MiB minimum for native OCaml worker stacks when pthread attributes support it. Cover a 12,000-call non-tail recursion on a worker in `ocpkg_threads`. [Systhread stack size](/concepts/stdlib-compatibility.md#systhread-stack-size)
 
 - 2026-11-30 (codex/1) — Reuse compiled OCaml units on path-package archive misses and cache rewritten trees for managed PPX drivers. The PPX fixture invokes the driver once after a single implementation edit. An AutoAgent debug rebuild after a comment-only edit compiled `console_widgets.ml` and eight native stubs. [Package catalog](/concepts/package-catalog.md#monorepo-path-packages) · [Native PPX rewriting](/concepts/native-ppx.md)

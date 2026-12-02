@@ -1,6 +1,6 @@
 # ocamlcc — OCaml to QBE with an ARC runtime
 
-An alternative ahead-of-time (AOT) compiler backend and freestanding runtime
+An alternative ahead-of-time (AOT) compiler backend and ARC runtime
 for OCaml. It reuses the official OCaml frontend (compiler-libs) and replaces
 the tracing GC / multicore domain runtime with:
 
@@ -10,8 +10,8 @@ the tracing GC / multicore domain runtime with:
   deterministic ARC cleanup for abandoned fibers.
 - **QBE** as the code generator (vendored at `vendor/qbe`), driven by a
   single compiler executable, `occ`.
-- A **freestanding platform abstraction layer** (`runtime/pal.h`) so the core
-  runtime depends on only 6 platform hooks.
+- A **platform abstraction layer** (`runtime/pal.h`) for memory, timing,
+  I/O, and other target services.
 
 See [.okf/](.okf/index.md) for the living knowledge bundle, including the
 full design and roadmap.
@@ -156,7 +156,7 @@ for reproducible fixtures.
 bin/          ocamlcc CLI (compile, compile-mli, dump-lambda)
 lib/          QBE IL model + printer, Lambda frontend, ANF, ARC pass, codegen
 stdlib/       ARC-native core standard library modules
-runtime/      freestanding C runtime: pal.h/c, pal_ctx.S, arc.h/c, closure.c, fiber.h/c, builtins.c, main_entry.c
+runtime/      ARC runtime, platform adapters, fibers, and OS startup
 vendor/qbe/   vendored QBE 1.3 (source drop, built out-of-tree by ninja)
 test/         compiler unit/IR/negative test suites (ninja test_host)
 examples/     example programs
@@ -177,6 +177,11 @@ build/bin/occ compile --nostdlib -I build/stdlib examples/stdlib_test.ml -o buil
 build/bin/occ compile-mli examples/mod_lib.mli -o build/mod_lib.cmi
 build/bin/occ dump-lambda examples/hello.ml
 ```
+
+Ordinary builds use the normal runtime and Stdlib on Linux and macOS. This
+includes OS-backed static and shared libraries. The embedded profile is planned
+for libraries whose host controls startup and provides the platform services,
+with MCU targets further out. [Runtime profiles](.okf/concepts/platform-abstraction-layer.md#runtime-profiles)
 
 ## Package companion MVP
 

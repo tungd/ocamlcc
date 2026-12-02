@@ -966,9 +966,12 @@ OCamlCC's vendored QBE also supports `tailcall` as a block
 terminator. It uses the same callee and argument syntax as
 `call` and forwards the callee's result directly to the original
 caller. The callee must have the same return ABI as the current
-function. Variadic calls, aggregate returns, and arguments
-requiring outgoing stack storage are unsupported. Arguments
-must remain valid after the current function's frame is removed.
+function. Variadic calls and aggregate returns are unsupported.
+The ARM64 and AMD64 SysV and Apple targets can pass long (`l`)
+arguments on the stack when they fit in the current function's
+declared incoming stack argument area. Other targets require
+register arguments. Arguments must remain valid after the
+current function's frame is removed.
 
 ~ Variadic
 ~~~~~~~~~~

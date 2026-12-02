@@ -364,7 +364,7 @@ align(uint x, uint al)
 }
 
 static void
-selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
+selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp, uint incoming)
 {
 	Ins *i;
 	Class *ca, *c, cr;
@@ -378,8 +378,9 @@ selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
 
 	stk = 0;
 	for (i=i0, c=ca; i<i1; i++, c++) {
-		if (tail && (c->class & (Cstk | Cptr)))
-			err("tailcall arguments must fit in registers");
+		if (tail && ((c->class & Cptr) ||
+		    ((c->class & Cstk) && (i->op != Oarg || i->cls != Kl))))
+			err("tailcall stack arguments must be long scalars");
 		if (c->class & Cptr) {
 			i->arg[0] = newtmp("abi", Kl, fn);
 			stkblob(i->arg[0], c, fn, ilp);
@@ -390,9 +391,11 @@ selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
 			stk += c->size;
 		}
 	}
+	if (tail && stk > incoming)
+		err("tailcall stack arguments exceed incoming area");
 	stk = align(stk, 16);
 	rstk = getcon(stk, fn);
-	if (stk)
+	if (stk && !tail)
 		emit(Oadd, Kl, TMP(SP), TMP(SP), rstk);
 
 	if (tail)
@@ -462,10 +465,14 @@ selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
 			emit(Oblit1, 0, R, INT(c->size), R);
 			emit(Oblit0, 0, R, i->arg[1], r);
 		}
-		emit(Oadd, Kl, r, TMP(SP), getcon(off, fn));
+		/* The tail epilogue restores SP to the original argument base. */
+		if (tail)
+			emit(Oaddr, Kl, r, SLOT(-(off+2)), R);
+		else
+			emit(Oadd, Kl, r, TMP(SP), getcon(off, fn));
 		off += c->size;
 	}
-	if (stk)
+	if (stk && !tail)
 		emit(Osub, Kl, TMP(SP), TMP(SP), rstk);
 
 	for (i=i0, c=ca; i<i1; i++, c++)
@@ -776,7 +783,7 @@ arm64_abi(Fn *fn)
 				for (i0=i; i0>b->ins; i0--)
 					if (!isarg((i0-1)->op))
 						break;
-				selcall(fn, i0, i, &il);
+				selcall(fn, i0, i, &il, p.stk);
 				i = i0;
 				break;
 			case Ovastart:

@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-11-30T04:12:26Z
+  at: 2026-12-02T03:47:15Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -252,7 +252,9 @@ Pattern compilation in translmod produces two shapes:
 
 # Native tail calls
 
-Register-only calls between functions can use a native tail jump.
+Calls between functions can use a native tail jump when the arguments
+fit in registers or, on ARM64 and AMD64 SysV or Apple, in the incoming
+stack argument area.
 Exact closure calls use the entry pointer directly, and remaining
 application forms use a shared runtime dispatch path.
 [Native tail calls and recursion elimination](/concepts/tail-calls.md)

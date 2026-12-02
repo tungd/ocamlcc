@@ -520,7 +520,14 @@ rule run_ocaml_tailcall
 
 build test_ocaml_tailcall: run_ocaml_tailcall tests/tailcall/run.sh tests/tailcall/m1.ml tests/tailcall/m2.ml tests/tailcall/cps.ml tests/tailcall/slow.ml | $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a $stdlibdir/libocamlstdlib.a.opt
 
-build test: phony test_host ocpkg_test test_qbe_arm64_long_branch test_qbe_tailcall test_ocaml_tailcall test_default_stdlib test_stdlib_opt test_separate_exports test_native_ffi test_single_thread_rc test_single_thread_driver test_stdlib_runtime test_hello test_fib test_tail test_bools test_strings test_match test_mutual test_adt test_closures test_objects test_loops test_arrays_bytes test_arc_test test_exn test_weak_cycle test_cycle_collect test_mod_main test_stdlib_test test_fiber_test test_fiber_io test_fiber_wait test_qbe_pic test_pic_so test_mt_ffi test_tupled_letrec test_primitives_test test_bindgen
+rule run_freestanding_linux
+  command = sh tests/freestanding_linux.sh $builddir/bin/occ $builddir/qbe/qbe $cc
+  description = TEST libc-free runtime on Linux
+  pool = console
+
+build test_freestanding_linux: run_freestanding_linux tests/freestanding_linux.sh tests/freestanding_linux/kernel.ml tests/freestanding_linux/linux_start.S tests/freestanding_linux/linux_freestanding.c | $builddir/bin/occ $builddir/qbe/qbe
+
+build test: phony test_host ocpkg_test test_qbe_arm64_long_branch test_qbe_tailcall test_ocaml_tailcall test_freestanding_linux test_default_stdlib test_stdlib_opt test_separate_exports test_native_ffi test_single_thread_rc test_single_thread_driver test_stdlib_runtime test_hello test_fib test_tail test_bools test_strings test_match test_mutual test_adt test_closures test_objects test_loops test_arrays_bytes test_arc_test test_exn test_weak_cycle test_cycle_collect test_mod_main test_stdlib_test test_fiber_test test_fiber_io test_fiber_wait test_qbe_pic test_pic_so test_mt_ffi test_tupled_letrec test_primitives_test test_bindgen
 
 rule cc_rt_asan
   command = $cc $rt_cflags -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Iruntime -c $in -o $out

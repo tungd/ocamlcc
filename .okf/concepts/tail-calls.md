@@ -1,12 +1,12 @@
 ---
 type: Concept
 title: Native tail calls and recursion elimination
-description: Same-function backedges, register-only native jumps, and consuming closure application under ARC.
+description: Same-function backedges, native tail jumps, stack argument reuse, and consuming closure application under ARC.
 tags: [compiler, qbe, arc, fibers, tail-calls]
 status: stable
 generated:
   by: codex/1
-  at: 2026-11-28T10:59:06Z
+  at: 2026-12-02T03:47:15Z
 sources:
   - id: lowering
     resource: ../lib/codegen_expr.ml
@@ -46,10 +46,11 @@ A partial or over-applied value goes to a generated helper for its supplied
 arity. The helper uses local buffers and calls the runtime to normalize
 the application. The runtime can return a partial application or a result,
 or it can transfer a saturated closure and its arguments into the helper's
-buffer. The helper loads the arguments into registers and leaves its
-frame before entering the closure. This gives chains of saturated PAPs
-and final-stage over-applications bounded stack use within the register
-budget. Earlier over-application stages still have pending arguments to
+buffer. The helper loads the arguments before leaving its frame. It can
+reuse stack slots from its own incoming arguments on ARM64 and AMD64
+SysV or Apple. This gives chains of saturated PAPs and final-stage
+over-applications bounded stack use when the final call fits the helper's
+argument area. Earlier over-application stages still have pending arguments to
 apply once the first result returns.[^application][^runtime]
 
 # Ownership and control flow
@@ -77,16 +78,23 @@ rebuilt together with the runtime.[^runtime]
 
 # ABI and tradeoffs
 
-| QBE target | Integer argument registers | Maximum closure arguments |
-| --- | ---: | ---: |
-| `arm64`, `arm64_apple`, `rv64` | 8 | 7 |
-| `amd64_sysv`, `amd64_apple` | 6 | 5 |
-| `amd64_win` | 4 | 3 |
+| QBE target | Integer argument registers | Stack arguments on tail calls |
+| --- | ---: | --- |
+| `arm64`, `arm64_apple` | 8 | 64-bit values that fit the incoming area |
+| `amd64_sysv`, `amd64_apple` | 6 | 64-bit values that fit the incoming area |
+| `amd64_win` | 4 | Register-only |
+| `rv64` | 8 | Register-only |
 
-Outgoing stack arguments use ordinary calls. Vendored QBE rejects
-variadic tail calls and aggregate returns. This keeps caller stack
-argument locations outside the transformation. The register allocator
-keeps the indirect target live alongside the outgoing arguments.
+The compiler compares the final physical parameter count, including the
+closure pointer and any dispatcher selector, with the target's register
+count and the current entry's parameter count. The ARM64 and AMD64 SysV
+backends check the declared incoming area in bytes and store stack
+arguments into those slots before restoring the frame. The original
+return address stays in place. Calls requiring a larger area use the
+ordinary ABI. Vendored QBE rejects variadic tail calls, aggregate returns,
+and stack arguments other than 64-bit scalars on the reuse path. The
+register allocator keeps the indirect target live alongside the outgoing
+arguments.
 Each emitter copies it into a scratch register before the shared
 epilogue, then jumps through `x17`, `r11`, or `t0`. The ARM64 choice
 also satisfies BTI call landing pads and leaves `x16` available to
@@ -103,16 +111,25 @@ part of this toolchain's build contract.[^application][^runtime]
 - `test_qbe_tailcall` generates code for all six QBE targets and runs
   ten-million-step direct and indirect loops on native hosts with a
   512 KiB stack. It exercises every register arity, an indirect jump after
-  a 64 KiB frame, and code motion in a tail-call block. The code-motion fixture
+  a 64 KiB frame, and code motion in a tail-call block. The stack argument
+  cases also ran on Linux ARM64 and emulated Linux AMD64. The code-motion fixture
   reproduces the QBE spill assertion first seen when compiling Re for
   AutoAgent.
 - `test_ocaml_tailcall` runs a million cross-module calls and
   100,000-step closure chains in debug and release. The fiber probes
   run on 256 KiB and check ARC live-object counts, exceptions, suspension,
-  captured self loops, PAP saturation, and over-application.[^tests]
-- The final `ninja -j1 test asan_test` run passes the host, runtime,
-  package, and sanitizer suites on ARM64 macOS. The CPS fixture
-  cross-assembles on ARM64 ELF, AMD64 ELF, and AMD64 Mach-O.
+  captured self loops, PAP saturation, and over-application. The wide
+  fixture alternates an imported direct call and a closure call on a
+  512 KiB stack, rotating the arguments and checking the ARC live count.[^tests]
+- The focused run on 2026-12-02 passed both tail-call suites, the host
+  compiler suite, the cycle-collection fixture, and ASan/UBSan on ARM64
+  macOS.
+
+## Register-only implementation baseline (2026-11-28)
+
+- `ninja -j1 test asan_test` passed the host, runtime, package, and
+  sanitizer suites on ARM64 macOS. The CPS fixture cross-assembled on
+  ARM64 ELF, AMD64 ELF, and AMD64 Mach-O.
   A standalone Win64 tail-call fixture produces a COFF object.
   The full OCaml Win64 fixture encounters QBE's existing
   `extern/thread unsupported on amd64_win` restriction. RV64 is

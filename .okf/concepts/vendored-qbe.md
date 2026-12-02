@@ -6,7 +6,7 @@ tags: [qbe, vendor, build, pic]
 status: stable
 generated:
   by: codex/1
-  at: 2026-11-28T10:59:06Z
+  at: 2026-12-02T02:45:24Z
 sources:
   - id: qbe-upstream
     resource: https://c9x.me/compile/release/qbe-1.3.tar.xz
@@ -55,16 +55,17 @@ failed to assemble both edges. With the fix, the test passed and the
 unchanged four-unit Uucp reproducer built through `ocpkg` and printed `342`.
 [Package compatibility](/concepts/package-catalog.md#compatibility-evidence)
 
-# Register-only tail calls
+# Tail calls
 
 The vendored IL accepts `tailcall` as a terminator. Parsing creates a
 pinned `Otailcall` and a successor-free `Jtail`. Global code motion
 schedules the full argument group last, after any sunk computations.
-ABI lowering classifies the outgoing register arguments. Register
-allocation preserves those arguments and any indirect target through
-the exit. Each emitter
-restores its frame and branches directly or through a caller-saved
-scratch register. [Native tail calls and recursion elimination](/concepts/tail-calls.md)
+ABI lowering classifies the outgoing arguments. ARM64 and AMD64 SysV or
+Apple can store 64-bit stack arguments in the declared incoming slots
+when they fit. Register allocation preserves the register arguments and
+any indirect target through the exit. Each emitter restores its frame
+and branches directly or through a caller-saved scratch register.
+[Native tail calls and recursion elimination](/concepts/tail-calls.md)
 
 # Implementation status
 

@@ -6,7 +6,7 @@ okf_version: "0.2"
 
 Living knowledge for the ocamlcc project: an AOT compiler backend for OCaml
 targeting vendored [QBE](/concepts/vendored-qbe.md), paired with a
-freestanding Perceus-ARC runtime and Wren-style stackful fibers.
+Perceus-ARC runtime, platform hooks, and Wren-style stackful fibers.
 
 Start with the canonical design document at `../docs/design.md`, then follow
 links into the concepts below.
@@ -26,8 +26,8 @@ links into the concepts below.
 | [/concepts/memory-views.md](/concepts/memory-views.md) | draft | Bigarray scalar specialization and retained native memory views on ARM64/AMD64 Linux/macOS. |
 | [/concepts/arc-finalizers.md](/concepts/arc-finalizers.md) | draft | Finalizer ownership, resurrection and cycle collection. |
 | [/concepts/wren-fibers.md](/concepts/wren-fibers.md) | stable | Stackful fibers, shadow stack, and async poller (Phase 3). |
-| [/concepts/platform-abstraction-layer.md](/concepts/platform-abstraction-layer.md) | stable | The 6-hook freestanding PAL. |
-| [/concepts/roadmap.md](/concepts/roadmap.md) | stable | Phases, deliverables, and key risks. |
+| [/concepts/platform-abstraction-layer.md](/concepts/platform-abstraction-layer.md) | stable | Platform hooks, runtime profiles, and the Linux archive probe. |
+| [/concepts/roadmap.md](/concepts/roadmap.md) | stable | Design goals, compiler and runtime progress, and remaining work. |
 
 | [/concepts/stdlib-compatibility.md](/concepts/stdlib-compatibility.md) | stable | Upstream stdlib overlays and native test execution. |
 

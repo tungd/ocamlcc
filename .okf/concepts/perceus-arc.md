@@ -6,7 +6,7 @@ tags: [arc, memory, allocator, perceus, phase-2]
 status: stable
 generated:
   by: codex/1
-  at: 2026-11-28T10:59:06Z
+  at: 2026-12-02T03:47:15Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -210,6 +210,19 @@ insertions. A separate OCaml oracle built a self-referential int-pair list.
 Dropping it left two live objects, which an explicit collection reclaimed.
 Cycle eligibility therefore depends on the graph through the tail.
 
+### Trial table sizing
+
+The collector reserves space for the buffered roots before the trial. The
+table capacity stays a power of two while its backing allocation rounds to
+pages. Lookups and rehashing use the same mask, and the table still grows as
+traversal discovers additional objects. In 33 paired single-thread samples
+per build on macOS ARM64, collecting a 32,768-node ring went from a median of
+4.698 ms to 2.877 ms. Releasing an acyclic chain of the same size went from
+0.278 ms to 0.272 ms. Each sample reclaimed the ring and returned to the
+original ARC live count. These measurements cover the synthetic graphs.
+Hosted collection can also wait for active mutators and do finalizer
+discovery. The table change affects the trial itself.[^cycle-runtime]
+
 **Weak copies.** A shallow duplicate starts with its own weak-target state.
 `Weak.get_copy` uses the same copy path as `Obj.dup` and preserves the logical
 layout while taking ownership of copied pointer fields. Runtime-managed
@@ -353,3 +366,4 @@ matched the stock parser fixture output.
 
 [^arc-analysis]: `lib/arc_analysis.mli` exposes immutable program facts and ARC queries.
 [^arc-views]: `lib/arc_views.mli` exposes the local view and reuse rewrites.
+[^cycle-runtime]: `collect_cycles` coordinates mutators, the trial table, and finalizer discovery.

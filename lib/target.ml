@@ -38,10 +38,11 @@ let host_target = lazy (
 
 let detect_host_target () = Lazy.force host_target
 
-let max_tailcall_gpr_args t =
+let max_tailcall_args t ~incoming_arity =
   match t.qbe_target with
-  | "arm64" | "arm64_apple" | "rv64" -> 8
-  | "amd64_sysv" | "amd64_apple" -> 6
+  | "arm64" | "arm64_apple" -> max 8 incoming_arity
+  | "amd64_sysv" | "amd64_apple" -> max 6 incoming_arity
+  | "rv64" -> 8
   | "amd64_win" -> 4
   | _ -> 0
 

@@ -1,12 +1,12 @@
 ---
 type: Concept
 title: Platform abstraction layer
-description: The 6 freestanding hooks (pal.h) the entire C runtime depends on.
+description: Platform hooks, the normal OS runtime, and the embedded library boundary.
 tags: [runtime, c, freestanding, pal]
 status: stable
 generated:
-  by: autoagent/1
-  at: 2026-11-19
+  by: codex/1
+  at: 2026-12-02T03:47:15Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -20,6 +20,9 @@ sources:
   - id: rt-pal-ctx
     resource: ../runtime/pal_ctx.S
     title: pal_ctx.S — arm64 and x86_64 context switching
+  - id: linux-archive-probe
+    resource: ../tests/freestanding_linux.sh
+    title: Libc-free Linux archive integration test
 ---
 
 # Schema
@@ -63,3 +66,30 @@ frame, the struct size, and `pal_ctx_make` cannot drift apart per architecture.
 alignment exceeds the system page size, PAL maps extra whole pages and trims
 the prefix and suffix. `pal_page_free` releases the retained range using
 the requested slab size.
+
+# Runtime profiles
+
+The normal profile is the default for Linux and macOS. The OS-backed
+runtime supplies the Stdlib, normal process startup for executables, and
+platform I/O and thread support. The same profile can produce a static or
+shared library for another OS-backed program.
+
+The embedded profile is planned for code linked into an application or
+firmware. The host owns startup, invokes the module initializer, and
+supplies the platform services the library needs. A 64-bit archive with
+a host-supplied PAL is the first target for this boundary. MCU support also
+needs a supported backend and a target-specific runtime port.
+
+## Libc-free Linux runtime probe
+
+`test_freestanding_linux` puts compiled OCaml and the core runtime into an
+archive. A separate Linux host supplies startup, the PAL, and syscall shims.
+The test checks an allocating closure, ARC cleanup, uncaught
+exception exit, and ELF program headers. The probe uses the single-threaded
+runtime build and checks that the resulting binary has no interpreter,
+dynamic dependencies, or TLS segment.[^linux-archive-probe]
+The archive linked and ran on Linux ARM64 and emulated Linux AMD64 on
+2026-12-02 using QBE IL emitted by the macOS compiler.
+
+[^linux-archive-probe]: The test selects the Linux ABI, builds the archive,
+    and links the host objects with `-nostdlib -static`.

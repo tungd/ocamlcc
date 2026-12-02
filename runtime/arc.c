@@ -15,7 +15,7 @@ extern void ocamlcc_c_thread_free(void *p);
 
 _Atomic int g_cc_waiting = 0;
 _Atomic int g_active_mutators = 0;
-_Thread_local int tls_os_mutator_active = 0;
+ARC_THREAD_LOCAL int tls_os_mutator_active = 0;
 #ifdef OCAMLCC_SINGLE_THREAD_RC
 static ForeignRelease *pending_foreign_releases;
 static unsigned foreign_release_depth;
@@ -93,8 +93,8 @@ void resume_foreign_releases(void)
  * (return 0), never spin — spinning would self-deadlock on the -2 marker.
  * Only a slot marked -2 by a *different* thread is worth waiting on. */
 #define OCAMLC_INIT_MAX_DEPTH 64
-static _Thread_local _Atomic int64_t *tls_init_slots[OCAMLC_INIT_MAX_DEPTH];
-static _Thread_local int tls_init_depth = 0;
+static ARC_THREAD_LOCAL _Atomic int64_t *tls_init_slots[OCAMLC_INIT_MAX_DEPTH];
+static ARC_THREAD_LOCAL int tls_init_depth = 0;
 
 static int tls_init_slot_active(_Atomic int64_t *slot)
 {
@@ -123,7 +123,7 @@ static void tls_init_slot_pop(_Atomic int64_t *slot)
 
 #ifdef OCAMLCC_SINGLE_THREAD_RC
 _Atomic unsigned g_rc_owner_claimed;
-_Thread_local int tls_rc_owner;
+ARC_THREAD_LOCAL int tls_rc_owner;
 #endif
 
 
@@ -604,6 +604,7 @@ static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
             foreign_tail = NULL;
             fiber_destroy((Fiber *)(cur + 1));
         } else if (tag == ARC_TAG_CUSTOM) {
+#ifndef OCAMLCC_FREESTANDING
             void *p = (void *)(uintptr_t)(*(uint64_t *)(cur + 1));
             if (cur->reserved == ARC_CUSTOM_MUTEX)
                 ocamlcc_c_mutex_free(p);
@@ -615,7 +616,9 @@ static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
                 drop_child_val(&w, t->result, &tail);
                 drop_child_val(&w, t->exn, &tail);
                 ocamlcc_c_thread_free(p);
-            } else if (cur->reserved == ARC_CUSTOM_BIGARRAY) {
+            } else
+#endif
+            if (cur->reserved == ARC_CUSTOM_BIGARRAY) {
                 ArcBigarray *a = (void *)(cur + 1);
                 drop_child_val(&w, (int64_t)(uintptr_t)a->backing, &tail);
             } else if (cur->reserved == ARC_CUSTOM_BIGARRAY_BUFFER) {

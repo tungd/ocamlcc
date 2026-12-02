@@ -141,13 +141,18 @@ static inline size_t trial_hash(const ArcHeader *h)
     return (size_t)x;
 }
 
-static void trial_grow(TrialMap *tm)
+static void trial_reserve(TrialMap *tm, size_t entries)
 {
-    size_t new_cap = (tm->cap == 0u) ? 256u : (tm->cap * 2u);
+    size_t new_cap = tm->cap == 0u ? 512u : tm->cap;
+    while (entries * 3u > new_cap * 2u)
+        new_cap *= 2u;
+    if (new_cap == tm->cap)
+        return;
+
+    /* Round the mapping size independently of the power-of-two table. */
     size_t new_bytes =
         (new_cap * sizeof(TrialEntry) + (size_t)LARGE_PAGE_ALIGN - 1u) &
         ~((size_t)LARGE_PAGE_ALIGN - 1u);
-    new_cap = new_bytes / sizeof(TrialEntry);
     TrialEntry *ne = (TrialEntry *)pal_page_alloc(new_bytes);
     if (ne == NULL)
         pal_abort();
@@ -155,9 +160,9 @@ static void trial_grow(TrialMap *tm)
     if (tm->entries != NULL) {
         for (size_t i = 0; i < tm->cap; i++) {
             if (tm->entries[i].hdr != NULL) {
-                size_t j = trial_hash(tm->entries[i].hdr) % new_cap;
+                size_t j = trial_hash(tm->entries[i].hdr) & (new_cap - 1u);
                 while (ne[j].hdr != NULL)
-                    j = (j + 1u) % new_cap;
+                    j = (j + 1u) & (new_cap - 1u);
                 ne[j] = tm->entries[i];
             }
         }
@@ -171,15 +176,13 @@ static void trial_grow(TrialMap *tm)
 static TrialEntry *trial_get(TrialMap *tm, ArcHeader *h)
 {
     if (tm->entries == NULL || (tm->len + 1u) * 3u > tm->cap * 2u)
-        trial_grow(tm);
-    /* Page-rounded capacity may not be a power of two. Use the same
-       probing rule during lookup and rehash. */
-    size_t cap = tm->cap;
-    size_t j = trial_hash(h) % cap;
+        trial_reserve(tm, tm->len + 1u);
+    size_t mask = tm->cap - 1u;
+    size_t j = trial_hash(h) & mask;
     while (tm->entries[j].hdr != NULL) {
         if (tm->entries[j].hdr == h)
             return &tm->entries[j];
-        j = (j + 1u) % cap;
+        j = (j + 1u) & mask;
     }
     tm->entries[j].hdr = h;
     tm->entries[j].rc =
@@ -413,6 +416,8 @@ int64_t collect_cycles(int discover_finalizers)
     atomic_store_explicit(&g_cc_active, 1, memory_order_release);
 
     TrialMap tm = {0};
+    if (g_cc_roots.len != 0u)
+        trial_reserve(&tm, g_cc_roots.len);
     /* The normal cycle trial omits leaves. A registered leaf can also be
      * unreachable via a dying parent, so account for incoming edges to
      * leaves during discovery. The sweep still reclaims them by ARC. */

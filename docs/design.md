@@ -3,7 +3,7 @@
 ## 1. Executive Summary
 
 OCaml-QBE is an alternative ahead-of-time (AOT) compiler backend and
-freestanding runtime for OCaml built on top of QBE (v1.3+). By reusing OCaml's
+ARC runtime for OCaml built on top of QBE (v1.3+). By reusing OCaml's
 official frontend (compiler-libs) and replacing the tracing garbage collector
 and multicore domain runtime with Perceus-style Automatic Reference Counting
 (ARC) and Wren-style stackful coroutines, the project enables deterministic
@@ -28,15 +28,15 @@ native library packaging for mobile (iOS and Android) and desktop platforms.
 4. **Lightweight Cooperative Concurrency**: Implement Wren-style stackful
    fibers with deterministic ARC cleanup when suspended fibers are abandoned,
    avoiding heavy external event loops like libuv.
-5. **Minimal / Freestanding libc Footprint**: Decouple core runtime logic
-   behind a 6-primitive Platform Abstraction Layer (pal.h), enabling
-   zero-dependency static binaries on Linux via raw syscalls while
-   integrating cleanly with libSystem (iOS) and Bionic libc (Android).
+5. **Normal and Embedded Runtime Profiles**: Use the platform C runtime,
+   operating system services, and the OCaml Stdlib for normal Linux and macOS
+   programs and libraries. For embedded libraries and future firmware builds,
+   use the core ARC runtime behind platform hooks supplied by the host or board.
 
 ### Non-Goals
 
-- 32-bit microcontrollers (MCUs): QBE targets 64-bit architectures
-  exclusively; bare-metal 32-bit targets (Cortex-M, ESP32) are out of scope.
+- The current toolchain targets 64-bit systems. MCU backends and 32-bit
+  value layouts are future work for the embedded profile.
 - Binary compatibility with legacy opam C-stubs: breaking away from
   caml/mlvalues.h and GC root macros (CAMLparam/CAMLlocal) is intentional to
   enable direct C ABI interop and unboxed value layouts.
@@ -171,8 +171,8 @@ ocaml-qbe build --target ios-xcframework src/core.mli src/core.ml -o build/Core.
 # Build Android JNI Shared Libraries (arm64-v8a + x86_64)
 ocaml-qbe build --target android-aar src/core.mli src/core.ml -o build/core.aar
 
-# Build Static Zero-Dependency Linux Binary
-ocaml-qbe build --target linux-amd64-static src/main.ml -o build/app
+# Build an OS-backed Linux executable
+occ build --target linux-amd64 src/main.ml -o build/app
 ```
 
 - **Header Generation**: top-level values exported in .mli files
@@ -194,6 +194,6 @@ ocaml-qbe build --target linux-amd64-static src/main.ml -o build/app
 
 | Risk | Impact | Mitigation |
 |------|--------|------------|
-| Stack growth across wide tail calls | Calls with outgoing stack arguments can grow the native stack. | Keep self and intra-SCC recursion in explicit QBE loops. Use the vendored QBE tail-call terminator for register-only edges. |
+| Stack growth across wide tail calls | Calls that need more stack argument space than the current entry received can grow the native stack. | Keep self and intra-SCC recursion in explicit QBE loops. On ARM64 and AMD64 SysV or Apple, reuse incoming stack slots for eligible 64-bit tail-call arguments. |
 | Hidden reference cycles | Mutable records/closures forming cycles will leak under pure ARC. | Provide Weak.t in core stdlib, emit compiler warnings on cyclic `let rec` value definitions, and include an opt-in trial-deletion cycle collector. |
 | Shadow-stack overhead on deep call chains | Pushing every live pointer on yielding call paths adds memory traffic. | Run static yield-effect inference so only functions that can transitively suspend emit shadow-stack spills; keep leaf/pure functions purely in registers. |

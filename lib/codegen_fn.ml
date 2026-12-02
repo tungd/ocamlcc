@@ -19,7 +19,7 @@ let emit_group_wrapper b ~wrapper_name ~pass_clos ~target_global ~arity
   in
   let call = { fn = Global target_global; args = call_args } in
   let insts, term =
-    if fits_tailcall b (List.length call_args) then
+    if fits_tailcall b ~incoming_arity:(arity + 1) (List.length call_args) then
       [], Tail_call call
     else
       let result = fresh_temp b "wres" in
@@ -166,11 +166,11 @@ let compile_function compile_aexpr b id (lf : Anf.lfunction) ~has_closure
   in
   let tagged_entries = Option.map (fun (index, cases) ->
     index, List.map (fun (tag, entry, _) -> tag, entry) cases) dispatch in
+  let ps = List.map (fun (_, n) -> (Long, n)) param_binders in
+  let params = if has_closure then (Long, clos_param) :: ps else ps in
   with_fn_state ?tagged_entries b ~self:(Some id) ~entry_label:"loop"
-    ~in_init:false (fun () ->
+    ~in_init:false ~incoming_arity:(List.length params) (fun () ->
       with_shadowed_vars b shadowed_ids (fun () ->
-          let ps = List.map (fun (_, n) -> (Long, n)) param_binders in
-          let params = if has_closure then (Long, clos_param) :: ps else ps in
           if has_closure then begin
             let closure = mark_heap b (Temp clos_param) in
             bind_value b id closure;
@@ -268,9 +268,9 @@ let compile_scc_group compile_aexpr b gname ~export ~with_closure members =
   let formal_sel = fresh_name b "grpfn" in
   let formal_slots = List.init max_arity (fun _ -> fresh_name b "grpslot") in
   let long_binders = List.map (fun name -> Long, name) in
+  let params = long_binders (formal_clos @ (formal_sel :: formal_slots)) in
   with_fn_state ~group_entries b ~self:None ~entry_label:"start"
-    ~in_init:false (fun () ->
-      let params = long_binders (formal_clos @ (formal_sel :: formal_slots)) in
+    ~in_init:false ~incoming_arity:(List.length params) (fun () ->
       let entry_args member =
         let slots, _ = split_at (List.length member.argument_phis) formal_slots in
         List.map (fun name -> Temp name) (formal_clos @ slots)

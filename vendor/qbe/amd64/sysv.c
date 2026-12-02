@@ -3,6 +3,8 @@
 typedef struct AClass AClass;
 typedef struct RAlloc RAlloc;
 
+enum { FirstStackSlot = 4 }; /* 16 bytes above RBP */
+
 struct AClass {
 	Typ *type;
 	int inmem;
@@ -300,7 +302,7 @@ rarg(int ty, int *ni, int *ns)
 }
 
 static void
-selcall(Fn *fn, Ins *i0, Ins *i1, RAlloc **rap)
+selcall(Fn *fn, Ins *i0, Ins *i1, RAlloc **rap, uint incoming)
 {
 	Ins *i;
 	AClass *ac, *a, aret;
@@ -320,18 +322,22 @@ selcall(Fn *fn, Ins *i0, Ins *i1, RAlloc **rap)
 	} else
 		ca = argsclass(i0, i1, ac, Oarg, 0, &env);
 
-	for (stk=0, a=&ac[i1-i0]; a>ac;)
+	for (stk=0, a=&ac[i1-i0], i=i1; a>ac;) {
+		i--;
 		if ((--a)->inmem) {
-			if (tail)
-				err("tailcall arguments must fit in registers");
+			if (tail && (i->op != Oarg || i->cls != Kl))
+				err("tailcall stack arguments must be long scalars");
 			if (a->align > 4)
 				err("sysv abi requires alignments of 16 or less");
 			stk += a->size;
 			if (a->align == 4)
 				stk += stk & 15;
 		}
+	}
+	if (tail && stk > incoming)
+		err("tailcall stack arguments exceed incoming area");
 	stk += stk & 15;
-	if (stk) {
+	if (stk && !tail) {
 		r = getcon(-(int64_t)stk, fn);
 		emit(Osalloc, Kl, R, r, R);
 	}
@@ -413,22 +419,25 @@ selcall(Fn *fn, Ins *i0, Ins *i1, RAlloc **rap)
 	if (!stk)
 		return;
 
-	r = newtmp("abi", Kl, fn);
+	r = tail ? R : newtmp("abi", Kl, fn);
 	for (i=i0, a=ac, off=0; i<i1; i++, a++) {
 		if (i->op >= Oarge || !a->inmem)
 			continue;
-		r1 = newtmp("abi", Kl, fn);
+		if (i->op == Oargc && a->align == 4)
+			off += off & 15;
+		/* A tail call leaves the original return address in place. */
+		r1 = tail ? SLOT(-(FirstStackSlot + off/4)) : newtmp("abi", Kl, fn);
 		if (i->op == Oargc) {
-			if (a->align == 4)
-				off += off & 15;
 			emit(Oblit1, 0, R, INT(a->type->size), R);
 			emit(Oblit0, 0, R, i->arg[1], r1);
 		} else
 			emit(Ostorel, 0, R, i->arg[0], r1);
-		emit(Oadd, Kl, r1, r, getcon(off, fn));
+		if (!tail)
+			emit(Oadd, Kl, r1, r, getcon(off, fn));
 		off += a->size;
 	}
-	emit(Osalloc, Kl, r, getcon(stk, fn), R);
+	if (!tail)
+		emit(Osalloc, Kl, r, getcon(stk, fn), R);
 }
 
 static int
@@ -473,7 +482,7 @@ selpar(Fn *fn, Ins *i0, Ins *i1)
 		fn->retr = r;
 	}
 
-	for (i=i0, a=ac, s=4; i<i1; i++, a++) {
+	for (i=i0, a=ac, s=FirstStackSlot; i<i1; i++, a++) {
 		switch (a->inmem) {
 		case 1:
 			if (a->align > 4)
@@ -702,7 +711,7 @@ amd64_sysv_abi(Fn *fn)
 				for (i0=i; i0>b->ins; i0--)
 					if (!isarg((i0-1)->op))
 						break;
-				selcall(fn, i0, i, &ral);
+				selcall(fn, i0, i, &ral, (fa >> 12) - 4*FirstStackSlot);
 				i = i0;
 				break;
 			case Ovastart:

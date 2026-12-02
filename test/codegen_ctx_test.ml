@@ -12,7 +12,7 @@ let () =
   (* Nested fn_state must isolate insts/blocks/labels/try_stack and restore on
      normal return and on exception. *)
   Codegen_ctx.with_fn_state b ~self:None ~entry_label:"loop"
-    ~in_init:false (fun () ->
+    ~in_init:false ~incoming_arity:0 (fun () ->
       Codegen_ctx.start_block b "inner_start";
       Codegen_ctx.emit b (Qbe_il.Copy (Long, Temp "y", Int 2L));
       Codegen_ctx.close_ret b (Some (Int 2L)));
@@ -23,7 +23,7 @@ let () =
   in
   (try
      Codegen_ctx.with_fn_state ~group_entries b ~self:None
-       ~entry_label:"dispatch" ~in_init:false (fun () ->
+       ~entry_label:"dispatch" ~in_init:false ~incoming_arity:0 (fun () ->
          assert (Option.is_some (Codegen_ctx.group_entry b member));
          Codegen_ctx.emit b (Qbe_il.Copy (Long, Temp "z", Int 3L));
          failwith "boom")

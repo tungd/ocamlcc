@@ -63,7 +63,7 @@ val with_fn_state :
   ?group_entries:tail_entry Ident.Map.t ->
   ?tagged_entries:(int * (int64 * tail_entry) list) ->
   t -> self:Ident.t option -> entry_label:string ->
-  in_init:bool -> (unit -> 'a) -> 'a
+  in_init:bool -> incoming_arity:int -> (unit -> 'a) -> 'a
 
 val self : t -> Ident.t option
 val group_entry : t -> Ident.t -> tail_entry option
@@ -91,7 +91,7 @@ val insert_header_phis : t -> (ty * string) list -> Qbe_il.t list -> unit
 
 val max_tailcall_args : t -> int
 val tail_apply_helper : t -> int -> (string -> unit) -> string
-val fits_tailcall : t -> int -> bool
+val fits_tailcall : t -> ?incoming_arity:int -> int -> bool
 val return_call : t -> tail:bool -> call -> Qbe_il.t
 
 val try_handler : t -> string option

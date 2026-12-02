@@ -12,6 +12,13 @@
 
 #define ARC_PRIVATE __attribute__((visibility("hidden")))
 
+/* The freestanding process starts before a C library can initialize TLS. */
+#ifdef OCAMLCC_FREESTANDING
+#define ARC_THREAD_LOCAL
+#else
+#define ARC_THREAD_LOCAL _Thread_local
+#endif
+
 #define SLAB_SIZE        (64u * 1024u)
 #define LARGE_PAGE_ALIGN (16u * 1024u)
 #define NUM_SIZE_CLASSES 12
@@ -97,11 +104,11 @@ extern ARC_PRIVATE ArcSpinLock g_cc_lock;
 extern ARC_PRIVATE _Atomic int g_cc_active;
 extern ARC_PRIVATE _Atomic int g_cc_waiting;
 extern ARC_PRIVATE _Atomic int g_active_mutators;
-extern ARC_PRIVATE _Thread_local int tls_os_mutator_active;
+extern ARC_PRIVATE ARC_THREAD_LOCAL int tls_os_mutator_active;
 
 #ifdef OCAMLCC_SINGLE_THREAD_RC
 extern ARC_PRIVATE _Atomic unsigned g_rc_owner_claimed;
-extern ARC_PRIVATE _Thread_local int tls_rc_owner;
+extern ARC_PRIVATE ARC_THREAD_LOCAL int tls_rc_owner;
 #endif
 
 static inline void check_rc_thread(void)

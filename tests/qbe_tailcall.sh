@@ -49,7 +49,8 @@ generate_indirect() {
 
 for target in arm64 arm64_apple amd64_sysv amd64_apple amd64_win rv64; do
     case "$target" in
-        amd64_sysv|amd64_apple) limit=6 ;;
+        amd64_sysv|amd64_apple) limit=9 ;;
+        arm64|arm64_apple) limit=11 ;;
         amd64_win) limit=4 ;;
         *) limit=8 ;;
     esac
@@ -79,7 +80,13 @@ function :result $bad() {
 @entry
     tailcall $callee()
 }' 'tailcall does not support aggregate returns'
-for target in arm64 amd64_sysv amd64_win rv64; do
+for target in arm64 amd64_sysv; do
+    reject "$target" 'function $bad() {
+@entry
+    tailcall $callee(l 1, l 2, l 3, l 4, l 5, l 6, l 7, l 8, l 9)
+}' 'tailcall stack arguments exceed incoming area'
+done
+for target in amd64_win rv64; do
     reject "$target" 'function $bad() {
 @entry
     tailcall $callee(l 1, l 2, l 3, l 4, l 5, l 6, l 7, l 8, l 9)

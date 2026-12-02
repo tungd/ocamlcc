@@ -8,7 +8,9 @@ type t = {
 }
 
 val detect_host_target : unit -> t
-val max_tailcall_gpr_args : t -> int
+(** Maximum long arguments that can tail-call from an entry with the given
+    number of long parameters. Some targets can reuse incoming stack slots. *)
+val max_tailcall_args : t -> incoming_arity:int -> int
 val resolve : string -> (t, string) result
 val is_host : t -> bool
 

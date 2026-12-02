@@ -51,7 +51,8 @@ let call_closure b clos_val (arg_vals : t list) : t =
    call. Load its outgoing values while the scratch buffers are still live. *)
 let tail_apply_entry b arity =
   tail_apply_helper b arity (fun name ->
-    with_fn_state b ~self:None ~entry_label:"start" ~in_init:false (fun () ->
+    with_fn_state b ~self:None ~entry_label:"start" ~in_init:false
+      ~incoming_arity:(arity + 1) (fun () ->
       start_block b "start";
       let clos = fresh_name b "clos" in
       let params = List.init arity (fun _ -> fresh_name b "arg") in
