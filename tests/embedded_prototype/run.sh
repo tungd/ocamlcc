@@ -12,8 +12,9 @@ if [ "$#" -eq 0 ]; then
     set -- build/bin/occ
 fi
 compiler=$1
+"$compiler" compile-mli --nostdlib --nopervasives "$source/filter.mli" -o "$out/filter.cmi"
 for unit in score filter projection features; do
-    "$compiler" compile-embedded "$source/$unit.ml" -o "$out/${unit}_generated.c" \
+    "$compiler" compile-embedded -I "$out" "$source/$unit.ml" -o "$out/${unit}_generated.c" \
         --emit-header "$out/${unit}_generated.h"
 done
 
@@ -46,6 +47,14 @@ PY
     "$source/features_probe.c" "$runtime/ocamlcc_embedded.c" \
     "$out/features_generated.c" -o "$out/features_probe"
 "$out/features_probe"
+
+"$compiler" bindgen --embedded --generated-header filter_generated.h \
+    "$source/filter.mli" -o "$out/filter_typed.h" --shim "$out/filter_typed.c"
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -I"$runtime" -I"$out" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    "$source/bindgen_probe.c" "$out/filter_typed.c" "$runtime/ocamlcc_embedded.c" \
+    "$out/filter_generated.c" -o "$out/bindgen_probe"
+"$out/bindgen_probe"
 
 unsupported=$(mktemp -d "$out/unsupported.XXXXXX")
 trap 'rm -rf "$unsupported"' EXIT

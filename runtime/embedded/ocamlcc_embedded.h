@@ -6,6 +6,18 @@
 
 typedef uintptr_t ocamlcc_embedded_value;
 
+typedef enum {
+    OCAMLCC_EMBEDDED_OK = 0,
+    OCAMLCC_EMBEDDED_ERR_NULL = 1,
+    OCAMLCC_EMBEDDED_ERR_RANGE = 2,
+    OCAMLCC_EMBEDDED_ERR_CAPACITY = 3
+} ocamlcc_embedded_status;
+
+static inline bool ocamlcc_embedded_fits_int(int32_t input)
+{
+    return input >= -INT32_C(1073741824) && input <= INT32_C(1073741823);
+}
+
 struct ocamlcc_embedded_stats {
     unsigned allocations;
     unsigned retains;

@@ -19,7 +19,7 @@ let usage =
    \       occ compile-embedded [-I dir] [--emit-header h] <file.ml> [-o <out.c>]\n\
    \       occ compile-mli [-I dir] [--nostdlib] [--nopervasives] \
    <file.mli> [-o <out.cmi>]\n\
-   \       occ bindgen [-I dir] [--nostdlib] [--nopervasives] \
+   \       occ bindgen [--embedded] [--generated-header <gen.h>] [-I dir] [--nostdlib] [--nopervasives] \
    [--shim <out.c>] <file.mli> [-o <out.h>]\n\
    \       occ archive-opt <archive.a> <unit.opt>...\n\
    \       occ object-opt <unit.opt>\n\
@@ -61,6 +61,8 @@ type cli_opts = {
   verbose : bool;
   ppx : Ppx.spec list;
   dump_source : bool;
+  embedded : bool;
+  generated_header : string option;
 }
 
 let default_opts =
@@ -98,7 +100,9 @@ let default_opts =
     extra_ldflags = [];
     verbose = false;
     ppx = [];
-    dump_source = false }
+    dump_source = false;
+    embedded = false;
+    generated_header = None }
 
 let parse_opts args =
   let rec go opts = function
@@ -130,6 +134,9 @@ let parse_opts args =
         go { opts with cmi_prefix = Some p; emit_cmi = true } rest
     | "--mod" :: rest -> go { opts with is_mod = true } rest
     | "--shim" :: path :: rest -> go { opts with shim_out = Some path } rest
+    | "--embedded" :: rest -> go { opts with embedded = true } rest
+    | "--generated-header" :: path :: rest ->
+        go { opts with generated_header = Some path } rest
     | "--target" :: t :: rest -> go { opts with target = Some t } rest
     | "--shared" :: rest ->
         go { opts with kind = Some Driver.Kind_shared } rest
@@ -382,14 +389,25 @@ let bindgen opts =
       match
         let open Sys_util.Result_syntax in
         let* ast = prepare_source opts Ppx.parse_and_rewrite_intf Pprintast.signature file in
-        C_bindgen.generate_file ?ast ~include_dirs:opts.include_dirs
-          ~nopervasives:opts.nopervasives ~nostdlib:opts.nostdlib
-          ?header_include ~filename:file ~modname ()
+        if opts.embedded then
+          let* { Embedded_bindgen.header; shim_c; _ } =
+            Embedded_bindgen.generate_file ?ast ~include_dirs:opts.include_dirs
+              ?header_include ?generated_header:opts.generated_header
+              ~filename:file ~modname ()
+          in
+          Ok (header, shim_c)
+        else
+          let* { C_bindgen.header; shim_c; _ } =
+            C_bindgen.generate_file ?ast ~include_dirs:opts.include_dirs
+              ~nopervasives:opts.nopervasives ~nostdlib:opts.nostdlib
+              ?header_include ~filename:file ~modname ()
+          in
+          Ok (header, shim_c)
       with
       | Error msg ->
           prerr_endline ("occ: error: " ^ msg);
           2
-      | Ok { header; shim_c; _ } ->
+      | Ok (header, shim_c) ->
           write_out opts.out header;
           (let shim_path =
              match (opts.shim_out, opts.out) with

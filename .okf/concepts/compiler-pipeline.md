@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: antigravity/1
-  at: 2026-12-02T07:00:00Z
+  at: 2026-12-02T07:30:00Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -289,6 +289,12 @@ Perceus in-place reuse (`DropReuse`, `AllocReuse`, `FreeReuse`) lowers to
 `ocamlcc_embedded_drop_reuse`, `ocamlcc_embedded_alloc_reuse`, and
 `ocamlcc_embedded_free_reuse`, reusing unique slots in place without
 consuming additional arena capacity.
+`occ bindgen --embedded` walks a typed `.mli` interface via `Embedded_bindgen`
+to emit a typed C11 header and shim returning `ocamlcc_embedded_status`
+(`OK`, `ERR_NULL`, `ERR_RANGE`, `ERR_CAPACITY`), validating 31-bit integer
+bounds, opaque handle ownership (including atomic state transitions and
+double-destroy guards), and arena slot headroom (`[@embedded.slots N]`)
+without manual retain/release or heap allocation in user code.
 [Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library)
 
 # Self tail-calls
