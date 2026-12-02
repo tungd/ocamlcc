@@ -146,6 +146,21 @@ type emit_ctx = {
 let record_extern ctx sym arity =
   Hashtbl.replace ctx.extern_decls sym arity
 
+let valid_c_ident s =
+  let len = String.length s in
+  if len = 0 then false
+  else if len >= 5 && String.sub s 0 5 = "caml_" then false
+  else
+    let is_start = function 'a' .. 'z' | 'A' .. 'Z' | '_' -> true | _ -> false in
+    let is_cont = function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> true | _ -> false in
+    is_start s.[0] &&
+    let rec loop i = if i = len then true else is_cont s.[i] && loop (i + 1) in
+    loop 1
+
+let is_tagged_repr = function
+  | Primitive.Same_as_ocaml_repr -> true
+  | _ -> false
+
 let note_fields ctx n =
   if n > !(ctx.max_fields) then ctx.max_fields := n
 
@@ -289,6 +304,15 @@ let computation ctx : Anf.cexpr -> string =
           record_extern ctx sym arity;
           Printf.sprintf "%s(%s)" sym (String.concat ", " (List.map atom args))
       | _ -> unsupported "imported module call")
+  | NativeCcall ({ primitive = pd; _ }, args) ->
+      let sym = if pd.Primitive.prim_native_name <> "" then pd.prim_native_name else pd.prim_name in
+      if not (valid_c_ident sym) then
+        unsupported ("external C symbol " ^ sym);
+      if not (is_tagged_repr pd.prim_native_repr_res
+              && List.for_all is_tagged_repr pd.prim_native_repr_args) then
+        unsupported "unboxed external C ABI";
+      record_extern ctx sym (List.length args);
+      Printf.sprintf "%s(%s)" sym (String.concat ", " (List.map atom args))
   | LoopPollDue _ | KeepAlive _ ->
       "OCAMLCC_EMBEDDED_CONST_INT(0)"
   | _ -> unsupported "computation"

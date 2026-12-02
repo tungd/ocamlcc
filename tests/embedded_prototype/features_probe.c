@@ -2,6 +2,26 @@
 
 #include <stdio.h>
 
+static int32_t g_matrix = 0x1234;
+static uint8_t g_last_report[4];
+static unsigned g_report_len = 0;
+
+ocamlcc_embedded_value host_read_matrix(ocamlcc_embedded_value unit_arg)
+{
+    (void)unit_arg;
+    return ocamlcc_embedded_int((uint32_t)g_matrix);
+}
+
+ocamlcc_embedded_value host_send_report(ocamlcc_embedded_value bytes_val)
+{
+    unsigned len = ocamlcc_embedded_byte_length(bytes_val);
+    const uint8_t *ptr = ocamlcc_embedded_bytes_ptr(bytes_val);
+    g_report_len = len;
+    for (unsigned i = 0; i < len && i < 4; ++i)
+        g_last_report[i] = ptr[i];
+    return ocamlcc_embedded_int(0);
+}
+
 static int check_int(const char *label, ocamlcc_embedded_value got, int32_t expected)
 {
     int32_t actual = ocamlcc_embedded_to_int(got);
@@ -136,6 +156,19 @@ int main(void)
         return 1;
     if (ocamlcc_embedded_measure().live != 0) {
         fprintf(stderr, "FAIL live after mutable tests=%u expected 0\n",
+                ocamlcc_embedded_measure().live);
+        return 1;
+    }
+
+    /* Tagged external C calls (OCaml -> C) */
+    if (!check_int("poll_and_send",
+                   ocamlcc_embedded_Features_poll_5fand_5fsend(ocamlcc_embedded_int(0)),
+                   0x1234))
+        return 1;
+    if (g_report_len != 4 || g_last_report[0] != 0x34 || g_last_report[1] != 0x12 ||
+        ocamlcc_embedded_measure().live != 0) {
+        fprintf(stderr, "FAIL external C report len=%u b0=0x%x b1=0x%x live=%u\n",
+                g_report_len, g_last_report[0], g_last_report[1],
                 ocamlcc_embedded_measure().live);
         return 1;
     }

@@ -93,6 +93,9 @@ let array_loop_sum n =
   done;
   acc.contents
 
+external host_read_matrix : unit -> int = "host_read_matrix"
+external host_send_report : bytes -> unit = "host_send_report"
+
 let hid_packet_checksum mods k0 k1 =
   let b = bytes_create 8 in
   bytes_set b 0 (char_of_int mods);
@@ -103,3 +106,11 @@ let hid_packet_checksum mods k0 k1 =
   + char_code (bytes_get b 2)
   + char_code (bytes_get b 3)
   + bytes_len b
+
+let poll_and_send () =
+  let m = host_read_matrix () in
+  let b = bytes_create 4 in
+  bytes_set b 0 (char_of_int (m land 255));
+  bytes_set b 1 (char_of_int ((m lsr 8) land 255));
+  host_send_report b;
+  m

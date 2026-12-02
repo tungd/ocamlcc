@@ -205,6 +205,24 @@ let () =
   |} in
   if not (contains ~needle:"_Static_assert(OCAMLCC_EMBEDDED_MAX_FIELDS >=" mut_out.source) then
     failwith "expected _Static_assert for OCAMLCC_EMBEDDED_MAX_FIELDS";
+  (* Tagged external C calls (OCaml -> C) *)
+  let ext_out = expect_success {|
+    external board_read_matrix : unit -> int = "board_read_matrix"
+    external usb_send_report : bytes -> unit = "usb_send_report"
+    external bytes_create : int -> bytes = "caml_create_bytes"
+    external bytes_set : bytes -> int -> char -> unit = "%bytes_safe_set"
+    external char_of_int : int -> char = "%identity"
+    let tick () =
+      let m = board_read_matrix () in
+      let b = bytes_create 4 in
+      bytes_set b 0 (char_of_int m);
+      usb_send_report b;
+      m
+  |} in
+  if not (contains ~needle:"extern ocamlcc_embedded_value board_read_matrix(" ext_out.source) then
+    failwith "expected extern declaration for board_read_matrix";
+  if not (contains ~needle:"extern ocamlcc_embedded_value usb_send_report(" ext_out.source) then
+    failwith "expected extern declaration for usb_send_report";
   (* Determinism: repeated compilation produces identical C and header *)
   let det1 = expect_success "external ( + ) : int -> int -> int = \"%addint\" let f x = x + 1" in
   let det2 = expect_success "external ( + ) : int -> int -> int = \"%addint\" let f x = x + 1" in
