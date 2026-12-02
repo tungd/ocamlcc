@@ -125,7 +125,7 @@ let prebuilt directory ~prefer_archive =
     if objects = [] then None else Some (Prebuilt { directory; objects })
 
 let link_inputs ?parallel ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
-    ~verbose ~qbe ~(target : Target.t) ~toolchain = function
+    ~verbose ?qbe ~(target : Target.t) ~toolchain = function
   | Disabled | Unavailable -> Ok []
   | Prebuilt { objects; _ } -> Ok objects
   | Compiled { units; _ } ->
@@ -136,8 +136,11 @@ let link_inputs ?parallel ?(mode = Build_mode.Release) ?debug_info ?(cflags = []
         modname, (fun () ->
           let asm = prefix ^ ".s" in
           let obj = prefix ^ ".o" in
-          let* () = run_cmd ~verbose ~stdout_file:asm qbe
-              ["-t"; target.qbe_target; prefix ^ ".ssa"] in
+          let* () =
+            match qbe with
+            | None -> Qbe_embed.compile ~target:target.qbe_target ~ssa_path:(prefix ^ ".ssa") ~asm_path:asm
+            | Some qbe_bin -> run_cmd ~verbose ~stdout_file:asm qbe_bin ["-t"; target.qbe_target; prefix ^ ".ssa"]
+          in
           let* () = Linker.compile_source ~verbose toolchain cc_flags asm obj in
           Export_summary.write_unit ~prefix exports;
           Export_summary.write_unit_object (prefix ^ ".opt");
@@ -179,9 +182,14 @@ let prepare_cached ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
     | None ->
         match Target.stdlib_sources sources with
         | Some path -> (
-            match cache_dir, compiler, qbe, target, toolchain with
-            | Some cache, Some compiler_bin, Some qbe_bin, Some target, Some tc ->
-                let* digests = Build_cache.fingerprints [compiler_bin; qbe_bin; path] in
+            match cache_dir, compiler, target, toolchain with
+            | Some cache, Some compiler_bin, Some target, Some tc ->
+                let qbe_files, qbe_mode =
+                  match qbe with
+                  | None -> [], "embedded"
+                  | Some qbe_bin -> [qbe_bin], "external"
+                in
+                let* digests = Build_cache.fingerprints ((compiler_bin :: qbe_files) @ [path]) in
                 let key =
                   Build_cache.key
                     (["schema", "1"; "kind", "stdlib";
@@ -189,6 +197,7 @@ let prepare_cached ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
                       "debug-info", string_of_bool debug_info;
                       "target", target.Target.name;
                       "qbe-target", target.qbe_target;
+                      "qbe-mode", qbe_mode;
                       "cc", tc.Target.Toolchain.cc_prog;
                       "ar", tc.ar_prog]
                     @ List.map (fun f -> "cc-base", f) tc.cc_base_args
@@ -204,7 +213,7 @@ let prepare_cached ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
                       let* plan = compile ~target ~mode ~debug_info ~directory:work path in
                       let* objects =
                         link_inputs ~mode ~debug_info ~cflags ~verbose
-                          ~qbe:qbe_bin ~target ~toolchain:tc plan
+                          ?qbe ~target ~toolchain:tc plan
                       in
                       let archive = Filename.concat destination "libocamlstdlib.a" in
                       let* () = run_cmd ~verbose tc.Target.Toolchain.ar_prog

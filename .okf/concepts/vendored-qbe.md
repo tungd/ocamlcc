@@ -5,8 +5,8 @@ description: QBE 1.3 as an out-of-tree vendored source drop under vendor/qbe, bu
 tags: [qbe, vendor, build, pic]
 status: stable
 generated:
-  by: codex/1
-  at: 2026-12-02T02:45:24Z
+  by: antigravity/1
+  at: 2026-12-02T08:06:00Z
 sources:
   - id: qbe-upstream
     resource: https://c9x.me/compile/release/qbe-1.3.tar.xz
@@ -69,13 +69,17 @@ and branches directly or through a caller-saved scratch register.
 
 # Implementation status
 
-Today the pipeline shells out to `build/qbe/qbe` (1.3, phi-node IL).
+QBE 1.3 is now embedded directly inside `occ` via `build/qbe/libqbe.a`
+(`vendor/qbe/qbe_lib.{h,c}` + `lib/qbe_embed.{ml,mli}` + `lib/qbe_embed_stub.c`).
+`occ build` defaults to in-process QBE code generation with full per-invocation
+state reset (`parse`, `util`, `emit`, and per-backend label counters) and
+`setjmp`/`longjmp` error trapping guarded by a mutex; `--qbe <path>` remains
+available as an explicit external-binary override, and standalone
+`build/qbe/qbe` is still built for debugging and QBE-level tests.
 `Qbe_il.to_string` emits `extern $sym` inside function bodies for external
 and exported symbols (while keeping non-exported local data/functions direct
 PC-relative), enabling `-shared -fPIC` `.so`/`.dylib` builds without text
-relocations. The design goal is to embed QBE's generators inside the single
-`ocamlcc` executable (via C stubs); that lands in Phase 4 (see
-[roadmap](/concepts/roadmap.md)).
+relocations. (See [roadmap](/concepts/roadmap.md)).
 
 [^qbe-upstream]: The official git repo (`c9x.me/git/qbe.git`) is not
     cloneable over its dumb-HTTP gateway; releases are fetched as tarballs

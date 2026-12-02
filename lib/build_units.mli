@@ -14,7 +14,7 @@ module Request : sig
     debug_info : bool;
     cache_dir : string option;
     toolchain_key : string;
-    qbe : string;
+    qbe : string option;
     target : Target.t;
     verbose : bool;
   }

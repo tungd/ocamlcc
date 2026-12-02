@@ -17,7 +17,7 @@ module Request = struct
     debug_info : bool;
     cache_dir : string option;
     toolchain_key : string;
-    qbe : string;
+    qbe : string option;
     target : Target.t;
     verbose : bool;
   }
@@ -137,13 +137,22 @@ let read_exports_bin path : (Anf.exports, string) result =
   | Sys_error msg -> Error msg
   | Invalid_argument msg | Failure msg -> Error ("corrupt cached export summary: " ^ msg)
 
+let run_qbe ~verbose ~qbe ~(target : Target.t) ~ssa ~asm =
+  match qbe with
+  | None ->
+      if verbose then
+        Printf.eprintf "+ [qbe-embed] -t %s %s > %s\n%!" target.qbe_target ssa asm;
+      Qbe_embed.compile ~target:target.qbe_target ~ssa_path:ssa ~asm_path:asm
+  | Some qbe_bin ->
+      run_cmd ~verbose ~stdout_file:asm qbe_bin ["-t"; target.qbe_target; ssa]
+
 let compile_entry_unit ~cache_dir ~toolchain_key ~work_dir ~qbe ~(target : Target.t)
     ~verbose local_units =
   let build_into dir =
     let ssa = Filename.concat dir "ocamlcc_entry.ssa" in
     let asm = Filename.concat dir "ocamlcc_entry.s" in
     write_file ssa (Qbe_il.to_string { funcs = [Codegen.entry_point local_units]; datas = [] });
-    run_cmd ~verbose ~stdout_file:asm qbe ["-t"; target.qbe_target; ssa]
+    run_qbe ~verbose ~qbe ~target ~ssa ~asm
   in
   match cache_dir with
   | None ->
@@ -247,7 +256,7 @@ let compile (request : Request.t) =
               let ssa = Filename.concat work_target (base ^ ".ssa") in
               let asm = Filename.concat work_target (base ^ ".s") in
               write_file ssa output.ssa;
-              let* () = run_cmd ~verbose ~stdout_file:asm qbe ["-t"; target.qbe_target; ssa] in
+              let* () = run_qbe ~verbose ~qbe ~target ~ssa ~asm in
               (match output.interface with
                | Some cmi when cmi <> prefix ^ ".cmi" ->
                    write_if_changed (prefix ^ ".cmi") (read_file cmi)

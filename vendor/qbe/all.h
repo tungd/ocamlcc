@@ -626,6 +626,18 @@ void emitdat(Dat *, FILE *);
 void emitdbgfile(char *, FILE *);
 void emitdbgloc(uint, uint, FILE *);
 int stashbits(bits, int);
+#include <setjmp.h>
+
+extern jmp_buf *qbe_err_jmp;
+extern char *qbe_err_buf;
+extern size_t qbe_err_cap;
+void qbe_util_reset(void);
+void qbe_parse_reset(void);
+void qbe_emit_reset(void);
+void qbe_arm64_emit_reset(void);
+void qbe_amd64_emit_reset(void);
+void qbe_rv64_emit_reset(void);
+
 void elf_emitfnfin(char *, FILE *);
 void elf_emitfin(FILE *);
 void macho_emitfin(FILE *);

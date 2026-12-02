@@ -116,10 +116,12 @@ def build_graph(library, binaries, tests, dependencies):
         visible = {**roots, "Ocpkg_version": "$host/bin/ocpkg_version"}
         unit(path, f"$host/bin/{path.stem}", visible)
     edge("$host/digest_stat.o", "host_c", ["lib/digest_stat.c"])
+    edge("$host/qbe_embed_stub.o", "host_c", ["lib/qbe_embed_stub.c"],
+         implicit=["vendor/qbe/qbe_lib.h"], cflags="-Ivendor/qbe")
     edge("$host/ocpkg_curl.o", "host_c", ["bin/ocpkg_curl.c"])
     edge("$host/curl-link.args", "host_curl_link_args", ["tools/curl-link-flags.sh"])
 
-    compiler = ["$host/ocamlcc.cmxa"]
+    compiler = ["$host/ocamlcc.cmxa", "$host/qbe_embed_stub.o", "$builddir/qbe/libqbe.a"]
     package = ["$host/ocpkg.cmxa", "$host/digest_stat.o"]
     edge("$builddir/bin/occ", "host_link", compiler + ["$host/bin/main.cmx"],
          implicit=["$host/ocamlcc.a"])

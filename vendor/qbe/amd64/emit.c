@@ -677,6 +677,16 @@ emittail(Ref tail, E *e)
 	}
 }
 
+static int amd64_sysv_id0;
+static int amd64_win_id0;
+
+void
+qbe_amd64_emit_reset(void)
+{
+	amd64_sysv_id0 = 0;
+	amd64_win_id0 = 0;
+}
+
 void
 amd64_sysv_emitfn(Fn *fn, FILE *f)
 {
@@ -685,7 +695,6 @@ amd64_sysv_emitfn(Fn *fn, FILE *f)
 		CMP(X)
 	#undef X
 	};
-	static int id0;
 	Blk *b, *s;
 	Ins *i, itmp;
 	Ref tail;
@@ -725,7 +734,7 @@ amd64_sysv_emitfn(Fn *fn, FILE *f)
 					break;
 			if (p != b->npred)
 				fprintf(f, ".p2align 4\n");
-			fprintf(f, "%sbb%d:\n", T.asloc, id0+b->id);
+			fprintf(f, "%sbb%d:\n", T.asloc, amd64_sysv_id0+b->id);
 		}
 		tail = R;
 		for (i=b->ins; i!=&b->ins[b->nins]; i++)
@@ -768,7 +777,7 @@ amd64_sysv_emitfn(Fn *fn, FILE *f)
 		Jmp:
 			if (b->s1 != b->link)
 				fprintf(f, "\tjmp %sbb%d\n",
-					T.asloc, id0+b->s1->id);
+					T.asloc, amd64_sysv_id0+b->s1->id);
 			else
 				lbl = 0;
 			break;
@@ -783,13 +792,13 @@ amd64_sysv_emitfn(Fn *fn, FILE *f)
 				} else
 					n = 1;
 				fprintf(f, "\tj%s %sbb%d\n", ctoa[c][n],
-					T.asloc, id0+b->s2->id);
+					T.asloc, amd64_sysv_id0+b->s2->id);
 				goto Jmp;
 			}
 			die("unhandled jump %d", b->jmp.type);
 		}
 	}
-	id0 += fn->nblk;
+	amd64_sysv_id0 += fn->nblk;
 	if (!T.apple)
 		elf_emitfnfin(fn->name, f);
 }
@@ -823,7 +832,6 @@ amd64_winabi_emitfn(Fn *fn, FILE *f)
 		CMP(X)
 	#undef X
 	};
-	static int id0;
 	Blk *b, *s;
 	Ins *i, itmp;
 	Ref tail;
@@ -856,7 +864,7 @@ amd64_winabi_emitfn(Fn *fn, FILE *f)
 
 	for (lbl=0, b=fn->start; b; b=b->link) {
 		if (lbl || b->npred > 1)
-			fprintf(f, "%sbb%d:\n", T.asloc, id0+b->id);
+			fprintf(f, "%sbb%d:\n", T.asloc, amd64_sysv_id0+b->id);
 		tail = R;
 		for (i=b->ins; i!=&b->ins[b->nins]; i++)
 			if (i->op == Otailcall) {
@@ -898,7 +906,7 @@ amd64_winabi_emitfn(Fn *fn, FILE *f)
 		Jmp:
 			if (b->s1 != b->link)
 				fprintf(f, "\tjmp %sbb%d\n",
-					T.asloc, id0+b->s1->id);
+					T.asloc, amd64_sysv_id0+b->s1->id);
 			else
 				lbl = 0;
 			break;
@@ -913,11 +921,11 @@ amd64_winabi_emitfn(Fn *fn, FILE *f)
 				} else
 					n = 1;
 				fprintf(f, "\tj%s %sbb%d\n", ctoa[c][n],
-					T.asloc, id0+b->s2->id);
+					T.asloc, amd64_sysv_id0+b->s2->id);
 				goto Jmp;
 			}
 			die("unhandled jump %d", b->jmp.type);
 		}
 	}
-	id0 += fn->nblk;
+	amd64_sysv_id0 += fn->nblk;
 }

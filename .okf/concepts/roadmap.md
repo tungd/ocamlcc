@@ -5,8 +5,8 @@ description: Development phases, deliverables, and key risks with mitigations.
 tags: [planning, roadmap, risks]
 status: stable
 generated:
-  by: codex/1
-  at: 2026-12-02T05:33:10Z
+  by: antigravity/1
+  at: 2026-12-02T08:06:00Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -31,7 +31,7 @@ Estimates assume solo development (~5–6 months total)[^design-doc].
 | 1. Lambda → QBE MVP | 4–6 weeks | Lambda IR via compiler-libs; ANF & closure conversion; QBE SSA with self-tail-call loops; native desktop binaries. | **done** |
 | 2. Perceus ARC & allocator | 5–7 weeks | Freestanding slab allocator; dup/drop/reuse pass; zero-leak error-return exceptions; Weak.t support. | **done** (`arc_test`, `exn`, `weak_cycle`) |
 | 3. Wren fibers & I/O poller | 3–4 weeks | Fiber struct, shadow-stack lowering, deterministic fiber-drop cleanup, kqueue/epoll driver. | **done** (`fiber_test`, `fiber_io`) |
-| 4. Mobile & cross-build CLI | 3–4 weeks | Single-binary driver (`occ build --target ...`), C99 bindings, native library packaging, and cross-target QBE/toolchain orchestration. | Driver and C bindings implemented. QBE embedding and the full mobile workflow remain open. |
+| 4. Mobile & cross-build CLI | 3–4 weeks | Single-binary driver (`occ build --target ...`), C99 bindings, native library packaging, and cross-target QBE/toolchain orchestration. | Driver, C bindings, and in-process embedded QBE implemented (`--qbe` remains an override). Full mobile workflow remains open. |
 | 5. Core stdlib port | 3–4 weeks | Multi-module linking + ARC-native Option, Result, List, Array, Bytes, String, Buffer, Hashtbl, Printf, Weak, Fiber, Stdlib. | **done** (`mod_main`, `stdlib_test`) |
 
 # Compiler and runtime work
@@ -44,9 +44,11 @@ Estimates assume solo development (~5–6 months total)[^design-doc].
 3. ARC now reserves its cycle trial table from the number of buffered roots.
    Collection and finalizer latency in hosted applications remains open.
    [Trial table sizing](/concepts/perceus-arc.md#trial-table-sizing)
-4. The single-binary goal still needs QBE inside `occ`. Today the driver
-   invokes QBE and the target C toolchain. A cross-build also needs a target
-   assembler, linker, and the target runtime and system libraries.
+4. QBE is now embedded in-process inside `occ` (`libqbe.a` + `Qbe_embed`),
+   so a standalone `occ` binary compiles `.ml` directly to target assembly
+   without an external `qbe` subprocess (`--qbe <path>` remains an override).
+   A cross-build still needs a target assembler, linker, and the target
+   runtime and system libraries.
    [Build pipeline](/concepts/build-pipeline.md)
 
 Keep automatic ARC and QBE, with Bigarray as the opt-in path for contiguous

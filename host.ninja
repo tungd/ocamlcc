@@ -82,6 +82,8 @@ build lib/anf.ml $
     lib/pkg_vendor.mli $
     lib/ppx.ml $
     lib/ppx.mli $
+    lib/qbe_embed.ml $
+    lib/qbe_embed.mli $
     lib/qbe_il.ml $
     lib/qbe_il.mli $
     lib/runtime_build.ml $
@@ -149,6 +151,7 @@ build test/aggregate_test.ml $
     test/pkg_vendor_test.ml $
     test/primitives_ir_test.ml $
     test/pure_nested_test.ml $
+    test/qbe_embed_test.ml $
     test/qbe_optimize_test.ml $
     test/qbe_pic_test.ml $
     test/sha256_test.ml $
@@ -178,7 +181,7 @@ build $host/lib/build_cache.cmx | $host/lib/build_cache.o: host_compile lib/buil
 build $host/lib/build_cache.cmi: host_compile lib/build_cache.mli | $host/lib/sha256.cmi
 build $host/lib/build_mode.cmx | $host/lib/build_mode.o: host_compile lib/build_mode.ml | $host/lib/build_mode.cmi
 build $host/lib/build_mode.cmi: host_compile lib/build_mode.mli
-build $host/lib/build_units.cmx | $host/lib/build_units.o: host_compile lib/build_units.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/build_units.cmi $host/lib/codegen.cmi $host/lib/codegen.cmx $host/lib/dep_graph.cmi $host/lib/dep_graph.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/stdlib_build.cmi $host/lib/stdlib_build.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/build_units.cmx | $host/lib/build_units.o: host_compile lib/build_units.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/build_units.cmi $host/lib/codegen.cmi $host/lib/codegen.cmx $host/lib/dep_graph.cmi $host/lib/dep_graph.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/qbe_embed.cmi $host/lib/qbe_embed.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/stdlib_build.cmi $host/lib/stdlib_build.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
 build $host/lib/build_units.cmi: host_compile lib/build_units.mli | $host/lib/anf.cmi $host/lib/build_mode.cmi $host/lib/dep_graph.cmi $host/lib/ppx.cmi $host/lib/stdlib_build.cmi $host/lib/target.cmi
 build $host/lib/builtins.cmx | $host/lib/builtins.o: host_compile lib/builtins.ml | $host/lib/builtins.cmi
 build $host/lib/builtins.cmi: host_compile lib/builtins.mli
@@ -242,13 +245,15 @@ build $host/lib/pkg_vendor.cmx | $host/lib/pkg_vendor.o: host_compile lib/pkg_ve
 build $host/lib/pkg_vendor.cmi: host_compile lib/pkg_vendor.mli | $host/lib/digest_index.cmi $host/lib/ocpkg_format.cmi
 build $host/lib/ppx.cmx | $host/lib/ppx.o: host_compile lib/ppx.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/ppx.cmi $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/ppx.cmi: host_compile lib/ppx.mli | $host/lib/build_cache.cmi $host/lib/sha256.cmi
+build $host/lib/qbe_embed.cmx | $host/lib/qbe_embed.o: host_compile lib/qbe_embed.ml | $host/lib/qbe_embed.cmi
+build $host/lib/qbe_embed.cmi: host_compile lib/qbe_embed.mli
 build $host/lib/qbe_il.cmx | $host/lib/qbe_il.o: host_compile lib/qbe_il.ml | $host/lib/qbe_il.cmi
 build $host/lib/qbe_il.cmi: host_compile lib/qbe_il.mli
 build $host/lib/runtime_build.cmx | $host/lib/runtime_build.o: host_compile lib/runtime_build.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/runtime_build.cmi $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
 build $host/lib/runtime_build.cmi: host_compile lib/runtime_build.mli | $host/lib/build_mode.cmi $host/lib/target.cmi
 build $host/lib/sha256.cmx | $host/lib/sha256.o: host_compile lib/sha256.ml | $host/lib/sha256.cmi
 build $host/lib/sha256.cmi: host_compile lib/sha256.mli
-build $host/lib/stdlib_build.cmx | $host/lib/stdlib_build.o: host_compile lib/stdlib_build.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/stdlib_build.cmi $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/stdlib_build.cmx | $host/lib/stdlib_build.o: host_compile lib/stdlib_build.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/qbe_embed.cmi $host/lib/qbe_embed.cmx $host/lib/stdlib_build.cmi $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
 build $host/lib/stdlib_build.cmi: host_compile lib/stdlib_build.mli | $host/lib/anf.cmi $host/lib/build_mode.cmi $host/lib/target.cmi
 build $host/lib/sys_util.cmx | $host/lib/sys_util.o: host_compile lib/sys_util.ml | $host/lib/sys_util.cmi
 build $host/lib/sys_util.cmi: host_compile lib/sys_util.mli
@@ -257,216 +262,221 @@ build $host/lib/target.cmi: host_compile lib/target.mli
 build $host/lib/workspace.cmx | $host/lib/workspace.o: host_compile lib/workspace.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/c_bindgen.cmi $host/lib/c_bindgen.cmx $host/lib/codegen.cmi $host/lib/codegen.cmx $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/pkg_compile.cmi $host/lib/pkg_compile.cmx $host/lib/pkg_parallel.cmi $host/lib/pkg_parallel.cmx $host/lib/pkg_progress.cmi $host/lib/pkg_progress.cmx $host/lib/pkg_project.cmi $host/lib/pkg_project.cmx $host/lib/pkg_toolchain.cmi $host/lib/pkg_toolchain.cmx $host/lib/pkg_vendor.cmi $host/lib/pkg_vendor.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/workspace.cmi
 build $host/lib/workspace.cmi: host_compile lib/workspace.mli | $host/lib/build_mode.cmi $host/lib/ocpkg_format.cmi $host/lib/pkg_project.cmi
 build $host/lib/bigarray_header.cmx | $host/lib/bigarray_header.o $host/lib/bigarray_header.cmi: host_compile $host/generated/bigarray_header.ml
-build $host/ocamlcc.cmxa | $host/ocamlcc.a: host_archive $host/lib/builtins.cmx $host/lib/ccalls.cmx $host/lib/bigarray_header.cmx $host/lib/bounds.cmx $host/lib/sha256.cmx $host/lib/sys_util.cmx $host/lib/build_mode.cmx $host/lib/qbe_il.cmx $host/lib/frontend.cmx $host/lib/lambda_leaf.cmx $host/lib/anf_ir.cmx $host/lib/build_cache.cmx $host/lib/target.cmx $host/lib/embedded_bindgen.cmx $host/lib/anf_scalar.cmx $host/lib/lambda_opt.cmx $host/lib/ppx.cmx $host/lib/linker.cmx $host/lib/anf.cmx $host/lib/c_bindgen.cmx $host/lib/runtime_build.cmx $host/lib/arc_analysis.cmx $host/lib/codegen_ctx.cmx $host/lib/embedded_c.cmx $host/lib/export_summary.cmx $host/lib/arc_views.cmx $host/lib/codegen_analysis.cmx $host/lib/codegen_apply.cmx $host/lib/codegen_scalar.cmx $host/lib/arc_pass.cmx $host/lib/codegen_expr.cmx $host/lib/codegen_fn.cmx $host/lib/codegen.cmx $host/lib/pipeline.cmx $host/lib/dep_graph.cmx $host/lib/stdlib_build.cmx $host/lib/build_units.cmx $host/lib/driver.cmx
+build $host/ocamlcc.cmxa | $host/ocamlcc.a: host_archive $host/lib/builtins.cmx $host/lib/ccalls.cmx $host/lib/bigarray_header.cmx $host/lib/bounds.cmx $host/lib/sha256.cmx $host/lib/sys_util.cmx $host/lib/build_mode.cmx $host/lib/qbe_embed.cmx $host/lib/qbe_il.cmx $host/lib/frontend.cmx $host/lib/lambda_leaf.cmx $host/lib/anf_ir.cmx $host/lib/build_cache.cmx $host/lib/target.cmx $host/lib/embedded_bindgen.cmx $host/lib/anf_scalar.cmx $host/lib/lambda_opt.cmx $host/lib/ppx.cmx $host/lib/linker.cmx $host/lib/anf.cmx $host/lib/c_bindgen.cmx $host/lib/runtime_build.cmx $host/lib/arc_analysis.cmx $host/lib/codegen_ctx.cmx $host/lib/embedded_c.cmx $host/lib/export_summary.cmx $host/lib/arc_views.cmx $host/lib/codegen_analysis.cmx $host/lib/codegen_apply.cmx $host/lib/codegen_scalar.cmx $host/lib/arc_pass.cmx $host/lib/codegen_expr.cmx $host/lib/codegen_fn.cmx $host/lib/codegen.cmx $host/lib/pipeline.cmx $host/lib/dep_graph.cmx $host/lib/stdlib_build.cmx $host/lib/build_units.cmx $host/lib/driver.cmx
 build $host/ocpkg.cmxa | $host/ocpkg.a: host_archive $host/lib/digest_index.cmx $host/lib/http_fetch.cmx $host/lib/ocpkg_format.cmx $host/lib/pkg_progress.cmx $host/lib/pkg_parallel.cmx $host/lib/pkg_archive.cmx $host/lib/pkg_toolchain.cmx $host/lib/pkg_vendor.cmx $host/lib/pkg_compile.cmx $host/lib/pkg_project.cmx $host/lib/workspace.cmx
 build $host/bin/main.cmx | $host/bin/main.o $host/bin/main.cmi: host_compile bin/main.ml | $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/c_bindgen.cmi $host/lib/c_bindgen.cmx $host/lib/driver.cmi $host/lib/driver.cmx $host/lib/embedded_bindgen.cmi $host/lib/embedded_bindgen.cmx $host/lib/embedded_c.cmi $host/lib/embedded_c.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
 build $host/bin/ocpkg_main.cmx | $host/bin/ocpkg_main.o $host/bin/ocpkg_main.cmi: host_compile bin/ocpkg_main.ml | $host/bin/ocpkg_version.cmi $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/http_fetch.cmi $host/lib/http_fetch.cmx $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pkg_project.cmi $host/lib/pkg_project.cmx $host/lib/pkg_toolchain.cmi $host/lib/pkg_toolchain.cmx $host/lib/pkg_vendor.cmi $host/lib/pkg_vendor.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx $host/lib/workspace.cmi $host/lib/workspace.cmx
 build $host/bin/ocpkg_version.cmx | $host/bin/ocpkg_version.o $host/bin/ocpkg_version.cmi: host_compile $host/generated/ocpkg_version.ml
 build $host/digest_stat.o: host_c lib/digest_stat.c
+build $host/qbe_embed_stub.o: host_c lib/qbe_embed_stub.c | vendor/qbe/qbe_lib.h
+  cflags = -Ivendor/qbe
 build $host/ocpkg_curl.o: host_c bin/ocpkg_curl.c
 build $host/curl-link.args: host_curl_link_args tools/curl-link-flags.sh
-build $builddir/bin/occ: host_link $host/ocamlcc.cmxa $host/bin/main.cmx | $host/ocamlcc.a
-build $builddir/bin/ocpkg: host_link $host/ocamlcc.cmxa $host/ocpkg.cmxa $host/digest_stat.o $host/bin/ocpkg_version.cmx $host/bin/ocpkg_main.cmx $host/ocpkg_curl.o | $host/ocamlcc.a $host/ocpkg.a $host/curl-link.args
+build $builddir/bin/occ: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/bin/main.cmx | $host/ocamlcc.a
+build $builddir/bin/ocpkg: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/ocpkg.cmxa $host/digest_stat.o $host/bin/ocpkg_version.cmx $host/bin/ocpkg_main.cmx $host/ocpkg_curl.o | $host/ocamlcc.a $host/ocpkg.a $host/curl-link.args
   link_args = -args $host/curl-link.args
 build $host/test/aggregate_test.cmx | $host/test/aggregate_test.o $host/test/aggregate_test.cmi: host_compile test/aggregate_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/aggregate_test.exe: host_link $host/ocamlcc.cmxa $host/test/aggregate_test.cmx | $host/ocamlcc.a
+build $host/test/aggregate_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/aggregate_test.cmx | $host/ocamlcc.a
 build test_host_aggregate_test: host_test $host/test/aggregate_test.exe
 build $host/test/alloc8_hoist_test.cmx | $host/test/alloc8_hoist_test.o $host/test/alloc8_hoist_test.cmi: host_compile test/alloc8_hoist_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_pass.cmi $host/lib/arc_pass.cmx $host/lib/codegen.cmi $host/lib/codegen.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx
-build $host/test/alloc8_hoist_test.exe: host_link $host/ocamlcc.cmxa $host/test/alloc8_hoist_test.cmx | $host/ocamlcc.a
+build $host/test/alloc8_hoist_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/alloc8_hoist_test.cmx | $host/ocamlcc.a
 build test_host_alloc8_hoist_test: host_golden_test $host/test/alloc8_hoist_test.exe | test/alloc8_hoist_test.expected
   expected = test/alloc8_hoist_test.expected
 build $host/test/anf_isolation_test.cmx | $host/test/anf_isolation_test.o $host/test/anf_isolation_test.cmi: host_compile test/anf_isolation_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx
-build $host/test/anf_isolation_test.exe: host_link $host/ocamlcc.cmxa $host/test/anf_isolation_test.cmx | $host/ocamlcc.a
+build $host/test/anf_isolation_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/anf_isolation_test.cmx | $host/ocamlcc.a
 build test_host_anf_isolation_test: host_test $host/test/anf_isolation_test.exe
 build $host/test/anf_negative_test.cmx | $host/test/anf_negative_test.o $host/test/anf_negative_test.cmi: host_compile test/anf_negative_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/anf_negative_test.exe: host_link $host/ocamlcc.cmxa $host/test/anf_negative_test.cmx | $host/ocamlcc.a
+build $host/test/anf_negative_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/anf_negative_test.cmx | $host/ocamlcc.a
 build test_host_anf_negative_test: host_golden_test $host/test/anf_negative_test.exe | test/anf_negative_test.expected
   expected = test/anf_negative_test.expected
 build $host/test/anf_staticraise_test.cmx | $host/test/anf_staticraise_test.o $host/test/anf_staticraise_test.cmi: host_compile test/anf_staticraise_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx
-build $host/test/anf_staticraise_test.exe: host_link $host/ocamlcc.cmxa $host/test/anf_staticraise_test.cmx | $host/ocamlcc.a
+build $host/test/anf_staticraise_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/anf_staticraise_test.cmx | $host/ocamlcc.a
 build test_host_anf_staticraise_test: host_golden_test $host/test/anf_staticraise_test.exe | test/anf_staticraise_test.expected
   expected = test/anf_staticraise_test.expected
 build $host/test/anf_unused_alias_test.cmx | $host/test/anf_unused_alias_test.o $host/test/anf_unused_alias_test.cmi: host_compile test/anf_unused_alias_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/anf_unused_alias_test.exe: host_link $host/ocamlcc.cmxa $host/test/anf_unused_alias_test.cmx | $host/ocamlcc.a
+build $host/test/anf_unused_alias_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/anf_unused_alias_test.cmx | $host/ocamlcc.a
 build test_host_anf_unused_alias_test: host_test $host/test/anf_unused_alias_test.exe
 build $host/test/arc_checkexn_join_test.cmx | $host/test/arc_checkexn_join_test.o $host/test/arc_checkexn_join_test.cmi: host_compile test/arc_checkexn_join_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/arc_checkexn_join_test.exe: host_link $host/ocamlcc.cmxa $host/test/arc_checkexn_join_test.cmx | $host/ocamlcc.a
+build $host/test/arc_checkexn_join_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/arc_checkexn_join_test.cmx | $host/ocamlcc.a
 build test_host_arc_checkexn_join_test: host_test $host/test/arc_checkexn_join_test.exe
 build $host/test/arc_immediates_test.cmx | $host/test/arc_immediates_test.o $host/test/arc_immediates_test.cmi: host_compile test/arc_immediates_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_pass.cmi $host/lib/arc_pass.cmx $host/lib/codegen.cmi $host/lib/codegen.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx
-build $host/test/arc_immediates_test.exe: host_link $host/ocamlcc.cmxa $host/test/arc_immediates_test.cmx | $host/ocamlcc.a
+build $host/test/arc_immediates_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/arc_immediates_test.cmx | $host/ocamlcc.a
 build test_host_arc_immediates_test: host_test $host/test/arc_immediates_test.exe
 build $host/test/arc_inline_test.cmx | $host/test/arc_inline_test.o $host/test/arc_inline_test.cmi: host_compile test/arc_inline_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/arc_inline_test.exe: host_link $host/ocamlcc.cmxa $host/test/arc_inline_test.cmx | $host/ocamlcc.a
+build $host/test/arc_inline_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/arc_inline_test.cmx | $host/ocamlcc.a
 build test_host_arc_inline_test: host_test $host/test/arc_inline_test.exe
 build $host/test/arc_loop_static_test.cmx | $host/test/arc_loop_static_test.o $host/test/arc_loop_static_test.cmi: host_compile test/arc_loop_static_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_pass.cmi $host/lib/arc_pass.cmx
-build $host/test/arc_loop_static_test.exe: host_link $host/ocamlcc.cmxa $host/test/arc_loop_static_test.cmx | $host/ocamlcc.a
+build $host/test/arc_loop_static_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/arc_loop_static_test.cmx | $host/ocamlcc.a
 build test_host_arc_loop_static_test: host_golden_test $host/test/arc_loop_static_test.exe | test/arc_loop_static_test.expected
   expected = test/arc_loop_static_test.expected
 build $host/test/arc_mutlet_test.cmx | $host/test/arc_mutlet_test.o $host/test/arc_mutlet_test.cmi: host_compile test/arc_mutlet_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_pass.cmi $host/lib/arc_pass.cmx
-build $host/test/arc_mutlet_test.exe: host_link $host/ocamlcc.cmxa $host/test/arc_mutlet_test.cmx | $host/ocamlcc.a
+build $host/test/arc_mutlet_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/arc_mutlet_test.cmx | $host/ocamlcc.a
 build test_host_arc_mutlet_test: host_golden_test $host/test/arc_mutlet_test.exe | test/arc_mutlet_test.expected
   expected = test/arc_mutlet_test.expected
 build $host/test/arc_static_scope_test.cmx | $host/test/arc_static_scope_test.o $host/test/arc_static_scope_test.cmi: host_compile test/arc_static_scope_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_pass.cmi $host/lib/arc_pass.cmx $host/lib/codegen.cmi $host/lib/codegen.cmx
-build $host/test/arc_static_scope_test.exe: host_link $host/ocamlcc.cmxa $host/test/arc_static_scope_test.cmx | $host/ocamlcc.a
+build $host/test/arc_static_scope_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/arc_static_scope_test.cmx | $host/ocamlcc.a
 build test_host_arc_static_scope_test: host_test $host/test/arc_static_scope_test.exe
 build $host/test/bigarray_lowering_test.cmx | $host/test/bigarray_lowering_test.o $host/test/bigarray_lowering_test.cmi: host_compile test/bigarray_lowering_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_pass.cmi $host/lib/arc_pass.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx
-build $host/test/bigarray_lowering_test.exe: host_link $host/ocamlcc.cmxa $host/test/bigarray_lowering_test.cmx | $host/ocamlcc.a
+build $host/test/bigarray_lowering_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/bigarray_lowering_test.cmx | $host/ocamlcc.a
 build test_host_bigarray_lowering_test: host_test $host/test/bigarray_lowering_test.exe
 build $host/test/borrowed_parameters_test.cmx | $host/test/borrowed_parameters_test.o $host/test/borrowed_parameters_test.cmi: host_compile test/borrowed_parameters_test.ml | $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/borrowed_parameters_test.exe: host_link $host/ocamlcc.cmxa $host/test/borrowed_parameters_test.cmx | $host/ocamlcc.a
+build $host/test/borrowed_parameters_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/borrowed_parameters_test.cmx | $host/ocamlcc.a
 build test_host_borrowed_parameters_test: host_test $host/test/borrowed_parameters_test.exe
 build $host/test/build_cache_test.cmx | $host/test/build_cache_test.o $host/test/build_cache_test.cmi: host_compile test/build_cache_test.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/test/build_cache_test.exe: host_link $host/ocamlcc.cmxa $host/ocpkg.cmxa $host/digest_stat.o $host/test/build_cache_test.cmx | $host/ocamlcc.a $host/ocpkg.a
+build $host/test/build_cache_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/ocpkg.cmxa $host/digest_stat.o $host/test/build_cache_test.cmx | $host/ocamlcc.a $host/ocpkg.a
 build test_host_build_cache_test: host_test $host/test/build_cache_test.exe
 build $host/test/builtins_test.cmx | $host/test/builtins_test.o $host/test/builtins_test.cmi: host_compile test/builtins_test.ml | $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/builtins_test.exe: host_link $host/ocamlcc.cmxa $host/test/builtins_test.cmx | $host/ocamlcc.a
+build $host/test/builtins_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/builtins_test.cmx | $host/ocamlcc.a
 build test_host_builtins_test: host_golden_test $host/test/builtins_test.exe | test/builtins_test.expected
   expected = test/builtins_test.expected
 build $host/test/bytes_load_test.cmx | $host/test/bytes_load_test.o $host/test/bytes_load_test.cmi: host_compile test/bytes_load_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/bytes_load_test.exe: host_link $host/ocamlcc.cmxa $host/test/bytes_load_test.cmx | $host/ocamlcc.a
+build $host/test/bytes_load_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/bytes_load_test.cmx | $host/ocamlcc.a
 build test_host_bytes_load_test: host_test $host/test/bytes_load_test.exe
 build $host/test/bytes_store_test.cmx | $host/test/bytes_store_test.o $host/test/bytes_store_test.cmi: host_compile test/bytes_store_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/bytes_store_test.exe: host_link $host/ocamlcc.cmxa $host/test/bytes_store_test.cmx | $host/ocamlcc.a
+build $host/test/bytes_store_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/bytes_store_test.cmx | $host/ocamlcc.a
 build test_host_bytes_store_test: host_test $host/test/bytes_store_test.exe
 build $host/test/c_bindgen_test.cmx | $host/test/c_bindgen_test.o $host/test/c_bindgen_test.cmi: host_compile test/c_bindgen_test.ml | $host/lib/c_bindgen.cmi $host/lib/c_bindgen.cmx
-build $host/test/c_bindgen_test.exe: host_link $host/ocamlcc.cmxa $host/test/c_bindgen_test.cmx | $host/ocamlcc.a
+build $host/test/c_bindgen_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/c_bindgen_test.cmx | $host/ocamlcc.a
 build test_host_c_bindgen_test: host_golden_test $host/test/c_bindgen_test.exe | test/c_bindgen_test.expected
   expected = test/c_bindgen_test.expected
 build $host/test/ccalls_test.cmx | $host/test/ccalls_test.o $host/test/ccalls_test.cmi: host_compile test/ccalls_test.ml | $host/lib/ccalls.cmi $host/lib/ccalls.cmx
-build $host/test/ccalls_test.exe: host_link $host/ocamlcc.cmxa $host/test/ccalls_test.cmx | $host/ocamlcc.a
+build $host/test/ccalls_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/ccalls_test.cmx | $host/ocamlcc.a
 build test_host_ccalls_test: host_golden_test $host/test/ccalls_test.exe | test/ccalls_test.expected
   expected = test/ccalls_test.expected
 build $host/test/codegen_ctx_test.cmx | $host/test/codegen_ctx_test.o $host/test/codegen_ctx_test.cmi: host_compile test/codegen_ctx_test.ml | $host/lib/codegen_analysis.cmi $host/lib/codegen_analysis.cmx $host/lib/codegen_ctx.cmi $host/lib/codegen_ctx.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx
-build $host/test/codegen_ctx_test.exe: host_link $host/ocamlcc.cmxa $host/test/codegen_ctx_test.cmx | $host/ocamlcc.a
+build $host/test/codegen_ctx_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/codegen_ctx_test.cmx | $host/ocamlcc.a
 build test_host_codegen_ctx_test: host_golden_test $host/test/codegen_ctx_test.exe | test/codegen_ctx_test.expected
   expected = test/codegen_ctx_test.expected
 build $host/test/dep_graph_test.cmx | $host/test/dep_graph_test.o $host/test/dep_graph_test.cmi: host_compile test/dep_graph_test.ml | $host/lib/dep_graph.cmi $host/lib/dep_graph.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/test/dep_graph_test.exe: host_link $host/ocamlcc.cmxa $host/test/dep_graph_test.cmx | $host/ocamlcc.a
+build $host/test/dep_graph_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/dep_graph_test.cmx | $host/ocamlcc.a
 build test_host_dep_graph_test: host_test $host/test/dep_graph_test.exe
 build $host/test/driver_test.cmx | $host/test/driver_test.o $host/test/driver_test.cmi: host_compile test/driver_test.ml | $host/lib/driver.cmi $host/lib/driver.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/runtime_build.cmi $host/lib/runtime_build.cmx $host/lib/stdlib_build.cmi $host/lib/stdlib_build.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
-build $host/test/driver_test.exe: host_link $host/ocamlcc.cmxa $host/test/driver_test.cmx | $host/ocamlcc.a
+build $host/test/driver_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/driver_test.cmx | $host/ocamlcc.a
 build test_host_driver_test: host_golden_test $host/test/driver_test.exe | $builddir/qbe/qbe $builddir/stdlib.sources test/driver_test.expected
   args = $builddir/qbe/qbe $builddir/stdlib.sources
   expected = test/driver_test.expected
 build $host/test/embedded_bindgen_test.cmx | $host/test/embedded_bindgen_test.o $host/test/embedded_bindgen_test.cmi: host_compile test/embedded_bindgen_test.ml | $host/lib/embedded_bindgen.cmi $host/lib/embedded_bindgen.cmx
-build $host/test/embedded_bindgen_test.exe: host_link $host/ocamlcc.cmxa $host/test/embedded_bindgen_test.cmx | $host/ocamlcc.a
+build $host/test/embedded_bindgen_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/embedded_bindgen_test.cmx | $host/ocamlcc.a
 build test_host_embedded_bindgen_test: host_test $host/test/embedded_bindgen_test.exe
 build $host/test/embedded_c_test.cmx | $host/test/embedded_c_test.o $host/test/embedded_c_test.cmi: host_compile test/embedded_c_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/embedded_c_test.exe: host_link $host/ocamlcc.cmxa $host/test/embedded_c_test.cmx | $host/ocamlcc.a
+build $host/test/embedded_c_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/embedded_c_test.cmx | $host/ocamlcc.a
 build test_host_embedded_c_test: host_test $host/test/embedded_c_test.exe
 build $host/test/export_summary_version_test.cmx | $host/test/export_summary_version_test.o $host/test/export_summary_version_test.cmi: host_compile test/export_summary_version_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/test/export_summary_version_test.exe: host_link $host/ocamlcc.cmxa $host/test/export_summary_version_test.cmx | $host/ocamlcc.a
+build $host/test/export_summary_version_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/export_summary_version_test.cmx | $host/ocamlcc.a
 build test_host_export_summary_version_test: host_test $host/test/export_summary_version_test.exe
 build $host/test/exported_leaf_test.cmx | $host/test/exported_leaf_test.o $host/test/exported_leaf_test.cmi: host_compile test/exported_leaf_test.ml | $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/test/exported_leaf_test.exe: host_link $host/ocamlcc.cmxa $host/test/exported_leaf_test.cmx | $host/ocamlcc.a
+build $host/test/exported_leaf_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/exported_leaf_test.cmx | $host/ocamlcc.a
 build test_host_exported_leaf_test: host_test $host/test/exported_leaf_test.exe
 build $host/test/finalizer_poll_test.cmx | $host/test/finalizer_poll_test.o $host/test/finalizer_poll_test.cmi: host_compile test/finalizer_poll_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/finalizer_poll_test.exe: host_link $host/ocamlcc.cmxa $host/test/finalizer_poll_test.cmx | $host/ocamlcc.a
+build $host/test/finalizer_poll_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/finalizer_poll_test.cmx | $host/ocamlcc.a
 build test_host_finalizer_poll_test: host_test $host/test/finalizer_poll_test.exe
 build $host/test/frontend_negative_test.cmx | $host/test/frontend_negative_test.o $host/test/frontend_negative_test.cmi: host_compile test/frontend_negative_test.ml | $host/lib/frontend.cmi $host/lib/frontend.cmx
-build $host/test/frontend_negative_test.exe: host_link $host/ocamlcc.cmxa $host/test/frontend_negative_test.cmx | $host/ocamlcc.a
+build $host/test/frontend_negative_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/frontend_negative_test.cmx | $host/ocamlcc.a
 build test_host_frontend_negative_test: host_golden_test $host/test/frontend_negative_test.exe | test/frontend_negative_test.expected
   expected = test/frontend_negative_test.expected
 build $host/test/immediate_access_test.cmx | $host/test/immediate_access_test.o $host/test/immediate_access_test.cmi: host_compile test/immediate_access_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/immediate_access_test.exe: host_link $host/ocamlcc.cmxa $host/test/immediate_access_test.cmx | $host/ocamlcc.a
+build $host/test/immediate_access_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/immediate_access_test.cmx | $host/ocamlcc.a
 build test_host_immediate_access_test: host_test $host/test/immediate_access_test.exe
 build $host/test/int_selection_test.cmx | $host/test/int_selection_test.o $host/test/int_selection_test.cmi: host_compile test/int_selection_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/int_selection_test.exe: host_link $host/ocamlcc.cmxa $host/test/int_selection_test.cmx | $host/ocamlcc.a
+build $host/test/int_selection_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/int_selection_test.cmx | $host/ocamlcc.a
 build test_host_int_selection_test: host_test $host/test/int_selection_test.exe
 build $host/test/integer_codegen_test.cmx | $host/test/integer_codegen_test.o $host/test/integer_codegen_test.cmi: host_compile test/integer_codegen_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/integer_codegen_test.exe: host_link $host/ocamlcc.cmxa $host/test/integer_codegen_test.cmx | $host/ocamlcc.a
+build $host/test/integer_codegen_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/integer_codegen_test.cmx | $host/ocamlcc.a
 build test_host_integer_codegen_test: host_test $host/test/integer_codegen_test.exe
 build $host/test/internal_apply_test.cmx | $host/test/internal_apply_test.o $host/test/internal_apply_test.cmi: host_compile test/internal_apply_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/internal_apply_test.exe: host_link $host/ocamlcc.cmxa $host/test/internal_apply_test.cmx | $host/ocamlcc.a
+build $host/test/internal_apply_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/internal_apply_test.cmx | $host/ocamlcc.a
 build test_host_internal_apply_test: host_test $host/test/internal_apply_test.exe
 build $host/test/lambda_inline_test.cmx | $host/test/lambda_inline_test.o $host/test/lambda_inline_test.cmi: host_compile test/lambda_inline_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/lambda_inline_test.exe: host_link $host/ocamlcc.cmxa $host/test/lambda_inline_test.cmx | $host/ocamlcc.a
+build $host/test/lambda_inline_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/lambda_inline_test.cmx | $host/ocamlcc.a
 build test_host_lambda_inline_test: host_test $host/test/lambda_inline_test.exe
 build $host/test/linker_test.cmx | $host/test/linker_test.o $host/test/linker_test.cmi: host_compile test/linker_test.ml | $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
-build $host/test/linker_test.exe: host_link $host/ocamlcc.cmxa $host/test/linker_test.cmx | $host/ocamlcc.a
+build $host/test/linker_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/linker_test.cmx | $host/ocamlcc.a
 build test_host_linker_test: host_test $host/test/linker_test.exe
 build $host/test/local_refs_test.cmx | $host/test/local_refs_test.o $host/test/local_refs_test.cmi: host_compile test/local_refs_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/local_refs_test.exe: host_link $host/ocamlcc.cmxa $host/test/local_refs_test.cmx | $host/ocamlcc.a
+build $host/test/local_refs_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/local_refs_test.cmx | $host/ocamlcc.a
 build test_host_local_refs_test: host_test $host/test/local_refs_test.exe
 build $host/test/local_scalars_test.cmx | $host/test/local_scalars_test.o $host/test/local_scalars_test.cmi: host_compile test/local_scalars_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/local_scalars_test.exe: host_link $host/ocamlcc.cmxa $host/test/local_scalars_test.cmx | $host/ocamlcc.a
+build $host/test/local_scalars_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/local_scalars_test.cmx | $host/ocamlcc.a
 build test_host_local_scalars_test: host_test $host/test/local_scalars_test.exe
 build $host/test/mutrec_closure_tail_test.cmx | $host/test/mutrec_closure_tail_test.o $host/test/mutrec_closure_tail_test.cmi: host_compile test/mutrec_closure_tail_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/mutrec_closure_tail_test.exe: host_link $host/ocamlcc.cmxa $host/test/mutrec_closure_tail_test.cmx | $host/ocamlcc.a
+build $host/test/mutrec_closure_tail_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/mutrec_closure_tail_test.cmx | $host/ocamlcc.a
 build test_host_mutrec_closure_tail_test: host_test $host/test/mutrec_closure_tail_test.exe | $builddir/qbe/qbe
   args = $builddir/qbe/qbe
 build $host/test/native_ffi_test.cmx | $host/test/native_ffi_test.o $host/test/native_ffi_test.cmi: host_compile test/native_ffi_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/test/native_ffi_test.exe: host_link $host/ocamlcc.cmxa $host/test/native_ffi_test.cmx | $host/ocamlcc.a
+build $host/test/native_ffi_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/native_ffi_test.cmx | $host/ocamlcc.a
 build test_host_native_ffi_test: host_test $host/test/native_ffi_test.exe
 build $host/test/occ_cache_mode_test.cmx | $host/test/occ_cache_mode_test.o $host/test/occ_cache_mode_test.cmi: host_compile test/occ_cache_mode_test.ml
-build $host/test/occ_cache_mode_test.exe: host_link $host/ocamlcc.cmxa $host/test/occ_cache_mode_test.cmx | $host/ocamlcc.a
+build $host/test/occ_cache_mode_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/occ_cache_mode_test.cmx | $host/ocamlcc.a
 build test_host_occ_cache_mode_test: host_test $host/test/occ_cache_mode_test.exe | $builddir/bin/occ $builddir/qbe/qbe $builddir/stdlib.sources
   args = $builddir/bin/occ $builddir/qbe/qbe $builddir/stdlib.sources
 build $host/test/occ_ppx_test.cmx | $host/test/occ_ppx_test.o $host/test/occ_ppx_test.cmi: host_compile test/occ_ppx_test.ml | $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/test/occ_ppx_test.exe: host_link $host/ocamlcc.cmxa $host/test/occ_ppx_test.cmx | $host/ocamlcc.a
+build $host/test/occ_ppx_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/occ_ppx_test.cmx | $host/ocamlcc.a
 build test_host_occ_ppx_test: host_test $host/test/occ_ppx_test.exe | $builddir/bin/occ $builddir/qbe/qbe $builddir/stdlib/libocamlstdlib.a $builddir/rt/libocamlrt.a
   args = $builddir/bin/occ $builddir/qbe/qbe $builddir/stdlib/libocamlstdlib.a $builddir/rt/libocamlrt.a
 build $host/test/ocpkg_format_test.cmx | $host/test/ocpkg_format_test.o $host/test/ocpkg_format_test.cmi: host_compile test/ocpkg_format_test.ml | $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx
-build $host/test/ocpkg_format_test.exe: host_link $host/ocamlcc.cmxa $host/ocpkg.cmxa $host/digest_stat.o $host/test/ocpkg_format_test.cmx | $host/ocamlcc.a $host/ocpkg.a
+build $host/test/ocpkg_format_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/ocpkg.cmxa $host/digest_stat.o $host/test/ocpkg_format_test.cmx | $host/ocamlcc.a $host/ocpkg.a
 build test_host_ocpkg_format_test: host_test $host/test/ocpkg_format_test.exe | packages/snapshots/default.snap
   args = packages/snapshots/default.snap
 build $host/test/open_modules_test.cmx | $host/test/open_modules_test.o $host/test/open_modules_test.cmi: host_compile test/open_modules_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/open_modules_test.exe: host_link $host/ocamlcc.cmxa $host/test/open_modules_test.cmx | $host/ocamlcc.a
+build $host/test/open_modules_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/open_modules_test.cmx | $host/ocamlcc.a
 build test_host_open_modules_test: host_test $host/test/open_modules_test.exe
 build $host/test/pal_ctx_abi_test.cmx | $host/test/pal_ctx_abi_test.o $host/test/pal_ctx_abi_test.cmi: host_compile test/pal_ctx_abi_test.ml
-build $host/test/pal_ctx_abi_test.exe: host_link $host/ocamlcc.cmxa $host/test/pal_ctx_abi_test.cmx | $host/ocamlcc.a
+build $host/test/pal_ctx_abi_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/pal_ctx_abi_test.cmx | $host/ocamlcc.a
 build test_host_pal_ctx_abi_test: host_golden_test $host/test/pal_ctx_abi_test.exe | test/pal_ctx_abi_test.expected
   expected = test/pal_ctx_abi_test.expected
 build $host/test/phi_split_test.cmx | $host/test/phi_split_test.o $host/test/phi_split_test.cmi: host_compile test/phi_split_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/phi_split_test.exe: host_link $host/ocamlcc.cmxa $host/test/phi_split_test.cmx | $host/ocamlcc.a
+build $host/test/phi_split_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/phi_split_test.cmx | $host/ocamlcc.a
 build test_host_phi_split_test: host_test $host/test/phi_split_test.exe | $builddir/qbe/qbe
   args = $builddir/qbe/qbe
 build $host/test/pipeline_ir_test.cmx | $host/test/pipeline_ir_test.o $host/test/pipeline_ir_test.cmi: host_compile test/pipeline_ir_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/pipeline_ir_test.exe: host_link $host/ocamlcc.cmxa $host/test/pipeline_ir_test.cmx | $host/ocamlcc.a
+build $host/test/pipeline_ir_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/pipeline_ir_test.cmx | $host/ocamlcc.a
 build test_host_pipeline_ir_test: host_golden_test $host/test/pipeline_ir_test.exe | test/pipeline_ir_test.expected
   expected = test/pipeline_ir_test.expected
 build $host/test/pipeline_output_test.cmx | $host/test/pipeline_output_test.o $host/test/pipeline_output_test.cmi: host_compile test/pipeline_output_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/test/pipeline_output_test.exe: host_link $host/ocamlcc.cmxa $host/test/pipeline_output_test.cmx | $host/ocamlcc.a
+build $host/test/pipeline_output_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/pipeline_output_test.cmx | $host/ocamlcc.a
 build test_host_pipeline_output_test: host_test $host/test/pipeline_output_test.exe
 build $host/test/pkg_parallel_test.cmx | $host/test/pkg_parallel_test.o $host/test/pkg_parallel_test.cmi: host_compile test/pkg_parallel_test.ml | $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/pkg_parallel.cmi $host/lib/pkg_parallel.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/test/pkg_parallel_test.exe: host_link $host/ocamlcc.cmxa $host/ocpkg.cmxa $host/digest_stat.o $host/test/pkg_parallel_test.cmx | $host/ocamlcc.a $host/ocpkg.a
+build $host/test/pkg_parallel_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/ocpkg.cmxa $host/digest_stat.o $host/test/pkg_parallel_test.cmx | $host/ocamlcc.a $host/ocpkg.a
 build test_host_pkg_parallel_test: host_test $host/test/pkg_parallel_test.exe
 build $host/test/pkg_vendor_test.cmx | $host/test/pkg_vendor_test.o $host/test/pkg_vendor_test.cmi: host_compile test/pkg_vendor_test.ml | $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pkg_archive.cmi $host/lib/pkg_archive.cmx $host/lib/pkg_project.cmi $host/lib/pkg_project.cmx $host/lib/pkg_vendor.cmi $host/lib/pkg_vendor.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/test/pkg_vendor_test.exe: host_link $host/ocamlcc.cmxa $host/ocpkg.cmxa $host/digest_stat.o $host/test/pkg_vendor_test.cmx | $host/ocamlcc.a $host/ocpkg.a
+build $host/test/pkg_vendor_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/ocpkg.cmxa $host/digest_stat.o $host/test/pkg_vendor_test.cmx | $host/ocamlcc.a $host/ocpkg.a
 build test_host_pkg_vendor_test: host_test $host/test/pkg_vendor_test.exe
 build $host/test/primitives_ir_test.cmx | $host/test/primitives_ir_test.o $host/test/primitives_ir_test.cmi: host_compile test/primitives_ir_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/primitives_ir_test.exe: host_link $host/ocamlcc.cmxa $host/test/primitives_ir_test.cmx | $host/ocamlcc.a
+build $host/test/primitives_ir_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/primitives_ir_test.cmx | $host/ocamlcc.a
 build test_host_primitives_ir_test: host_golden_test $host/test/primitives_ir_test.exe | test/primitives_ir_test.expected
   expected = test/primitives_ir_test.expected
 build $host/test/pure_nested_test.cmx | $host/test/pure_nested_test.o $host/test/pure_nested_test.cmi: host_compile test/pure_nested_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_pass.cmi $host/lib/arc_pass.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx
-build $host/test/pure_nested_test.exe: host_link $host/ocamlcc.cmxa $host/test/pure_nested_test.cmx | $host/ocamlcc.a
+build $host/test/pure_nested_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/pure_nested_test.cmx | $host/ocamlcc.a
 build test_host_pure_nested_test: host_golden_test $host/test/pure_nested_test.exe | test/pure_nested_test.expected
   expected = test/pure_nested_test.expected
+build $host/test/qbe_embed_test.cmx | $host/test/qbe_embed_test.o $host/test/qbe_embed_test.cmi: host_compile test/qbe_embed_test.ml | $host/lib/qbe_embed.cmi $host/lib/qbe_embed.cmx
+build $host/test/qbe_embed_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/qbe_embed_test.cmx | $host/ocamlcc.a
+build test_host_qbe_embed_test: host_test $host/test/qbe_embed_test.exe
 build $host/test/qbe_optimize_test.cmx | $host/test/qbe_optimize_test.o $host/test/qbe_optimize_test.cmi: host_compile test/qbe_optimize_test.ml | $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx
-build $host/test/qbe_optimize_test.exe: host_link $host/ocamlcc.cmxa $host/test/qbe_optimize_test.cmx | $host/ocamlcc.a
+build $host/test/qbe_optimize_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/qbe_optimize_test.cmx | $host/ocamlcc.a
 build test_host_qbe_optimize_test: host_test $host/test/qbe_optimize_test.exe
 build $host/test/qbe_pic_test.cmx | $host/test/qbe_pic_test.o $host/test/qbe_pic_test.cmi: host_compile test/qbe_pic_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/qbe_pic_test.exe: host_link $host/ocamlcc.cmxa $host/test/qbe_pic_test.cmx | $host/ocamlcc.a
+build $host/test/qbe_pic_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/qbe_pic_test.cmx | $host/ocamlcc.a
 build test_host_qbe_pic_test: host_golden_test $host/test/qbe_pic_test.exe | test/qbe_pic_test.expected
   expected = test/qbe_pic_test.expected
 build $host/test/sha256_test.cmx | $host/test/sha256_test.o $host/test/sha256_test.cmi: host_compile test/sha256_test.ml | $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/test/sha256_test.exe: host_link $host/ocamlcc.cmxa $host/test/sha256_test.cmx | $host/ocamlcc.a
+build $host/test/sha256_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/sha256_test.cmx | $host/ocamlcc.a
 build test_host_sha256_test: host_test $host/test/sha256_test.exe
 build $host/test/shadow_codegen_test.cmx | $host/test/shadow_codegen_test.o $host/test/shadow_codegen_test.cmi: host_compile test/shadow_codegen_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
-build $host/test/shadow_codegen_test.exe: host_link $host/ocamlcc.cmxa $host/test/shadow_codegen_test.cmx | $host/ocamlcc.a
+build $host/test/shadow_codegen_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/shadow_codegen_test.cmx | $host/ocamlcc.a
 build test_host_shadow_codegen_test: host_test $host/test/shadow_codegen_test.exe
 build $host/test/sys_util_test.cmx | $host/test/sys_util_test.o $host/test/sys_util_test.cmi: host_compile test/sys_util_test.ml | $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/test/sys_util_test.exe: host_link $host/ocamlcc.cmxa $host/test/sys_util_test.cmx | $host/ocamlcc.a
+build $host/test/sys_util_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/sys_util_test.cmx | $host/ocamlcc.a
 build test_host_sys_util_test: host_test $host/test/sys_util_test.exe
 build $host/test/target_test.cmx | $host/test/target_test.o $host/test/target_test.cmi: host_compile test/target_test.ml | $host/lib/target.cmi $host/lib/target.cmx
-build $host/test/target_test.exe: host_link $host/ocamlcc.cmxa $host/test/target_test.cmx | $host/ocamlcc.a
+build $host/test/target_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/target_test.cmx | $host/ocamlcc.a
 build test_host_target_test: host_test $host/test/target_test.exe
 build $host/test/tupled_letrec_test.cmx | $host/test/tupled_letrec_test.o $host/test/tupled_letrec_test.cmi: host_compile test/tupled_letrec_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_pass.cmi $host/lib/arc_pass.cmx $host/lib/codegen.cmi $host/lib/codegen.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx
-build $host/test/tupled_letrec_test.exe: host_link $host/ocamlcc.cmxa $host/test/tupled_letrec_test.cmx | $host/ocamlcc.a
+build $host/test/tupled_letrec_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/tupled_letrec_test.cmx | $host/ocamlcc.a
 build test_host_tupled_letrec_test: host_golden_test $host/test/tupled_letrec_test.exe | test/tupled_letrec_test.expected
   expected = test/tupled_letrec_test.expected
 build $host/test/yield_imm_test.cmx | $host/test/yield_imm_test.o $host/test/yield_imm_test.cmi: host_compile test/yield_imm_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_pass.cmi $host/lib/arc_pass.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx
-build $host/test/yield_imm_test.exe: host_link $host/ocamlcc.cmxa $host/test/yield_imm_test.cmx | $host/ocamlcc.a
+build $host/test/yield_imm_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/yield_imm_test.cmx | $host/ocamlcc.a
 build test_host_yield_imm_test: host_golden_test $host/test/yield_imm_test.exe | test/yield_imm_test.expected
   expected = test/yield_imm_test.expected
-build test_host: phony test_host_aggregate_test test_host_alloc8_hoist_test test_host_anf_isolation_test test_host_anf_negative_test test_host_anf_staticraise_test test_host_anf_unused_alias_test test_host_arc_checkexn_join_test test_host_arc_immediates_test test_host_arc_inline_test test_host_arc_loop_static_test test_host_arc_mutlet_test test_host_arc_static_scope_test test_host_bigarray_lowering_test test_host_borrowed_parameters_test test_host_build_cache_test test_host_builtins_test test_host_bytes_load_test test_host_bytes_store_test test_host_c_bindgen_test test_host_ccalls_test test_host_codegen_ctx_test test_host_dep_graph_test test_host_driver_test test_host_embedded_bindgen_test test_host_embedded_c_test test_host_export_summary_version_test test_host_exported_leaf_test test_host_finalizer_poll_test test_host_frontend_negative_test test_host_immediate_access_test test_host_int_selection_test test_host_integer_codegen_test test_host_internal_apply_test test_host_lambda_inline_test test_host_linker_test test_host_local_refs_test test_host_local_scalars_test test_host_mutrec_closure_tail_test test_host_native_ffi_test test_host_occ_cache_mode_test test_host_occ_ppx_test test_host_ocpkg_format_test test_host_open_modules_test test_host_pal_ctx_abi_test test_host_phi_split_test test_host_pipeline_ir_test test_host_pipeline_output_test test_host_pkg_parallel_test test_host_pkg_vendor_test test_host_primitives_ir_test test_host_pure_nested_test test_host_qbe_optimize_test test_host_qbe_pic_test test_host_sha256_test test_host_shadow_codegen_test test_host_sys_util_test test_host_target_test test_host_tupled_letrec_test test_host_yield_imm_test
+build test_host: phony test_host_aggregate_test test_host_alloc8_hoist_test test_host_anf_isolation_test test_host_anf_negative_test test_host_anf_staticraise_test test_host_anf_unused_alias_test test_host_arc_checkexn_join_test test_host_arc_immediates_test test_host_arc_inline_test test_host_arc_loop_static_test test_host_arc_mutlet_test test_host_arc_static_scope_test test_host_bigarray_lowering_test test_host_borrowed_parameters_test test_host_build_cache_test test_host_builtins_test test_host_bytes_load_test test_host_bytes_store_test test_host_c_bindgen_test test_host_ccalls_test test_host_codegen_ctx_test test_host_dep_graph_test test_host_driver_test test_host_embedded_bindgen_test test_host_embedded_c_test test_host_export_summary_version_test test_host_exported_leaf_test test_host_finalizer_poll_test test_host_frontend_negative_test test_host_immediate_access_test test_host_int_selection_test test_host_integer_codegen_test test_host_internal_apply_test test_host_lambda_inline_test test_host_linker_test test_host_local_refs_test test_host_local_scalars_test test_host_mutrec_closure_tail_test test_host_native_ffi_test test_host_occ_cache_mode_test test_host_occ_ppx_test test_host_ocpkg_format_test test_host_open_modules_test test_host_pal_ctx_abi_test test_host_phi_split_test test_host_pipeline_ir_test test_host_pipeline_output_test test_host_pkg_parallel_test test_host_pkg_vendor_test test_host_primitives_ir_test test_host_pure_nested_test test_host_qbe_embed_test test_host_qbe_optimize_test test_host_qbe_pic_test test_host_sha256_test test_host_shadow_codegen_test test_host_sys_util_test test_host_target_test test_host_tupled_letrec_test test_host_yield_imm_test

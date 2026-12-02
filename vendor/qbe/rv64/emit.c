@@ -450,10 +450,17 @@ emitins(Ins *i, Fn *fn, FILE *f)
 
 */
 
+static int rv64_id0;
+
+void
+qbe_rv64_emit_reset(void)
+{
+	rv64_id0 = 0;
+}
+
 void
 rv64_emitfn(Fn *fn, FILE *f)
 {
-	static int id0;
 	int lbl, neg, off, frame, *pr, r;
 	Blk *b, *s;
 	Ins *i, ii;
@@ -508,7 +515,7 @@ rv64_emitfn(Fn *fn, FILE *f)
 
 	for (lbl=0, b=fn->start; b; b=b->link) {
 		if (lbl || b->npred > 1)
-			fprintf(f, ".L%d:\n", id0+b->id);
+			fprintf(f, ".L%d:\n", rv64_id0+b->id);
 		tail = R;
 		for (i=b->ins; i!=&b->ins[b->nins]; i++)
 			if (i->op == Otailcall) {
@@ -569,7 +576,7 @@ rv64_emitfn(Fn *fn, FILE *f)
 		case Jjmp:
 		Jmp:
 			if (b->s1 != b->link)
-				fprintf(f, "\tj .L%d\n", id0+b->s1->id);
+				fprintf(f, "\tj .L%d\n", rv64_id0+b->s1->id);
 			else
 				lbl = 0;
 			break;
@@ -591,11 +598,11 @@ rv64_emitfn(Fn *fn, FILE *f)
 				"\tb%sz %s, .L%d\n",
 				neg ? "ne" : "eq",
 				rname[b->jmp.arg.val],
-				id0+b->s2->id
+				rv64_id0+b->s2->id
 			);
 			goto Jmp;
 		}
 	}
-	id0 += fn->nblk;
+	rv64_id0 += fn->nblk;
 	elf_emitfnfin(fn->name, f);
 }

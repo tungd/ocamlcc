@@ -37,5 +37,5 @@ val link_inputs :
   ?mode:Build_mode.t ->
   ?debug_info:bool ->
   ?cflags:string list ->
-  verbose:bool -> qbe:string -> target:Target.t -> toolchain:Target.Toolchain.t ->
+  verbose:bool -> ?qbe:string -> target:Target.t -> toolchain:Target.Toolchain.t ->
   t -> (string list, string) result

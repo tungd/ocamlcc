@@ -7,7 +7,7 @@ case "$bundle" in /*) ;; *) bundle="$PWD/$bundle";; esac
 work=$2
 mkdir -p "$work"
 cd "$work"
-work="$PWD"
+work="$(pwd -P)"
 mkdir unpacked project
 tar -C unpacked -xzf "$bundle"
 mv unpacked 'relocated prefix'
@@ -61,6 +61,11 @@ grep -Fq "$prefix/lib/occ/rt/libocamlrt_st.a" "$work/occ-single-thread.log"
 run source-build occ build --cc cc lowlevel.ml -o source
 run source ./source
 test "$(cat "$work/source.log")" = 42
+mkdir -p "$work/standalone-occ"
+cp "$prefix/bin/occ" "$work/standalone-occ/occ"
+printf 'external ( + ) : int -> int -> int = "%%addint"\nlet f x = x + 1\n' > "$work/standalone-occ/probe.ml"
+run standalone-no-qbe env PATH=/usr/bin:/bin "$work/standalone-occ/occ" build --nostdlib --nopervasives -S "$work/standalone-occ/probe.ml" -o "$work/standalone-occ/probe.s"
+test -s "$work/standalone-occ/probe.s"
 run add-local ocpkg add tree_sitter_json
 cp "$here/tree_sitter_smoke.ml" src/main.ml
 run tree-sitter-smoke ocpkg run -j 1

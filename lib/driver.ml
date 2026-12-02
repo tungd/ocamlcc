@@ -183,11 +183,17 @@ let compute_toolchain_key ~compiler ~qbe ~(target : Target.t) ~mode ~debug_info
     | Some dir -> matching_files dir [".cmi"; ".a.opt"; ".exports"]
     | None -> []
   in
-  let* digests = Build_cache.fingerprints (compiler :: qbe :: stdlib_files) in
+  let qbe_files, qbe_mode =
+    match qbe with
+    | None -> [], "embedded"
+    | Some path -> [path], "external"
+  in
+  let* digests = Build_cache.fingerprints ((compiler :: qbe_files) @ stdlib_files) in
   let fields =
     [ "schema", "1";
       "target", target.name;
       "qbe-target", target.qbe_target;
+      "qbe-mode", qbe_mode;
       "os", os_label target.os;
       "arch", target.arch;
       "mode", Build_mode.to_string mode;
@@ -292,7 +298,13 @@ let compile_object cfg ~target ~output (units : Build_units.compiled) =
 
 let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec) ~kind ~work_dir =
   let verbose = cfg.verbose in
-  let* qbe = Target.qbe cfg.qbe_path in
+  let* qbe =
+    match cfg.qbe_path with
+    | None -> Ok None
+    | Some path ->
+        let+ resolved = Target.qbe (Some path) in
+        Some resolved
+  in
   mkdir_p work_dir;
   let prefer_prebuilt = is_host_default_toolchain cfg target in
   let prefer_archive = match kind with Kind_exe | Kind_obj | Kind_asm -> true | _ -> false in
@@ -313,7 +325,7 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
   let* stdlib =
     Stdlib_build.prepare_cached
       ~mode:cfg.mode ~debug_info:cfg.debug_info ~cflags:cfg.extra_cflags
-      ?cache_dir ~compiler ~qbe ~target ?toolchain:toolchain_opt ~verbose
+      ?cache_dir ~compiler ?qbe ~target ?toolchain:toolchain_opt ~verbose
       ~disabled:cfg.nostdlib ~prefer_prebuilt ~prefer_archive
       ~sources:cfg.stdlib_src_dir ~prebuilt:cfg.prebuilt_stdlib_dir ~work_dir ()
   in
@@ -380,7 +392,7 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
       in
       let* stdlib_objects =
         Stdlib_build.link_inputs ~mode:cfg.mode ~debug_info:cfg.debug_info
-          ~cflags:cfg.extra_cflags ~verbose ~qbe ~target ~toolchain stdlib
+          ~cflags:cfg.extra_cflags ~verbose ?qbe ~target ~toolchain stdlib
       in
       let mode = match kind with
         | Kind_exe -> Linker.Executable

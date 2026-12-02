@@ -176,10 +176,52 @@ static int rcls;
 static uint ntyp;
 
 void
+qbe_parse_reset(void)
+{
+	uint n;
+
+	if (typ) {
+		for (n=0; n<ntyp; n++) {
+			free(typ[n].name);
+			if (typ[n].nunion)
+				vfree(typ[n].fields);
+		}
+		vfree(typ);
+		typ = 0;
+	}
+	inf = 0;
+	inpath = 0;
+	thead = 0;
+	lnum = 0;
+	curf = 0;
+	plink = 0;
+	curb = 0;
+	blink = 0;
+	memset(blkh, 0, sizeof blkh);
+	nblk = 0;
+	rcls = 0;
+	ntyp = 0;
+}
+
+void
 err(char *s, ...)
 {
 	va_list ap;
 
+	if (qbe_err_jmp) {
+		if (qbe_err_buf && qbe_err_cap > 0) {
+			int off = snprintf(qbe_err_buf, qbe_err_cap, "qbe:%s:%d: ",
+			                   inpath ? inpath : "-", lnum);
+			if (off < 0)
+				off = 0;
+			if ((size_t)off < qbe_err_cap) {
+				va_start(ap, s);
+				vsnprintf(qbe_err_buf + off, qbe_err_cap - (size_t)off, s, ap);
+				va_end(ap);
+			}
+		}
+		longjmp(*qbe_err_jmp, 1);
+	}
 	va_start(ap, s);
 	fprintf(stderr, "qbe:%s:%d: ", inpath, lnum);
 	vfprintf(stderr, s, ap);
@@ -1271,6 +1313,8 @@ parse(FILE *f, char *path, void dbgfile(char *), void data(Dat *), void func(Fn 
 					vfree(typ[n].fields);
 			}
 			vfree(typ);
+			typ = 0;
+			ntyp = 0;
 			return;
 		}
 	}

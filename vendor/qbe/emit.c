@@ -240,6 +240,24 @@ static uint nfile;
 static uint curfile;
 
 void
+qbe_emit_reset(void)
+{
+	Asmbits *b, *next;
+
+	for (b = stash; b; b = next) {
+		next = b->link;
+		free(b);
+	}
+	stash = 0;
+	if (file) {
+		vfree(file);
+		file = 0;
+	}
+	nfile = 0;
+	curfile = 0;
+}
+
+void
 emitdbgfile(char *fn, FILE *f)
 {
 	uint32_t id;

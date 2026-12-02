@@ -589,6 +589,14 @@ condfits(Blk *b, Fn *fn, uint64_t *bounds)
 
 */
 
+static int arm64_id0;
+
+void
+qbe_arm64_emit_reset(void)
+{
+	arm64_id0 = 0;
+}
+
 void
 arm64_emitfn(Fn *fn, FILE *out)
 {
@@ -597,7 +605,6 @@ arm64_emitfn(Fn *fn, FILE *out)
 		CMP(X)
 	#undef X
 	};
-	static int id0;
 	int s, n, c, lbl, *r;
 	uint64_t o, *bounds;
 	char *l;
@@ -660,7 +667,7 @@ arm64_emitfn(Fn *fn, FILE *out)
 
 	for (lbl=0, b=e->fn->start; b; b=b->link) {
 		if (lbl || b->npred > 1)
-			fprintf(e->f, "%s%d:\n", T.asloc, id0+b->id);
+			fprintf(e->f, "%s%d:\n", T.asloc, arm64_id0+b->id);
 		tail = R;
 		for (i=b->ins; i!=&b->ins[b->nins]; i++)
 			if (i->op == Otailcall) {
@@ -738,7 +745,7 @@ arm64_emitfn(Fn *fn, FILE *out)
 			if (b->s1 != b->link)
 				fprintf(e->f,
 					"\tb\t%s%d\n",
-					T.asloc, id0+b->s1->id
+					T.asloc, arm64_id0+b->s1->id
 				);
 			else
 				lbl = 0;
@@ -756,14 +763,14 @@ arm64_emitfn(Fn *fn, FILE *out)
 				n = 1;
 			if (condfits(b, fn, bounds))
 				fprintf(e->f, "\tb%s\t%s%d\n",
-					ctoa[c][n], T.asloc, id0+b->s2->id);
+					ctoa[c][n], T.asloc, arm64_id0+b->s2->id);
 			else
 				fprintf(e->f, "\tb%s\t1f\n\tb\t%s%d\n1:\n",
-					ctoa[c][!n], T.asloc, id0+b->s2->id);
+					ctoa[c][!n], T.asloc, arm64_id0+b->s2->id);
 			goto Jmp;
 		}
 	}
-	id0 += e->fn->nblk;
+	arm64_id0 += e->fn->nblk;
 	if (!T.apple)
 		elf_emitfnfin(fn->name, out);
 }

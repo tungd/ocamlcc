@@ -33,6 +33,7 @@ OCAMLCC_MODULES: list[tuple[str, bool, bool]] = [
     # (basename, has_mli, is_mod)
     ("bigarray_header", False, True),
     ("sys_util", True, True),
+    ("qbe_embed", True, True),
     ("build_mode", True, True),
     ("sha256", True, True),
     ("build_cache", True, True),
@@ -517,6 +518,20 @@ def build_stage(
         write_stage_report(stage_dir, stage_name, statuses, None)
         return False, statuses, None
 
+    qbe_stub_obj = stage_dir / "qbe_embed_stub.o"
+    p_qs = runner.run(
+        [
+            "cc", "-std=c11", "-O2", "-g", "-fPIC", "-Wall", "-Wextra", "-Werror",
+            f"-I{ROOT / 'runtime'}", f"-I{ROOT / 'vendor' / 'qbe'}", "-c",
+            str(ROOT / "lib" / "qbe_embed_stub.c"),
+            "-o", str(qbe_stub_obj),
+        ]
+    )
+    if p_qs.returncode != 0:
+        print(f"  FAIL qbe_embed_stub.c: {first_err(p_qs)}", flush=True)
+        write_stage_report(stage_dir, stage_name, statuses, None)
+        return False, statuses, None
+
     # 4. ocamlcc itself
     occ_out = stage_dir / "ocamlcc_objs"
     occ_out.mkdir(parents=True, exist_ok=True)
@@ -600,6 +615,8 @@ def build_stage(
         str(unix_obj),
         str(unix_stubs_obj),
         str(stubs_obj),
+        str(qbe_stub_obj),
+        str(ROOT / "build" / "qbe" / "libqbe.a"),
         str(comp_archive),
         str(stdlib_archive),
         str(rt_archive),

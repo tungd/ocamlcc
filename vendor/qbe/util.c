@@ -49,11 +49,37 @@ hash(char *s)
 	return h;
 }
 
+jmp_buf *qbe_err_jmp;
+char *qbe_err_buf;
+size_t qbe_err_cap;
+
+static int newtmp_n;
+
+void
+qbe_util_reset(void)
+{
+	newtmp_n = 0;
+	freeall();
+}
+
 void
 die_(char *file, char *s, ...)
 {
 	va_list ap;
 
+	if (qbe_err_jmp) {
+		if (qbe_err_buf && qbe_err_cap > 0) {
+			int off = snprintf(qbe_err_buf, qbe_err_cap, "%s: dying: ", file);
+			if (off < 0)
+				off = 0;
+			if ((size_t)off < qbe_err_cap) {
+				va_start(ap, s);
+				vsnprintf(qbe_err_buf + off, qbe_err_cap - (size_t)off, s, ap);
+				va_end(ap);
+			}
+		}
+		longjmp(*qbe_err_jmp, 1);
+	}
 	fprintf(stderr, "%s: dying: ", file);
 	va_start(ap, s);
 	vfprintf(stderr, s, ap);
@@ -444,14 +470,13 @@ phiarg(Phi *p, Blk *b)
 Ref
 newtmp(char *prfx, int k,  Fn *fn)
 {
-	static int n;
 	int t;
 
 	t = fn->ntmp++;
 	vgrow(&fn->tmp, fn->ntmp);
 	memset(&fn->tmp[t], 0, sizeof(Tmp));
 	if (prfx)
-		fn->tmp[t].name = strf(PFn, "%s.%d", prfx, ++n);
+		fn->tmp[t].name = strf(PFn, "%s.%d", prfx, ++newtmp_n);
 	fn->tmp[t].cls = k;
 	fn->tmp[t].slot = -1;
 	fn->tmp[t].nuse = +1;
