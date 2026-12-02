@@ -150,6 +150,29 @@ static inline ocamlcc_embedded_value ocamlcc_embedded_isout(ocamlcc_embedded_val
 #define OCAMLCC_EMBEDDED_MAX_FIELDS 4
 #endif
 
+#define OCAMLCC_EMBEDDED_REFS_IMMORTAL 0xffffu
+#define OCAMLCC_EMBEDDED_TAG_STRING    252u
+#define OCAMLCC_EMBEDDED_TAG_CLOSURE   247u
+#define OCAMLCC_EMBEDDED_FLAG_FIELDS   0u
+#define OCAMLCC_EMBEDDED_FLAG_BYTES    1u
+#define OCAMLCC_EMBEDDED_FLAG_CLOSURE  2u
+
+/* Shared 8-byte header for arena blocks and flash-resident (.rodata) constants.
+   Aligned to uintptr_t (>= 4) so bit 1 cleanly tags immortal .rodata pointers. */
+struct ocamlcc_embedded_header {
+    _Alignas(ocamlcc_embedded_value) uint16_t refs;
+    uint8_t tag;
+    uint8_t flags;
+    uint16_t count;
+    uint16_t next_drop;
+};
+
+#define OCAMLCC_EMBEDDED_CONST_INT(bits) \
+    ((ocamlcc_embedded_value)((((uint32_t)(bits)) << 1) | 1u))
+
+#define OCAMLCC_EMBEDDED_CONST_PTR(ptr) \
+    ((ocamlcc_embedded_value)((const char *)(ptr) + 2))
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -174,8 +197,21 @@ ocamlcc_embedded_value ocamlcc_embedded_alloc_reuse_tagged(
     const ocamlcc_embedded_value *fields);
 void ocamlcc_embedded_free_reuse(ocamlcc_embedded_value token);
 unsigned ocamlcc_embedded_tag(ocamlcc_embedded_value value);
+unsigned ocamlcc_embedded_block_length(ocamlcc_embedded_value value);
+unsigned ocamlcc_embedded_byte_length(ocamlcc_embedded_value value);
+const uint8_t *ocamlcc_embedded_bytes_ptr(ocamlcc_embedded_value value);
 ocamlcc_embedded_value ocamlcc_embedded_field(ocamlcc_embedded_value owner, unsigned field);
 ocamlcc_embedded_value ocamlcc_embedded_field_owned(ocamlcc_embedded_value owner, unsigned field);
+ocamlcc_embedded_value ocamlcc_embedded_array_length(ocamlcc_embedded_value arr);
+ocamlcc_embedded_value ocamlcc_embedded_array_get(
+    ocamlcc_embedded_value arr,
+    ocamlcc_embedded_value idx,
+    bool checked);
+ocamlcc_embedded_value ocamlcc_embedded_string_length(ocamlcc_embedded_value s);
+ocamlcc_embedded_value ocamlcc_embedded_string_get(
+    ocamlcc_embedded_value s,
+    ocamlcc_embedded_value idx,
+    bool checked);
 void ocamlcc_embedded_retain(ocamlcc_embedded_value value);
 void ocamlcc_embedded_release(ocamlcc_embedded_value value);
 struct ocamlcc_embedded_stats ocamlcc_embedded_measure(void);

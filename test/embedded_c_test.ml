@@ -97,6 +97,33 @@ let () =
     external ( <= ) : int -> int -> bool = "%leint"
     let rec fact n = if n <= 1 then 1 else n + fact (n - 1)
   |} "embedded C does not support computation";
+  (* Flash-resident constants (.rodata): top-level constant records, variants,
+     arrays, strings, and char literals with zero arena allocations. *)
+  let const_out = expect_success {|
+    type keycode =
+      | KC of int
+      | MO of int
+      | Trans
+    type cfg = { rows : int; cols : int; name : string }
+    external ( + ) : int -> int -> int = "%addint"
+    external array_get : 'a array -> int -> 'a = "%array_safe_get"
+    external array_len : 'a array -> int = "%array_length"
+    external string_get : string -> int -> char = "%string_safe_get"
+    external string_len : string -> int = "%string_length"
+    external char_code : char -> int = "%identity"
+    external ( = ) : char -> char -> bool = "%eq"
+    let default_cfg = { rows = 4; cols = 12; name = "planck" }
+    let keymap = [| KC 4; KC 5; MO 1; Trans |]
+    let lookup i = array_get keymap i
+    let map_len () = array_len keymap
+    let cfg_byte i = char_code (string_get default_cfg.name i)
+    let cfg_name_len () = string_len default_cfg.name
+    let is_a c = c = 'a'
+  |} in
+  if not (contains ~needle:"static const" const_out.source) then
+    failwith "expected static const .rodata definitions in generated C";
+  if not (contains ~needle:"OCAMLCC_EMBEDDED_CONST_PTR" const_out.source) then
+    failwith "expected OCAMLCC_EMBEDDED_CONST_PTR in generated C";
   (* Determinism: repeated compilation produces identical C and header *)
   let det1 = expect_success "external ( + ) : int -> int -> int = \"%addint\" let f x = x + 1" in
   let det2 = expect_success "external ( + ) : int -> int -> int = \"%addint\" let f x = x + 1" in

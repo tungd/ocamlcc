@@ -23,6 +23,18 @@ external ( ~- ) : int -> int = "%negint"
 external not : bool -> bool = "%boolnot"
 external compare : int -> int -> int = "%compare"
 external ( <= ) : int -> int -> bool = "%leint"
+external array_get : 'a array -> int -> 'a = "%array_safe_get"
+external array_len : 'a array -> int = "%array_length"
+external string_get : string -> int -> char = "%string_safe_get"
+external string_len : string -> int = "%string_length"
+external char_code : char -> int = "%identity"
+
+let keymap = [| Set 4; Set 5; Range (10, 25); Idle |]
+let device_name = "rp2040-kb"
+
+let keymap_len () = array_len keymap
+let name_byte i = char_code (string_get device_name i)
+let name_len () = string_len device_name
 
 let make_set x = Set x
 let make_range lo hi = Range (lo, hi)
@@ -32,6 +44,8 @@ let eval cmd acc =
   | Idle | Reset -> acc
   | Set x -> acc + x
   | Range (lo, hi) -> acc + (hi - lo)
+
+let lookup_eval i acc = eval (array_get keymap i) acc
 
 let arith a b =
   let s = (a - b) * (a + 1) in

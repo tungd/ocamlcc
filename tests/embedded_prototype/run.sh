@@ -58,10 +58,10 @@ PY
 
 unsupported=$(mktemp -d "$out/unsupported.XXXXXX")
 trap 'rm -rf "$unsupported"' EXIT
-printf 'let run () = "not in the embedded subset"\n' > "$unsupported/rejected.ml"
+printf 'let run () = 1.5\n' > "$unsupported/rejected.ml"
 if "$compiler" compile-embedded "$unsupported/rejected.ml" -o "$unsupported/rejected.c" \
     --emit-header "$unsupported/rejected.h" 2> "$unsupported/stderr"; then
-    echo 'embedded compiler unexpectedly accepted a string' >&2
+    echo 'embedded compiler unexpectedly accepted a float' >&2
     exit 1
 fi
 grep -Fq 'embedded C does not support' "$unsupported/stderr"

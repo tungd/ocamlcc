@@ -74,6 +74,47 @@ int main(void)
         return 1;
     }
 
+    /* Flash-resident constants (.rodata): zero arena allocations */
+    unsigned allocs_before = ocamlcc_embedded_measure().allocations;
+    if (!check_int("keymap_len", ocamlcc_embedded_Features_keymap_5flen(ocamlcc_embedded_int(0)), 4))
+        return 1;
+    if (!check_int("lookup_eval(0)",
+                   ocamlcc_embedded_Features_lookup_5feval(ocamlcc_embedded_int(0), ocamlcc_embedded_int(10)),
+                   14))
+        return 1;
+    if (!check_int("lookup_eval(2)",
+                   ocamlcc_embedded_Features_lookup_5feval(ocamlcc_embedded_int(2), ocamlcc_embedded_int(10)),
+                   25))
+        return 1;
+    if (!check_int("lookup_eval(3)",
+                   ocamlcc_embedded_Features_lookup_5feval(ocamlcc_embedded_int(3), ocamlcc_embedded_int(10)),
+                   10))
+        return 1;
+    if (!check_int("name_len", ocamlcc_embedded_Features_name_5flen(ocamlcc_embedded_int(0)), 9))
+        return 1;
+    if (!check_int("name_byte(0)",
+                   ocamlcc_embedded_Features_name_5fbyte(ocamlcc_embedded_int(0)),
+                   'r'))
+        return 1;
+    if (!check_int("name_byte(8)",
+                   ocamlcc_embedded_Features_name_5fbyte(ocamlcc_embedded_int(8)),
+                   'b'))
+        return 1;
+    ocamlcc_embedded_value name_val = ocamlcc_embedded_Features_device_5fname();
+    ocamlcc_embedded_retain(name_val);
+    ocamlcc_embedded_release(name_val);
+    if (ocamlcc_embedded_drop_reuse(name_val) != 0) {
+        fprintf(stderr, "FAIL drop_reuse on flash constant returned non-zero\n");
+        return 1;
+    }
+    if (ocamlcc_embedded_measure().allocations != allocs_before ||
+        ocamlcc_embedded_measure().live != 0) {
+        fprintf(stderr, "FAIL flash constants allocated %u slots, live=%u\n",
+                ocamlcc_embedded_measure().allocations - allocs_before,
+                ocamlcc_embedded_measure().live);
+        return 1;
+    }
+
     printf("Features probe PASS live=0 peak=%u\n", ocamlcc_embedded_measure().peak);
     return 0;
 }

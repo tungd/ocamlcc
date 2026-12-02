@@ -15,21 +15,119 @@ let name id = "v_" ^ fragment (Ident.unique_name id)
 let prefix modname = "ocamlcc_embedded_" ^ fragment modname
 let exported_name modname id = prefix modname ^ "_" ^ fragment (Ident.name id)
 
-let rec atom : Anf.atom -> string = function
-  | Var id -> name id
+type const_pool = {
+  mutable next_id : int;
+  mutable defs : string list;
+  mutable values : string Ident.Map.t;
+}
+
+let create_const_pool () =
+  { next_id = 0; defs = []; values = Ident.Map.empty }
+
+let int_literal n =
+  if n < -1073741824 || n > 1073741823 then
+    unsupported "integer literal outside the signed 31-bit range";
+  Printf.sprintf "OCAMLCC_EMBEDDED_CONST_INT(UINT32_C(0x%lx))" (Int32.of_int n)
+
+let char_literal c =
+  Printf.sprintf "OCAMLCC_EMBEDDED_CONST_INT(UINT32_C(0x%x))" (Char.code c)
+
+let emit_const_string pool s =
+  let len = String.length s in
+  if len > 65535 then unsupported "string literal longer than 65535 bytes";
+  let cid = pool.next_id in
+  pool.next_id <- cid + 1;
+  let sym = Printf.sprintf "c_str_%d" cid in
+  let b = Buffer.create (128 + len * 6) in
+  Printf.bprintf b
+    "\nstatic const struct {\n\
+    \    struct ocamlcc_embedded_header hdr;\n\
+    \    uint8_t bytes[%d];\n\
+     } %s = {\n\
+    \    { OCAMLCC_EMBEDDED_REFS_IMMORTAL, OCAMLCC_EMBEDDED_TAG_STRING, OCAMLCC_EMBEDDED_FLAG_BYTES, %d, 0xffffu },\n\
+    \    { " (len + 1) sym len;
+  for i = 0 to len - 1 do
+    Printf.bprintf b "0x%02x, " (Char.code s.[i])
+  done;
+  Buffer.add_string b "0x00 }\n};\n";
+  pool.defs <- Buffer.contents b :: pool.defs;
+  Printf.sprintf "OCAMLCC_EMBEDDED_CONST_PTR(&%s)" sym
+
+let emit_const_block pool tag field_exprs =
+  if tag < 0 || tag > 255 then unsupported "constant block tag outside 0..255";
+  let len = List.length field_exprs in
+  if len > 65535 then unsupported "constant block longer than 65535 fields";
+  let cid = pool.next_id in
+  pool.next_id <- cid + 1;
+  let sym = Printf.sprintf "c_blk_%d" cid in
+  let def =
+    if len = 0 then
+      Printf.sprintf
+        "\nstatic const struct {\n\
+        \    struct ocamlcc_embedded_header hdr;\n\
+         } %s = {\n\
+        \    { OCAMLCC_EMBEDDED_REFS_IMMORTAL, %d, OCAMLCC_EMBEDDED_FLAG_FIELDS, 0, 0xffffu }\n\
+         };\n" sym tag
+    else
+      Printf.sprintf
+        "\nstatic const struct {\n\
+        \    struct ocamlcc_embedded_header hdr;\n\
+        \    ocamlcc_embedded_value fields[%d];\n\
+         } %s = {\n\
+        \    { OCAMLCC_EMBEDDED_REFS_IMMORTAL, %d, OCAMLCC_EMBEDDED_FLAG_FIELDS, %d, 0xffffu },\n\
+        \    { %s }\n\
+         };\n"
+        len sym tag len (String.concat ", " field_exprs)
+  in
+  pool.defs <- def :: pool.defs;
+  Printf.sprintf "OCAMLCC_EMBEDDED_CONST_PTR(&%s)" sym
+
+let rec const_item pool : Anf.const_item -> string = function
+  | C_int n -> int_literal n
+  | C_char c -> char_literal c
+  | C_string s -> emit_const_string pool s
+  | C_block (tag, items) ->
+      let fields = List.map (const_item pool) items in
+      emit_const_block pool tag fields
+  | _ -> unsupported "constant value"
+
+  let const_atom_opt pool : Anf.atom -> string option = function
+    | Unit -> Some "OCAMLCC_EMBEDDED_CONST_INT(0)"
+  | Int n -> Some (int_literal n)
+  | Char c -> Some (char_literal c)
+  | String s -> Some (emit_const_string pool s)
+  | ConstBlock (tag, items) ->
+      let fields = List.map (const_item pool) items in
+      Some (emit_const_block pool tag fields)
+  | Var id | ModuleSlot (id, _) -> Ident.Map.find_opt id pool.values
+  | _ -> None
+
+let rec atom pool : Anf.atom -> string = function
+  | Var id ->
+      (match Ident.Map.find_opt id pool.values with
+      | Some expr -> expr
+      | None -> name id)
+  | ModuleSlot (id, _) ->
+      (match Ident.Map.find_opt id pool.values with
+      | Some expr -> expr
+      | None -> unsupported "module slot")
   | Unit -> "ocamlcc_embedded_int(0)"
-  | Int n ->
-      if n < -1073741824 || n > 1073741823 then
-        unsupported "integer literal outside the signed 31-bit range";
-      Printf.sprintf "ocamlcc_embedded_int(UINT32_C(0x%lx))" (Int32.of_int n)
+  | Int n -> int_literal n
+  | Char c -> char_literal c
+  | String s -> emit_const_string pool s
+  | ConstBlock (tag, items) ->
+      let fields = List.map (const_item pool) items in
+      emit_const_block pool tag fields
   | BorrowedField (slot, owner) ->
-      Printf.sprintf "ocamlcc_embedded_field(%s, %d)" (atom owner) slot
+      Printf.sprintf "ocamlcc_embedded_field(%s, %d)" (atom pool owner) slot
   | _ -> unsupported "value"
 
 let comparison : Lambda.integer_comparison -> string = function
   | Ceq -> "==" | Cne -> "!=" | Clt -> "<" | Cgt -> ">" | Cle -> "<=" | Cge -> ">="
 
-let computation arities : Anf.cexpr -> string = function
+let computation pool arities : Anf.cexpr -> string =
+  let atom = atom pool in
+  function
   | Atom value -> atom value
   | Binop (Add, a, b) -> Printf.sprintf "ocamlcc_embedded_add(%s, %s)" (atom a) (atom b)
   | Binop (Sub, a, b) -> Printf.sprintf "ocamlcc_embedded_sub(%s, %s)" (atom a) (atom b)
@@ -56,6 +154,14 @@ let computation arities : Anf.cexpr -> string = function
         unsupported "integer offset outside the signed 31-bit range";
       Printf.sprintf "ocamlcc_embedded_offset(%s, INT32_C(%d))" (atom a) k
   | Unop (Isint, a) -> Printf.sprintf "ocamlcc_embedded_isint(%s)" (atom a)
+  | Unop (String_length, a) -> Printf.sprintf "ocamlcc_embedded_string_length(%s)" (atom a)
+  | Unop (Array_length, a) -> Printf.sprintf "ocamlcc_embedded_array_length(%s)" (atom a)
+  | StringGet (checked, s, i) ->
+      Printf.sprintf "ocamlcc_embedded_string_get(%s, %s, %s)"
+        (atom s) (atom i) (if checked then "true" else "false")
+  | ArrayGet (checked, _, arr, i) ->
+      Printf.sprintf "ocamlcc_embedded_array_get(%s, %s, %s)"
+        (atom arr) (atom i) (if checked then "true" else "false")
   | IntSelect (Builtins.Min, a, b) ->
       Printf.sprintf "(ocamlcc_embedded_to_int(%s) <= ocamlcc_embedded_to_int(%s) ? %s : %s)"
         (atom a) (atom b) (atom a) (atom b)
@@ -93,6 +199,7 @@ let computation arities : Anf.cexpr -> string = function
 type destination = Return | Assign of Ident.t
 
 type emit_ctx = {
+  pool : const_pool;
   arities : int Ident.Map.t;
   self_id : Ident.t;
   self_params : Ident.t list option;
@@ -129,6 +236,8 @@ let fresh_label ctx prefix =
 let rec emit_body out ctx handlers indent destination code =
   let line fmt = Buffer.add_string out (String.make indent ' '); Printf.bprintf out fmt in
   let rest = emit_body out ctx handlers indent destination in
+  let atom = atom ctx.pool in
+  let computation arities c = computation ctx.pool arities c in
   let emit_switch_cases scrut_expr arms default_fn =
     line "switch (%s) {\n" scrut_expr;
     List.iter (fun (tag, arm) ->
@@ -279,10 +388,19 @@ let rec emit_body out ctx handlers indent destination code =
             tmp) args in
           List.iter2 (fun p tmp -> line "%s = %s;\n" (name p) tmp) params temps;
           line "goto %s;\n" sc_lbl)
-  | Retain (id, next) -> line "ocamlcc_embedded_retain(%s);\n" (name id); rest next
-  | Release (id, next) -> line "ocamlcc_embedded_release(%s);\n" (name id); rest next
+  | Retain (id, next) ->
+      if not (Ident.Map.mem id ctx.pool.values) then
+        line "ocamlcc_embedded_retain(%s);\n" (name id);
+      rest next
+  | Release (id, next) ->
+      if not (Ident.Map.mem id ctx.pool.values) then
+        line "ocamlcc_embedded_release(%s);\n" (name id);
+      rest next
   | DropReuse (v, tok, next) ->
-      line "ocamlcc_embedded_value %s = ocamlcc_embedded_drop_reuse(%s);\n" (name tok) (name v);
+      if Ident.Map.mem v ctx.pool.values then
+        line "ocamlcc_embedded_value %s = 0;\n" (name tok)
+      else
+        line "ocamlcc_embedded_value %s = ocamlcc_embedded_drop_reuse(%s);\n" (name tok) (name v);
       rest next
   | FreeReuse (tok, next) ->
       line "ocamlcc_embedded_free_reuse(%s);\n" (name tok);
@@ -303,7 +421,17 @@ and emit_body_switch_inner out ctx handlers indent destination scrut_expr arms d
   line "}\n";
   line "}\n"
 
-let functions code =
+let const_list_opt pool atoms =
+  let rec loop acc = function
+    | [] -> Some (List.rev acc)
+    | a :: rest ->
+        match const_atom_opt pool a with
+        | Some expr -> loop (expr :: acc) rest
+        | None -> None
+  in
+  loop [] atoms
+
+let functions pool code =
   let check_fn known (fn : Anf.lfunction) =
     if Option.is_some fn.closure_owner || fn.loop_scalars <> [] then
       unsupported "closure or scalar loop";
@@ -312,24 +440,81 @@ let functions code =
     if not (Ident.Set.subset (Anf.free_vars fn.body) inputs) then
       unsupported "capturing closure"
   in
-  let rec collect definitions known : Anf.aexpr -> _ = function
+  let rec is_module_halt block : Anf.aexpr -> bool = function
+    | Halt (Var result) -> Ident.same block result
+    | Retain (id, next) | Release (id, next) when Ident.Map.mem id pool.values ->
+        is_module_halt block next
+    | CheckExn (_, _, next) | Let (_, PollFinalizers, next) ->
+        is_module_halt block next
+    | _ -> false
+  in
+  let is_export_atom known = function
+    | Anf.Var id | Anf.ModuleSlot (id, _) -> Ident.Set.mem id known
+    | a -> Option.is_some (const_atom_opt pool a)
+  in
+  let rec collect definitions aliases known : Anf.aexpr -> _ = function
     | Let (id, Fun fn, next) ->
         check_fn known fn;
-        collect ((id, fn) :: definitions) (Ident.Set.add id known) next
+        collect ((id, fn) :: definitions) aliases (Ident.Set.add id known) next
     | LetRec (bindings, next) ->
         let known' = List.fold_left (fun acc (rb : Anf.rec_binding) ->
           Ident.Set.add rb.id acc) known bindings in
         let defs' = List.fold_left (fun acc (rb : Anf.rec_binding) ->
           check_fn known' rb.def;
           (rb.id, rb.def) :: acc) definitions bindings in
-        collect defs' known' next
-    | Let (block, MakeBlock (0, _, exports), Halt (Var result))
-      when Ident.same block result &&
-           List.for_all (function Anf.Var id -> Ident.Set.mem id known | _ -> false) exports ->
-        List.rev definitions
+        collect defs' aliases known' next
+    | Let (block, MakeBlock (0, _, exports), tail)
+      when is_module_halt block tail &&
+           List.for_all (is_export_atom known) exports ->
+        let resolve id =
+          match Ident.Map.find_opt id aliases with Some orig -> orig | None -> id
+        in
+        let seen = ref Ident.Set.empty in
+        let const_exports =
+          List.filter_map (function
+            | Anf.Var id | Anf.ModuleSlot (id, _) when Ident.Map.mem id pool.values ->
+                let orig = resolve id in
+                if Ident.Set.mem orig !seen then None
+                else (seen := Ident.Set.add orig !seen; Some orig)
+            | _ -> None) exports
+        in
+        (List.rev definitions, const_exports)
+    | Let (id, Atom a, next) ->
+        (match const_atom_opt pool a with
+        | Some expr ->
+            let aliases' =
+              match a with
+              | Var orig | ModuleSlot (orig, _) ->
+                  let root = match Ident.Map.find_opt orig aliases with Some r -> r | None -> orig in
+                  Ident.Map.add id root aliases
+              | _ -> aliases
+            in
+            pool.values <- Ident.Map.add id expr pool.values;
+            collect definitions aliases' (Ident.Set.add id known) next
+        | None -> unsupported "module initializer")
+    | Let (id, MakeBlock (tag, _, fields), next) when tag >= 0 && tag <= 255 ->
+        (match const_list_opt pool fields with
+        | Some exprs ->
+            let expr = emit_const_block pool tag exprs in
+            pool.values <- Ident.Map.add id expr pool.values;
+            collect definitions aliases (Ident.Set.add id known) next
+        | None -> unsupported "module initializer")
+    | Let (id, MakeArray (_, elems), next) ->
+        (match const_list_opt pool elems with
+        | Some exprs ->
+            let expr = emit_const_block pool 0 exprs in
+            pool.values <- Ident.Map.add id expr pool.values;
+            collect definitions aliases (Ident.Set.add id known) next
+        | None -> unsupported "module initializer")
+    | Let (_, StoreModuleSlot (id, _), next) when Ident.Set.mem id known ->
+        collect definitions aliases known next
+    | Retain (id, next) | Release (id, next) when Ident.Set.mem id known ->
+        collect definitions aliases known next
+    | CheckExn (_, _, next) | Let (_, PollFinalizers, next) ->
+        collect definitions aliases known next
     | _ -> unsupported "module initializer"
   in
-  collect [] Ident.Set.empty code
+  collect [] Ident.Map.empty Ident.Set.empty code
 
 let reachable roots definitions =
   let rec expand needed =
@@ -350,14 +535,18 @@ let emit ~modname ~exported (program : Anf.program) =
   try
     let roots = List.fold_left (fun roots (_, id) -> Ident.Set.add id roots)
         Ident.Set.empty exported in
-    if Ident.Set.is_empty roots then unsupported "unit with no exported functions";
-    let functions = functions program.code |> reachable roots in
+    let pool = create_const_pool () in
+    let all_functions, const_exports = functions pool program.code in
+    if Ident.Set.is_empty roots && const_exports = [] then
+      unsupported "unit with no exported functions";
+    let functions = reachable roots all_functions in
     let arities = List.fold_left (fun map (id, (fn : Anf.lfunction)) ->
         Ident.Map.add id (List.length fn.params) map) Ident.Map.empty functions in
-    if not (Ident.Set.for_all (fun id -> Ident.Map.mem id arities) roots) then
+    if not (Ident.Set.for_all (fun id -> Ident.Map.mem id arities || Ident.Map.mem id pool.values) roots) then
       unsupported "non-function export";
-    let source = Buffer.create 2048 and header = Buffer.create 512 in
-    Buffer.add_string source "#include \"ocamlcc_embedded.h\"\n";
+    let header = Buffer.create 512 in
+    let decls = Buffer.create 512 in
+    let bodies = Buffer.create 2048 in
     let guard = prefix modname ^ "_h" in
     Printf.bprintf header "#ifndef %s\n#define %s\n\n" guard guard;
     Buffer.add_string header
@@ -365,36 +554,52 @@ let emit ~modname ~exported (program : Anf.program) =
        /* Function arguments and results use tagged values. Calls consume owned arguments. */\n";
     List.iter (fun (id, (fn : Anf.lfunction)) ->
       let names = List.map (fun (p, _) -> name p) fn.params in
-      Printf.bprintf source "static ocamlcc_embedded_value %s(%s);\n"
+      Printf.bprintf decls "static ocamlcc_embedded_value %s(%s);\n"
         (name id) (parameters names)) functions;
     List.iter (fun (id, (fn : Anf.lfunction)) ->
       let param_ids = List.map fst fn.params in
       let names = List.map name param_ids in
-      Printf.bprintf source "\nstatic ocamlcc_embedded_value %s(%s)\n{\n"
+      Printf.bprintf bodies "\nstatic ocamlcc_embedded_value %s(%s)\n{\n"
         (name id) (parameters names);
+      List.iter (fun p -> Printf.bprintf bodies "    (void)%s;\n" p) names;
       let is_loop = has_self_recur id fn.body in
       (* Exclude self from arities so non-tail self-recursion is rejected. *)
       let body_arities = Ident.Map.remove id arities in
       let ctx = {
+        pool;
         arities = body_arities;
         self_id = id;
         self_params = if is_loop then Some param_ids else None;
         next_label = ref 0;
       } in
       if is_loop then begin
-        Buffer.add_string source "    for (;;) {\n";
-        emit_body source ctx [] 8 Return fn.body;
-        Buffer.add_string source "    }\n"
+        Buffer.add_string bodies "    for (;;) {\n";
+        emit_body bodies ctx [] 8 Return fn.body;
+        Buffer.add_string bodies "    }\n"
       end else
-        emit_body source ctx [] 4 Return fn.body;
-      Buffer.add_string source "}\n";
+        emit_body bodies ctx [] 4 Return fn.body;
+      Buffer.add_string bodies "}\n";
       if Ident.Set.mem id roots then begin
         let symbol = exported_name modname id in
         let names = List.mapi (fun i _ -> "arg" ^ string_of_int i) names in
         Printf.bprintf header "ocamlcc_embedded_value %s(%s);\n" symbol (parameters names);
-        Printf.bprintf source "\nocamlcc_embedded_value %s(%s)\n{\n    return %s(%s);\n}\n"
+        Printf.bprintf bodies "\nocamlcc_embedded_value %s(%s)\n{\n    return %s(%s);\n}\n"
           symbol (parameters names) (name id) (String.concat ", " names)
       end) functions;
+    (* Exported top-level constants as zero-argument getters returning flash pointers/immediates. *)
+    List.iter (fun id ->
+      match Ident.Map.find_opt id pool.values with
+      | Some expr when not (Ident.Map.mem id arities) ->
+          let symbol = exported_name modname id in
+          Printf.bprintf header "ocamlcc_embedded_value %s(void);\n" symbol;
+          Printf.bprintf bodies "\nocamlcc_embedded_value %s(void)\n{\n    return %s;\n}\n"
+            symbol expr
+      | _ -> ()) const_exports;
+    let source = Buffer.create (Buffer.length decls + Buffer.length bodies + 512) in
+    Buffer.add_string source "#include \"ocamlcc_embedded.h\"\n";
+    List.iter (Buffer.add_string source) (List.rev pool.defs);
+    Buffer.add_buffer source decls;
+    Buffer.add_buffer source bodies;
     Buffer.add_string header "\n#ifdef __cplusplus\n}\n#endif\n\n#endif\n";
     Ok { source = Buffer.contents source; header = Buffer.contents header }
   with Unsupported feature -> Error ("embedded C does not support " ^ feature)
