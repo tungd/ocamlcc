@@ -59,6 +59,7 @@ OCAMLCC_MODULES: list[tuple[str, bool, bool]] = [
     ("codegen_fn", True, True),
     ("codegen", True, True),
     ("export_summary", True, True),
+    ("embedded_c", True, True),
     ("pipeline", True, True),
     ("c_bindgen", True, True),
     ("linker", True, True),

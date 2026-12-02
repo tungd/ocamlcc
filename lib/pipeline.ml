@@ -1,4 +1,4 @@
-(* Pipeline: source file -> QBE IL text. *)
+(* Shared front end for the QBE and embedded C backends. *)
 
 let module_name_of_file filename =
   String.capitalize_ascii (Filename.remove_extension (Filename.basename filename))
@@ -46,12 +46,11 @@ module Output = struct
   }
 end
 
-let compile_source_with_input ?ast ?input (request : Request.t) source =
+let lower_source ?ast ?input (request : Request.t) source =
   let open Sys_util.Result_syntax in
   let { Request.filename; modname; include_dirs; hidden_include_dirs; stdlib_dir; output_prefix;
         emit_cmi; nopervasives; nostdlib; no_alias_deps; nolabels; open_modules;
-        emit_entry; inline_single_thread_rc; target; mode; debug_info; imports; summaries;
-        export_policy } =
+        mode; debug_info; imports; summaries; export_policy; _ } =
     request
   in
   let optimize = Build_mode.optimize mode in
@@ -61,7 +60,7 @@ let compile_source_with_input ?ast ?input (request : Request.t) source =
       ~resolve_imports:(Option.is_some summaries) ?source_file:input ~filename ~modname source
     |> Result.map_error (fun { Frontend.msg } -> msg)
   in
-  let { Frontend.Implementation.lambda; cmis; interface; nonsuspending_externals } = implementation in
+  let { Frontend.Implementation.lambda; cmis; nonsuspending_externals; _ } = implementation in
   let load_exports = Option.map (fun loader unit_name ->
       let open Sys_util.Option_syntax in
       let* cmi = List.assoc_opt unit_name cmis in
@@ -73,6 +72,15 @@ let compile_source_with_input ?ast ?input (request : Request.t) source =
       ~source_file:filename ~collect_exports:(export_policy <> Omit) lambda
     |> Result.map_error (Printf.sprintf "unsupported: %s")
   in
+  Ok (implementation, anf, exported)
+
+let compile_source_with_input ?ast ?input (request : Request.t) source =
+  let open Sys_util.Result_syntax in
+  let { Request.filename; modname; emit_entry; inline_single_thread_rc; target;
+        mode; debug_info; export_policy; _ } = request in
+  let optimize = Build_mode.optimize mode in
+  let* implementation, anf, exported = lower_source ?ast ?input request source in
+  let { Frontend.Implementation.lambda; interface; _ } = implementation in
   let inline_leaf =
     match exported with
     | _ :: _ when optimize -> Lambda_opt.inline_export_leaves lambda.code anf.code
@@ -107,6 +115,15 @@ let compile_file ?ast ?input (request : Request.t) =
   let* source = if Option.is_some ast then Ok ""
     else read_source (Option.value ~default:request.filename input) in
   compile_source_with_input ?ast ?input request source
+
+let compile_embedded_file ?ast (request : Request.t) =
+  let open Sys_util.Result_syntax in
+  let request = { request with nostdlib = true; nopervasives = true;
+    mode = Build_mode.Debug; export_policy = Collect } in
+  let* source = if Option.is_some ast then Ok "" else read_source request.filename in
+  let* _, anf, exported = lower_source ?ast request source in
+  let anf, _, _ = Arc_pass.run_with_effects ~exported anf in
+  Embedded_c.emit ~modname:request.modname ~exported anf
 
 let compile_interface_file ?ast ?input (request : Request.t) =
   let open Sys_util.Result_syntax in

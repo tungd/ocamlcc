@@ -6,7 +6,7 @@ tags: [bootstrap, self-hosting, compiler-libs, runtime]
 status: draft
 generated:
   by: codex/1
-  at: 2026-11-30T04:30:34Z
+  at: 2026-12-02T05:33:10Z
 sources:
   - id: compiler-stubs
     resource: ../bootstrap/stubs/compiler_stubs.c
@@ -49,6 +49,14 @@ tracing GC):
    `.s` equality** between `stage2` and `stage3`, and validates the Stage 2
    compiler across `hello`, `fib`, `closures`, `exn`, `mod_main`, `fiber_test`,
    `fiber_io`, `primitives_test`, `bindgen`, and ASan checks.
+
+# Embedded C verification
+
+On 2026-12-02, the full bootstrap timed out after linking Stage 2, before
+the Stage 3 comparison. A direct run with the new Stage 2 `occ` passed the
+host embedded fixture. Its generated headers matched the hosted compiler's
+headers byte for byte, and the C matched after normalizing local names.
+[Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library)
 
 # Native package tool
 

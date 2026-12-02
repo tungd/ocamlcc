@@ -3,18 +3,32 @@ set -eu
 
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 source=tests/embedded_prototype
-out=build/embedded_prototype
+runtime=${2:-runtime/embedded}
+out=build/embedded_prototype/stateful
 mkdir -p "$out"
 
-ninja -j1 build/host/ocamlcc.cmxa
-ocamlopt -I +compiler-libs -I +unix -I +str -I build/host/lib \
-    -c -o "$out/emit.cmx" "$source/emit.ml"
-ocamlopt -I +compiler-libs -I +unix -I +str -I build/host/lib \
-    ocamlcommon.cmxa unix.cmxa str.cmxa build/host/ocamlcc.cmxa \
-    "$out/emit.cmx" -o "$out/emit"
+if [ "$#" -eq 0 ]; then
+    ninja -j1 build/bin/occ
+    set -- build/bin/occ
+fi
+compiler=$1
+for unit in score filter; do
+    "$compiler" compile-embedded "$source/$unit.ml" -o "$out/${unit}_generated.c" \
+        --emit-header "$out/${unit}_generated.h"
+done
 
-"$out/emit" "$source/score.ml" > "$out/score.c.tmp"
-mv "$out/score.c.tmp" "$out/score.c"
-"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -I"$source" \
-    "$source/probe.c" "$source/arc.c" "$out/score.c" -o "$out/probe"
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -I"$source" -I"$runtime" -I"$out" \
+    "$source/probe.c" "$source/filter.c" "$runtime/ocamlcc_embedded.c" \
+    "$out/score_generated.c" "$out/filter_generated.c" -o "$out/probe"
 "$out/probe"
+
+unsupported=$(mktemp -d "$out/unsupported.XXXXXX")
+trap 'rm -rf "$unsupported"' EXIT
+printf 'let run () = "not in the embedded subset"\n' > "$unsupported/rejected.ml"
+if "$compiler" compile-embedded "$unsupported/rejected.ml" -o "$unsupported/rejected.c" \
+    --emit-header "$unsupported/rejected.h" 2> "$unsupported/stderr"; then
+    echo 'embedded compiler unexpectedly accepted a string' >&2
+    exit 1
+fi
+grep -Fq 'embedded C does not support' "$unsupported/stderr"
+test ! -e "$unsupported/rejected.c" && test ! -e "$unsupported/rejected.h"

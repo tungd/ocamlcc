@@ -1,4 +1,7 @@
-#include "arc.h"
+#include "filter.h"
+#include "score_generated.h"
+
+#include <stddef.h>
 
 #if defined(__ZEPHYR__)
 #include <zephyr/sys/printk.h>
@@ -14,14 +17,75 @@
 
 static int check(int32_t input, int32_t expected)
 {
-    int32_t observed = embedded_score(input);
-    unsigned live = arc_measure().live;
+    int32_t observed = ocamlcc_embedded_to_int(ocamlcc_embedded_Score_run(ocamlcc_embedded_int((uint32_t)input)));
+    unsigned live = ocamlcc_embedded_measure().live;
     if (observed != expected || live != 0) {
         report("ARC probe FAIL input=%ld expected=%ld observed=%ld live=%u\n",
                (long)input, (long)expected, (long)observed, live);
         return 0;
     }
     return 1;
+}
+
+static bool replay_filter(void)
+{
+    static const struct { int32_t sample; bool active; } trace[] = {
+        {-11, false}, {-10, false}, {0, false}, {19, false}, {20, true},
+        {19, true}, {0, true}, {-9, true}, {-10, false}, {20, true}, {-11, false},
+        {-INT32_C(1073741824), false}, {INT32_C(1073741823), true},
+        {-INT32_C(1073741824), false},
+    };
+    embedded_filter sensor = NULL, other = NULL;
+    bool active = true;
+    if (embedded_filter_step(&sensor, 0, &active) || !active ||
+        embedded_filter_create(&sensor, 20, -10) || sensor != NULL ||
+        !embedded_filter_create(&sensor, -10, 20) ||
+        embedded_filter_create(&sensor, 0, 10) ||
+        !embedded_filter_create(&other, 5, 10) ||
+        !embedded_filter_step(&other, 10, &active) || !active ||
+        embedded_filter_step(&sensor, INT32_MAX, &active) || !active)
+        return false;
+
+    enum { repeats = 32, samples = sizeof(trace) / sizeof(trace[0]) };
+    for (unsigned repeat = 0; repeat < repeats; ++repeat) {
+        for (unsigned i = 0; i < samples; ++i) {
+            if (!embedded_filter_step(&sensor, trace[i].sample, &active) ||
+                active != trace[i].active || ocamlcc_embedded_measure().live != 2) {
+                report("ARC probe FAIL filter sample=%ld expected=%u observed=%u live=%u\n",
+                       (long)trace[i].sample, (unsigned)trace[i].active, (unsigned)active,
+                       ocamlcc_embedded_measure().live);
+                return false;
+            }
+        }
+    }
+
+    embedded_filter_destroy(&sensor);
+    embedded_filter_destroy(&sensor);
+    if (sensor != NULL || ocamlcc_embedded_measure().live != 1 ||
+        !embedded_filter_step(&other, 6, &active) || !active ||
+        !embedded_filter_step(&other, 5, &active) || active)
+        return false;
+    embedded_filter_destroy(&other);
+    struct ocamlcc_embedded_stats stats = ocamlcc_embedded_measure();
+    report("Filter replay samples=%u peak=%u live=%u peak_bytes=%u arena_bytes=%u\n",
+           repeats * samples, stats.peak, stats.live, stats.peak_bytes, stats.arena_bytes);
+    return other == NULL && stats.live == 0;
+}
+
+static bool filter_capacity(void)
+{
+    /* Eight arena slots with two left for a replacement and its result. */
+    embedded_filter sensors[7] = {NULL};
+    for (unsigned i = 0; i < 6; ++i)
+        if (!embedded_filter_create(&sensors[i], 0, 10))
+            return false;
+    bool active = false;
+    if (embedded_filter_create(&sensors[6], 0, 10) || sensors[6] != NULL ||
+        !embedded_filter_step(&sensors[0], 10, &active) || !active)
+        return false;
+    for (unsigned i = 0; i < 6; ++i)
+        embedded_filter_destroy(&sensors[i]);
+    return ocamlcc_embedded_measure().live == 0;
 }
 
 int main(void)
@@ -37,11 +101,15 @@ int main(void)
     if (!check(INT32_C(1073741823), -3) || !check(-INT32_C(1073741824), 3))
         return 1;
 
-    struct arc_stats stats = arc_measure();
-    int passed = stats.allocations == cases + 2 && stats.retains == cases + 2 &&
-                 stats.peak == 1 && stats.live == 0;
-    report("ARC probe %s calls=%u allocations=%u retains=%u peak=%u live=%u arena_bytes=%u\n",
-           passed ? "PASS" : "FAIL", cases + 2u, stats.allocations, stats.retains,
-           stats.peak, stats.live, stats.arena_bytes);
-    return passed ? 0 : 1;
+    struct ocamlcc_embedded_stats stats = ocamlcc_embedded_measure();
+    if (stats.allocations != cases + 2 || stats.retains != cases + 2 ||
+        stats.peak != 1 || stats.live != 0 || !replay_filter() || !filter_capacity()) {
+        report("ARC probe FAIL fixture invariant\n");
+        return 1;
+    }
+
+    stats = ocamlcc_embedded_measure();
+    report("ARC probe PASS arithmetic_calls=%u peak=%u live=%u peak_bytes=%u arena_bytes=%u\n",
+           cases + 2u, stats.peak, stats.live, stats.peak_bytes, stats.arena_bytes);
+    return 0;
 }

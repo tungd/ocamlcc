@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-02T03:47:15Z
+  at: 2026-12-02T05:21:23Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -32,6 +32,9 @@ sources:
   - id: lib-arc-pass
     resource: ../lib/arc_pass.ml
     title: Perceus ARC, reuse, exception-unwind, and yield-effect pass
+  - id: lib-embedded-c
+    resource: ../lib/embedded_c.ml
+    title: Post-ARC C emitter for embedded libraries
 ---
 
 # Design
@@ -258,6 +261,16 @@ stack argument area.
 Exact closure calls use the entry pointer directly, and remaining
 application forms use a shared runtime dispatch path.
 [Native tail calls and recursion elimination](/concepts/tail-calls.md)
+
+# Embedded C emission
+
+`occ compile-embedded` shares the OCaml frontend, ANF lowering, and ARC
+pass with the QBE pipeline. It emits a C translation unit and an optional
+header for one OCaml unit. The tagged-value ABI consumes owned arguments
+and returns owned results. The backend covers direct functions, integer
+operations, branches, and small acyclic blocks. The SDK compiles and links
+the output with the fixed arena in `runtime/embedded`.
+[Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library)
 
 # Self tail-calls
 

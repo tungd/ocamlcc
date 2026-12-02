@@ -28,6 +28,8 @@ install -m 644 "$build_dir/rt/libocamlrt.a" "$build_dir/rt-single/libocamlrt_st.
 install -m 644 runtime/*.c runtime/*.h runtime/*.S runtime/*.inc "$lib/rt-src/"
 mkdir -p "$lib/rt-src/caml"
 install -m 644 runtime/caml/*.h "$lib/rt-src/caml/"
+mkdir -p "$lib/embedded"
+install -m 644 runtime/embedded/*.c runtime/embedded/*.h "$lib/embedded/"
 install -m 644 "$build_dir/stdlib/"*.cmi "$build_dir/stdlib/"*.o "$build_dir/stdlib/"*.exports \
   "$build_dir/stdlib/libocamlstdlib.a" "$build_dir/stdlib/libocamlstdlib.a.opt" "$lib/stdlib/"
 install -m 644 "$build_dir/stdlib.sources" "$lib/stdlib-src/stdlib.sources"

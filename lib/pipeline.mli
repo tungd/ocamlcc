@@ -45,5 +45,9 @@ val compile_file : ?ast:Parsetree.structure -> ?input:string -> Request.t -> (Ou
 (** Read and compile an implementation. [input] overrides the disk path while
     the request filename remains its source location. *)
 
+val compile_embedded_file :
+  ?ast:Parsetree.structure -> Request.t -> (Embedded_c.output, string) result
+(** Emit C for the single-unit embedded subset with the core front end and ARC pass. *)
+
 val compile_interface_file : ?ast:Parsetree.signature -> ?input:string -> Request.t -> (string, string) result
 (** Compile an interface with the same source location rules and return its CMI. *)

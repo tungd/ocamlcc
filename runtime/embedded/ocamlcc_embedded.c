@@ -1,0 +1,82 @@
+#include "ocamlcc_embedded.h"
+
+/* Fixed-size slots for the prototype's acyclic blocks. */
+struct block {
+    unsigned refs;
+    unsigned count;
+    ocamlcc_embedded_value fields[OCAMLCC_EMBEDDED_MAX_FIELDS];
+};
+
+enum { slots = 8 };
+static struct block arena[slots];
+static unsigned allocations;
+static unsigned retains;
+static unsigned live;
+static unsigned peak;
+
+bool ocamlcc_embedded_can_allocate(unsigned count)
+{
+    return count <= slots - live;
+}
+
+ocamlcc_embedded_value ocamlcc_embedded_block(unsigned count, const ocamlcc_embedded_value *fields)
+{
+    if (count == 0 || count > OCAMLCC_EMBEDDED_MAX_FIELDS)
+        __builtin_trap();
+    for (unsigned i = 0; i < slots; ++i) {
+        struct block *block = &arena[i];
+        if (block->refs == 0) {
+            block->refs = 1;
+            block->count = count;
+            for (unsigned field = 0; field < count; ++field)
+                block->fields[field] = fields[field];
+            ++allocations;
+            if (++live > peak)
+                peak = live;
+            return (ocamlcc_embedded_value)block;
+        }
+    }
+    __builtin_trap();
+}
+
+static struct block *owned_block(ocamlcc_embedded_value value)
+{
+    struct block *block = (struct block *)value;
+    if (block->refs == 0)
+        __builtin_trap();
+    return block;
+}
+
+ocamlcc_embedded_value ocamlcc_embedded_field(ocamlcc_embedded_value owner, unsigned field)
+{
+    const struct block *block = owned_block(owner);
+    if (field >= block->count)
+        __builtin_trap();
+    return block->fields[field];
+}
+
+void ocamlcc_embedded_retain(ocamlcc_embedded_value value)
+{
+    if ((value & 1u) == 0) {
+        ++owned_block(value)->refs;
+        ++retains;
+    }
+}
+
+void ocamlcc_embedded_release(ocamlcc_embedded_value value)
+{
+    if ((value & 1u) != 0)
+        return;
+    struct block *block = owned_block(value);
+    if (--block->refs == 0) {
+        --live;
+        for (unsigned field = 0; field < block->count; ++field)
+            ocamlcc_embedded_release(block->fields[field]);
+    }
+}
+
+struct ocamlcc_embedded_stats ocamlcc_embedded_measure(void)
+{
+    return (struct ocamlcc_embedded_stats){allocations, retains, live, peak,
+                              peak * sizeof(arena[0]), sizeof(arena)};
+}

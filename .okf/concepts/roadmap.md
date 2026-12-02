@@ -6,7 +6,7 @@ tags: [planning, roadmap, risks]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-02T04:53:22Z
+  at: 2026-12-02T05:33:10Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -68,10 +68,10 @@ its existing ARC ownership model.
 
 ## Cortex-M prototype
 
-The prototype reuses the OCaml frontend, ANF lowering, and ARC pass. A
-fixture-specific C emitter lowers the resulting retain and release operations
-into a single-threaded runtime for acyclic pairs. The C caller links that
-runtime and the emitted function as a static archive and owns startup and UART
+The first prototype reused the OCaml frontend, ANF lowering, and ARC pass. A
+fixture-specific C emitter lowered the resulting retain and release operations
+into a single-threaded runtime for acyclic pairs. The firmware linked the
+runtime and the emitted function as a static archive and owned startup and UART
 output.[^cortex-m-probe]
 
 The same generated C ran in Wokwi's local RP2040 emulator with Pico SDK 2.3.1
@@ -90,6 +90,34 @@ The archive uses 112 B of static RAM on both targets, including the arena and
 four counters. These are build sizes and emulator results for the pair fixture.
 The port still needs general block layouts and the rest of the runtime.
 
+## Stateful embedded library
+
+`occ compile-embedded` emits C and an optional header through the shared
+[compiler pipeline](/concepts/compiler-pipeline.md#embedded-c-emission).
+The toolchain distribution includes the embedded runtime sources. SDK builds
+create the firmware and archive. The sensor fixture's C API creates an opaque
+handle, replaces its owned OCaml state on each sample, and releases it at
+teardown. The state stores the two hysteresis thresholds and current output.
+
+RP2040 and nRF52840 passed the same 448-sample replay with two independent
+handles. Peak occupancy was three slots or 60 B. The capacity probe kept six
+handles live, rejected another creation, and stepped an existing handle. It
+peaked at seven slots or 140 B. Both runs returned to zero live objects.
+
+| Target | Firmware flash image | Archive code (`.text*`) | Archive static RAM | Arena reserved |
+| --- | ---: | ---: | ---: | ---: |
+| RP2040 | 16,032 B | 784 B | 176 B | 160 B |
+| nRF52840 | 21,188 B | 806 B | 176 B | 160 B |
+
+Sizes cover the arithmetic and sensor fixtures together. The runtime is
+single-threaded and supports acyclic blocks with up to three fields. The SDKs
+continue to own startup and I/O.
+
+The installed toolchain built and ran the host fixture using its packaged
+embedded runtime sources. The host fixture also passed AddressSanitizer and
+UndefinedBehaviorSanitizer checks. The self-hosted Stage 2 compiler passed
+the same fixture. [Bootstrap verification](/concepts/self-hosting.md#embedded-c-verification)
+
 # Key risks
 
 | Risk | Mitigation |
@@ -101,4 +129,4 @@ The port still needs general block layouts and the rest of the runtime.
 [^design-doc]: Phases, durations, and risk table mirror `docs/design.md` §6–§7.
 [^nrf52840-spec]: Nordic's product specification lists the processor and FPU.
 [^rp2040-spec]: Raspberry Pi's product specification lists the processor.
-[^cortex-m-probe]: The prototype directory contains the OCaml fixture, emitter, arena, SDK apps, and simulator runners.
+[^cortex-m-probe]: The fixture README documents the SDK apps, simulator runners, and reproduction commands.

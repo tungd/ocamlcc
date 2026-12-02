@@ -3,6 +3,7 @@
    Subcommands:
      occ build [flags] <files...> -o <out>             full driver build
      occ compile [flags] <file.ml> [-o <out.ssa>]      emit QBE IL
+     occ compile-embedded <file.ml> [-o <out.c>]      emit C for the embedded runtime
      occ compile-mli [flags] <file.mli> [-o <out.cmi>] emit .cmi
      occ bindgen [flags] <file.mli> [-o <out.h>] [--shim <out.c>]  emit C header + shim
      occ dump-lambda [flags] <file.ml>                 print the Lambda IR *)
@@ -15,6 +16,7 @@ let usage =
    \       occ compile [--target t] [-I dir] [--nostdlib] [--nopervasives] [--emit-cmi] \
    [--cmi-prefix p] [--mod] [--emit-opt] [--stdlib-dir dir] \
    [--debug|--release] [-g] [--inline-single-thread-rc] <file.ml> [-o <out.ssa>]\n\
+   \       occ compile-embedded [-I dir] [--emit-header h] <file.ml> [-o <out.c>]\n\
    \       occ compile-mli [-I dir] [--nostdlib] [--nopervasives] \
    <file.mli> [-o <out.cmi>]\n\
    \       occ bindgen [-I dir] [--nostdlib] [--nopervasives] \
@@ -255,6 +257,36 @@ let compile opts =
           prerr_endline ("occ: error: " ^ msg);
           2)
 
+let compile_embedded opts =
+  let open Sys_util.Result_syntax in
+  let run () =
+    let* filename = match single_input opts with
+      | Some file -> Ok file
+      | None -> Error "compile-embedded expects one .ml input" in
+    if Option.is_some opts.out && opts.out = opts.emit_header then
+      Error "embedded C and header outputs must have different paths"
+    else
+      let modname = Pipeline.module_name_of_file filename in
+      let request = { (Pipeline.Request.create ~filename ~modname) with
+        include_dirs = opts.include_dirs; open_modules = opts.open_modules } in
+      let* ast = prepare_source opts Ppx.parse_and_rewrite_impl Pprintast.structure filename in
+      let* { Embedded_c.source; header } = Pipeline.compile_embedded_file ?ast request in
+      Option.iter (fun path -> Sys_util.write_if_changed path header) opts.emit_header;
+      (match opts.out with
+      | Some path -> Sys_util.write_if_changed path source
+      | None -> print_string source);
+      Ok ()
+  in
+  let result =
+    try run () with
+    | Sys_error msg -> Error msg
+    | Unix.Unix_error (err, op, path) ->
+        Error (Printf.sprintf "%s %s: %s" op path (Unix.error_message err))
+  in
+  match result with
+  | Ok () -> 0
+  | Error msg -> prerr_endline ("occ: error: " ^ msg); 2
+
 let archive_opt opts =
   match opts.inputs with
   | archive :: (_ :: _ as units) ->
@@ -433,6 +465,7 @@ let () =
           match Sys.argv.(1) with
           | "build" -> build opts
           | "compile" -> compile opts
+          | "compile-embedded" -> compile_embedded opts
           | "archive-opt" -> archive_opt opts
           | "object-opt" -> object_opt opts
           | "compile-mli" -> compile_mli opts

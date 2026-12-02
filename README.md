@@ -179,9 +179,15 @@ build/bin/occ dump-lambda examples/hello.ml
 ```
 
 Ordinary builds use the normal runtime and Stdlib on Linux and macOS. This
-includes OS-backed static and shared libraries. The embedded profile is planned
-for libraries whose host controls startup and provides the platform services,
-with MCU targets further out. [Runtime profiles](.okf/concepts/platform-abstraction-layer.md#runtime-profiles)
+includes OS-backed static and shared libraries. Embedded libraries use startup
+and platform services supplied by the host or board SDK.
+[Runtime profiles](.okf/concepts/platform-abstraction-layer.md#runtime-profiles)
+
+`occ compile-embedded <file.ml> -o <file.c> --emit-header <file.h>` emits C
+and a tagged-value ABI header for the Cortex-M subset. Link the generated C
+and the embedded runtime sources with the board SDK. Installed toolchains
+carry those sources under `lib/occ/embedded/`.
+[RP2040 and nRF52840 fixtures](tests/embedded_prototype/README.md)
 
 ## Package companion MVP
 
