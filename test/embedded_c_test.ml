@@ -223,6 +223,28 @@ let () =
     failwith "expected extern declaration for board_read_matrix";
   if not (contains ~needle:"extern ocamlcc_embedded_value usb_send_report(" ext_out.source) then
     failwith "expected extern declaration for usb_send_report";
+  (* Closures and higher-order calls: top-level fn values, capturing lambdas, PAP, over-app *)
+  let clos_out = expect_success {|
+    type pair = { a : int; b : int }
+    external ( + ) : int -> int -> int = "%addint"
+    let inc x = x + 1
+    let add x y = x + y
+    let apply_twice f x = f (f x)
+    let make_adder k = fun x -> x + k
+    let make_pair_adder p = fun x -> x + p.a + p.b
+    let test_ho x =
+      let r1 = apply_twice inc x in
+      let add3 = add 3 in
+      let r2 = add3 10 + add3 20 in
+      let r3 = make_adder 10 5 in
+      let f = make_pair_adder { a = 2; b = 3 } in
+      let r4 = f 7 + f 8 in
+      r1 + r2 + r3 + r4
+  |} in
+  if not (contains ~needle:"ocamlcc_embedded_apply" clos_out.source) then
+    failwith "expected ocamlcc_embedded_apply in generated C";
+  if not (contains ~needle:"ocamlcc_embedded_closure" clos_out.source) then
+    failwith "expected ocamlcc_embedded_closure in generated C";
   (* Determinism: repeated compilation produces identical C and header *)
   let det1 = expect_success "external ( + ) : int -> int -> int = \"%addint\" let f x = x + 1" in
   let det2 = expect_success "external ( + ) : int -> int -> int = \"%addint\" let f x = x + 1" in

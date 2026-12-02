@@ -114,3 +114,20 @@ let poll_and_send () =
   bytes_set b 1 (char_of_int ((m lsr 8) land 255));
   host_send_report b;
   m
+
+type pair = { a : int; b : int }
+
+let inc x = x + 1
+let add2 x y = x + y
+let apply_twice f x = f (f x)
+let make_adder k = fun x -> x + k
+let make_pair_adder p = fun x -> x + p.a + p.b
+
+let test_closures x =
+  let r1 = apply_twice inc x in
+  let add3 = add2 3 in
+  let r2 = add3 10 + add3 20 in
+  let r3 = make_adder 10 5 in
+  let f = make_pair_adder { a = 2; b = 3 } in
+  let r4 = f 7 + f 8 in
+  r1 + r2 + r3 + r4

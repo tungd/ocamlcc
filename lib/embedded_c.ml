@@ -133,11 +133,18 @@ type destination = Return | Assign of Ident.t
 type emit_ctx = {
   pool : const_pool;
   arities : int Ident.Map.t;
+  all_arities : int Ident.Map.t;
   imported_slots : (string * int, string * int) Hashtbl.t;
   extern_decls : (string, int) Hashtbl.t;
   global_mods : string Ident.Map.t;
   imported_fns : (string * int) Ident.Map.t;
   max_fields : int ref;
+  extra_decls : Buffer.t;
+  extra_consts : Buffer.t;
+  extra_defs : Buffer.t;
+  top_closures : (Ident.t, string) Hashtbl.t;
+  imported_closures : (string, string) Hashtbl.t;
+  next_closure : int ref;
   self_id : Ident.t;
   self_params : Ident.t list option;
   next_label : int ref;
@@ -164,16 +171,83 @@ let is_tagged_repr = function
 let note_fields ctx n =
   if n > !(ctx.max_fields) then ctx.max_fields := n
 
+let emit_const_closure ctx thunk_name arity =
+  let cid = !(ctx.next_closure) in
+  incr ctx.next_closure;
+  let sym = Printf.sprintf "c_clos_%d" cid in
+  Printf.bprintf ctx.extra_consts
+    "\nstatic const struct ocamlcc_embedded_const_closure %s = {\n\
+    \    { OCAMLCC_EMBEDDED_REFS_IMMORTAL, OCAMLCC_EMBEDDED_TAG_CLOSURE, OCAMLCC_EMBEDDED_FLAG_CLOSURE, 2, 0xffffu },\n\
+    \    %s,\n\
+    \    OCAMLCC_EMBEDDED_CONST_INT(%d)\n\
+     };\n"
+    sym thunk_name arity;
+  Printf.sprintf "OCAMLCC_EMBEDDED_CONST_PTR(&%s)" sym
+
+let ensure_top_closure ctx id arity =
+  match Hashtbl.find_opt ctx.top_closures id with
+  | Some expr -> expr
+  | None ->
+      let thunk = "t_" ^ name id in
+      Printf.bprintf ctx.extra_decls
+        "static ocamlcc_embedded_value %s(ocamlcc_embedded_value c_clos, const ocamlcc_embedded_value *c_args);\n"
+        thunk;
+      let args = List.init arity (fun i -> Printf.sprintf "c_args[%d]" i) in
+      Printf.bprintf ctx.extra_defs
+        "\nstatic ocamlcc_embedded_value %s(ocamlcc_embedded_value c_clos, const ocamlcc_embedded_value *c_args)\n\
+         {\n\
+        \    ocamlcc_embedded_release(c_clos);\n\
+        \    (void)c_args;\n\
+        \    return %s(%s);\n\
+         }\n"
+        thunk (name id) (String.concat ", " args);
+      let expr = emit_const_closure ctx thunk arity in
+      Hashtbl.replace ctx.top_closures id expr;
+      expr
+
+let ensure_imported_closure ctx sym arity =
+  match Hashtbl.find_opt ctx.imported_closures sym with
+  | Some expr -> expr
+  | None ->
+      record_extern ctx sym arity;
+      let cid = !(ctx.next_closure) in
+      incr ctx.next_closure;
+      let thunk = Printf.sprintf "t_imp_%d" cid in
+      Printf.bprintf ctx.extra_decls
+        "static ocamlcc_embedded_value %s(ocamlcc_embedded_value c_clos, const ocamlcc_embedded_value *c_args);\n"
+        thunk;
+      let args = List.init arity (fun i -> Printf.sprintf "c_args[%d]" i) in
+      Printf.bprintf ctx.extra_defs
+        "\nstatic ocamlcc_embedded_value %s(ocamlcc_embedded_value c_clos, const ocamlcc_embedded_value *c_args)\n\
+         {\n\
+        \    ocamlcc_embedded_release(c_clos);\n\
+        \    (void)c_args;\n\
+        \    return %s(%s);\n\
+         }\n"
+        thunk sym (String.concat ", " args);
+      let expr = emit_const_closure ctx thunk arity in
+      Hashtbl.replace ctx.imported_closures sym expr;
+      expr
+
 let rec atom ctx : Anf.atom -> string = function
   | Var id ->
       (match Ident.Map.find_opt id ctx.pool.values with
       | Some expr -> expr
-      | None -> name id)
+      | None ->
+          match Ident.Map.find_opt id ctx.all_arities with
+          | Some arity -> ensure_top_closure ctx id arity
+          | None ->
+              match Ident.Map.find_opt id ctx.imported_fns with
+              | Some (sym, arity) -> ensure_imported_closure ctx sym arity
+              | None -> name id)
   | MutVar id -> name id
   | ModuleSlot (id, _) ->
       (match Ident.Map.find_opt id ctx.pool.values with
       | Some expr -> expr
-      | None -> unsupported "module slot")
+      | None ->
+          match Ident.Map.find_opt id ctx.all_arities with
+          | Some arity -> ensure_top_closure ctx id arity
+          | None -> unsupported "module slot")
   | Unit -> "OCAMLCC_EMBEDDED_CONST_INT(0)"
   | Int n -> int_literal n
   | Char c -> char_literal c
@@ -187,6 +261,7 @@ let rec atom ctx : Anf.atom -> string = function
       | Some (sym, 0) ->
           record_extern ctx sym 0;
           Printf.sprintf "%s()" sym
+      | Some (sym, arity) -> ensure_imported_closure ctx sym arity
       | _ -> unsupported "imported module slot")
   | BorrowedField (slot, owner) ->
       Printf.sprintf "ocamlcc_embedded_field(%s, %d)" (atom ctx owner) slot
@@ -290,20 +365,39 @@ let computation ctx : Anf.cexpr -> string =
         Printf.sprintf
           "ocamlcc_embedded_alloc_reuse_tagged(%s, %s, %d, %d, (const ocamlcc_embedded_value[]){%s})"
           (name primary) fallback_expr tag n args
+  | App (Var target, _) when Ident.same target ctx.self_id ->
+      unsupported "computation"
   | App (Var id, args) when Ident.Map.find_opt id ctx.arities = Some (List.length args) ->
       Printf.sprintf "%s(%s)" (name id) (String.concat ", " (List.map atom args))
   | App (Var id, args) when Ident.Map.mem id ctx.imported_fns ->
       let sym, arity = Ident.Map.find id ctx.imported_fns in
-      if List.length args <> arity then unsupported "partial or over-applied imported call";
-      record_extern ctx sym arity;
-      Printf.sprintf "%s(%s)" sym (String.concat ", " (List.map atom args))
+      if List.length args = arity then begin
+        record_extern ctx sym arity;
+        Printf.sprintf "%s(%s)" sym (String.concat ", " (List.map atom args))
+      end else
+        let clos = ensure_imported_closure ctx sym arity in
+        let n = List.length args in
+        if n = 0 then Printf.sprintf "ocamlcc_embedded_apply(%s, 0, 0)" clos
+        else Printf.sprintf "ocamlcc_embedded_apply(%s, %d, (const ocamlcc_embedded_value[]){%s})"
+          clos n (String.concat ", " (List.map atom args))
   | App (BorrowedField (slot, Var g), args) when Ident.Map.mem g ctx.global_mods ->
       let mod_name = Ident.Map.find g ctx.global_mods in
       (match Hashtbl.find_opt ctx.imported_slots (mod_name, slot) with
       | Some (sym, arity) when List.length args = arity ->
           record_extern ctx sym arity;
           Printf.sprintf "%s(%s)" sym (String.concat ", " (List.map atom args))
-      | _ -> unsupported "imported module call")
+      | Some (sym, arity) ->
+          let clos = ensure_imported_closure ctx sym arity in
+          let n = List.length args in
+          if n = 0 then Printf.sprintf "ocamlcc_embedded_apply(%s, 0, 0)" clos
+          else Printf.sprintf "ocamlcc_embedded_apply(%s, %d, (const ocamlcc_embedded_value[]){%s})"
+            clos n (String.concat ", " (List.map atom args))
+      | None -> unsupported "imported module call")
+  | App (callee, args) ->
+      let n = List.length args in
+      if n = 0 then Printf.sprintf "ocamlcc_embedded_apply(%s, 0, 0)" (atom callee)
+      else Printf.sprintf "ocamlcc_embedded_apply(%s, %d, (const ocamlcc_embedded_value[]){%s})"
+        (atom callee) n (String.concat ", " (List.map atom args))
   | NativeCcall ({ primitive = pd; _ }, args) ->
       let sym = if pd.Primitive.prim_native_name <> "" then pd.prim_native_name else pd.prim_name in
       if not (valid_c_ident sym) then
@@ -426,6 +520,71 @@ let rec emit_body out ctx handlers indent destination code =
       line "%s = %s;\n" (name id) (atom v);
       line "ocamlcc_embedded_value %s = OCAMLCC_EMBEDDED_CONST_INT(0);\n" (name res);
       line "(void)%s;\n" (name res);
+      rest next
+  | Let (id, Fun fn, next) ->
+      if fn.loop_scalars <> [] then unsupported "scalar loop in closure";
+      let arity = List.length fn.params in
+      if arity = 0 then unsupported "zero-arity closure";
+      let bound =
+        List.fold_left (fun s (p, _) -> Ident.Set.add p s) Ident.Set.empty fn.params
+      in
+      let bound =
+        match fn.closure_owner with
+        | Some o -> Ident.Set.add o bound
+        | None -> bound
+      in
+      let captures =
+        Anf.free_vars fn.body
+        |> Ident.Set.filter (fun v ->
+             not (Ident.Set.mem v bound)
+             && not (Ident.Map.mem v ctx.all_arities)
+             && not (Ident.Map.mem v ctx.pool.values)
+             && not (Ident.Map.mem v ctx.global_mods)
+             && not (Ident.Map.mem v ctx.imported_fns))
+        |> Ident.Set.elements
+        |> List.sort (fun a b -> String.compare (Ident.unique_name a) (Ident.unique_name b))
+      in
+      let cid = !(ctx.next_closure) in
+      incr ctx.next_closure;
+      let thunk = Printf.sprintf "c_lam_%d" cid in
+      Printf.bprintf ctx.extra_decls
+        "static ocamlcc_embedded_value %s(ocamlcc_embedded_value c_clos, const ocamlcc_embedded_value *c_args);\n"
+        thunk;
+      Printf.bprintf ctx.extra_defs
+        "\nstatic ocamlcc_embedded_value %s(ocamlcc_embedded_value c_clos, const ocamlcc_embedded_value *c_args)\n{\n"
+        thunk;
+      (match fn.closure_owner with
+      | Some owner ->
+          Printf.bprintf ctx.extra_defs "    ocamlcc_embedded_value %s = c_clos;\n" (name owner);
+          Printf.bprintf ctx.extra_defs "    (void)%s;\n" (name owner)
+      | None ->
+          Buffer.add_string ctx.extra_defs "    ocamlcc_embedded_release(c_clos);\n");
+      List.iteri (fun i cap ->
+        Printf.bprintf ctx.extra_defs "    ocamlcc_embedded_value %s = ocamlcc_embedded_closure_env(c_clos, %d);\n"
+          (name cap) i;
+        Printf.bprintf ctx.extra_defs "    (void)%s;\n" (name cap)) captures;
+      List.iteri (fun i (p, _) ->
+        Printf.bprintf ctx.extra_defs "    ocamlcc_embedded_value %s = c_args[%d];\n" (name p) i;
+        Printf.bprintf ctx.extra_defs "    (void)%s;\n" (name p)) fn.params;
+      let lam_ctx = {
+        ctx with
+        arities = ctx.all_arities;
+        self_id = id;
+        self_params = None;
+      } in
+      emit_body ctx.extra_defs lam_ctx [] 4 Return fn.body;
+      Buffer.add_string ctx.extra_defs "}\n";
+      (match captures with
+      | [] ->
+          let expr = emit_const_closure ctx thunk arity in
+          line "ocamlcc_embedded_value %s = %s;\n" (name id) expr
+      | _ ->
+          let n_cap = List.length captures in
+          note_fields ctx (2 + n_cap);
+          let cap_args = String.concat ", " (List.map (fun v -> atom (Anf.Var v)) captures) in
+          line "ocamlcc_embedded_value %s = ocamlcc_embedded_closure(%s, %d, %d, (const ocamlcc_embedded_value[]){%s});\n"
+            (name id) thunk arity n_cap cap_args);
+      line "(void)%s;\n" (name id);
       rest next
   | Let (id, rhs, next) ->
       line "ocamlcc_embedded_value %s = %s;\n" (name id) (computation rhs);
@@ -579,12 +738,14 @@ let rec emit_body out ctx handlers indent destination code =
           line "goto %s;\n" sc_lbl)
   | Retain (id, next) ->
       if not (Ident.Map.mem id ctx.pool.values
+              || Ident.Map.mem id ctx.all_arities
               || Ident.Map.mem id ctx.global_mods
               || Ident.Map.mem id ctx.imported_fns) then
         line "ocamlcc_embedded_retain(%s);\n" (name id);
       rest next
   | Release (id, next) ->
       if not (Ident.Map.mem id ctx.pool.values
+              || Ident.Map.mem id ctx.all_arities
               || Ident.Map.mem id ctx.global_mods
               || Ident.Map.mem id ctx.imported_fns) then
         line "ocamlcc_embedded_release(%s);\n" (name id);
@@ -736,6 +897,12 @@ let emit ?(cmis = []) ~modname ~exported (program : Anf.program) =
     let imported_slots = load_imported_slots cmis in
     let extern_decls = Hashtbl.create 16 in
     let max_fields = ref 0 in
+    let extra_decls = Buffer.create 256 in
+    let extra_consts = Buffer.create 256 in
+    let extra_defs = Buffer.create 512 in
+    let top_closures = Hashtbl.create 16 in
+    let imported_closures = Hashtbl.create 16 in
+    let next_closure = ref 0 in
     let all_functions, const_exports = functions pool program.code in
     if Ident.Set.is_empty roots && const_exports = [] then
       unsupported "unit with no exported functions";
@@ -768,11 +935,18 @@ let emit ?(cmis = []) ~modname ~exported (program : Anf.program) =
       let ctx = {
         pool;
         arities = body_arities;
+        all_arities = arities;
         imported_slots;
         extern_decls;
         global_mods = Ident.Map.empty;
         imported_fns = Ident.Map.empty;
         max_fields;
+        extra_decls;
+        extra_consts;
+        extra_defs;
+        top_closures;
+        imported_closures;
+        next_closure;
         self_id = id;
         self_params = if is_loop then Some param_ids else None;
         next_label = ref 0;
@@ -817,6 +991,9 @@ let emit ?(cmis = []) ~modname ~exported (program : Anf.program) =
         sym (parameters params)) sorted_externs;
     List.iter (Buffer.add_string source) (List.rev pool.defs);
     Buffer.add_buffer source decls;
+    Buffer.add_buffer source extra_decls;
+    Buffer.add_buffer source extra_consts;
+    Buffer.add_buffer source extra_defs;
     Buffer.add_buffer source bodies;
     Buffer.add_string header "\n#ifdef __cplusplus\n}\n#endif\n\n#endif\n";
     Ok { source = Buffer.contents source; header = Buffer.contents header }

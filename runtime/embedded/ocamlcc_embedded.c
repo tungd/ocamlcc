@@ -20,6 +20,10 @@ _Static_assert(OCAMLCC_EMBEDDED_MAX_FIELDS > 0 && OCAMLCC_EMBEDDED_MAX_FIELDS <=
                "OCAMLCC_EMBEDDED_MAX_FIELDS must fit in uint16_t");
 _Static_assert(offsetof(struct block, fields) == sizeof(struct ocamlcc_embedded_header),
                "block fields must immediately follow ocamlcc_embedded_header");
+_Static_assert(sizeof(ocamlcc_embedded_closure_fn) == sizeof(ocamlcc_embedded_value),
+               "closure function pointer must match ocamlcc_embedded_value width");
+_Static_assert(offsetof(struct ocamlcc_embedded_const_closure, fn) == sizeof(struct ocamlcc_embedded_header),
+               "const closure payload must immediately follow ocamlcc_embedded_header");
 
 static struct block arena[slots];
 static unsigned allocations;
@@ -124,7 +128,8 @@ static void release_children_iter(struct block *first)
         block->hdr.count = 0;
         if (flags == OCAMLCC_EMBEDDED_FLAG_BYTES)
             continue;
-        for (unsigned field = 0; field < count; ++field) {
+        unsigned start = (flags == OCAMLCC_EMBEDDED_FLAG_CLOSURE) ? 2u : 0u;
+        for (unsigned field = start; field < count; ++field) {
             ocamlcc_embedded_value child_val = block->fields[field];
             if ((child_val & 1u) != 0)
                 continue;
@@ -335,6 +340,108 @@ ocamlcc_embedded_value ocamlcc_embedded_bytes_set(
         __builtin_trap();
     ((uint8_t *)block->fields)[(unsigned)i] = (uint8_t)(ocamlcc_embedded_to_int(ch) & 0xff);
     return ocamlcc_embedded_int(0);
+}
+
+ocamlcc_embedded_value ocamlcc_embedded_closure(
+    ocamlcc_embedded_closure_fn fn,
+    unsigned arity,
+    unsigned env_count,
+    const ocamlcc_embedded_value *env)
+{
+    unsigned count = 2u + env_count;
+    if (arity == 0 || count > OCAMLCC_EMBEDDED_MAX_FIELDS)
+        __builtin_trap();
+    for (unsigned i = 0; i < slots; ++i) {
+        struct block *block = &arena[i];
+        if (block->hdr.refs == 0) {
+            block->hdr.refs = 1;
+            block->hdr.tag = OCAMLCC_EMBEDDED_TAG_CLOSURE;
+            block->hdr.flags = OCAMLCC_EMBEDDED_FLAG_CLOSURE;
+            block->hdr.count = (uint16_t)count;
+            block->hdr.next_drop = drop_none;
+            memcpy(&block->fields[0], &fn, sizeof(fn));
+            block->fields[1] = ocamlcc_embedded_int(arity);
+            for (unsigned j = 0; j < env_count; ++j)
+                block->fields[2u + j] = env[j];
+            ++allocations;
+            if (++live > peak)
+                peak = live;
+            return (ocamlcc_embedded_value)block;
+        }
+    }
+    __builtin_trap();
+}
+
+ocamlcc_embedded_value ocamlcc_embedded_closure_env(
+    ocamlcc_embedded_value closure,
+    unsigned index)
+{
+    const struct ocamlcc_embedded_header *hdr = read_header(closure);
+    if (hdr->flags != OCAMLCC_EMBEDDED_FLAG_CLOSURE || 2u + index >= hdr->count)
+        __builtin_trap();
+    return header_fields(hdr)[2u + index];
+}
+
+static ocamlcc_embedded_value ocamlcc_embedded_pap_thunk(
+    ocamlcc_embedded_value pap_clos,
+    const ocamlcc_embedded_value *rest_args)
+{
+    const struct ocamlcc_embedded_header *hdr = read_header(pap_clos);
+    if (hdr->flags != OCAMLCC_EMBEDDED_FLAG_CLOSURE || hdr->count < 3u)
+        __builtin_trap();
+    const ocamlcc_embedded_value *fields = header_fields(hdr);
+    unsigned rest_argc = (unsigned)ocamlcc_embedded_to_int(fields[1]);
+    unsigned saved_argc = hdr->count - 3u;
+    unsigned total = saved_argc + rest_argc;
+    if (total > 16u)
+        __builtin_trap();
+    ocamlcc_embedded_value orig_clos = fields[2];
+    ocamlcc_embedded_retain(orig_clos);
+    ocamlcc_embedded_value combined[16];
+    for (unsigned i = 0; i < saved_argc; ++i) {
+        combined[i] = fields[3u + i];
+        ocamlcc_embedded_retain(combined[i]);
+    }
+    for (unsigned i = 0; i < rest_argc; ++i)
+        combined[saved_argc + i] = rest_args[i];
+    ocamlcc_embedded_release(pap_clos);
+    return ocamlcc_embedded_apply(orig_clos, total, combined);
+}
+
+ocamlcc_embedded_value ocamlcc_embedded_apply(
+    ocamlcc_embedded_value closure,
+    unsigned argc,
+    const ocamlcc_embedded_value *args)
+{
+    if (argc == 0)
+        return closure;
+    for (;;) {
+        const struct ocamlcc_embedded_header *hdr = read_header(closure);
+        if (hdr->flags != OCAMLCC_EMBEDDED_FLAG_CLOSURE || hdr->count < 2u)
+            __builtin_trap();
+        const ocamlcc_embedded_value *fields = header_fields(hdr);
+        ocamlcc_embedded_closure_fn fn;
+        memcpy(&fn, &fields[0], sizeof(fn));
+        unsigned arity = (unsigned)ocamlcc_embedded_to_int(fields[1]);
+        if (arity == 0)
+            __builtin_trap();
+        if (argc == arity)
+            return fn(closure, args);
+        if (argc > arity) {
+            closure = fn(closure, args);
+            args += arity;
+            argc -= arity;
+        } else {
+            if (1u + argc > OCAMLCC_EMBEDDED_MAX_FIELDS)
+                __builtin_trap();
+            ocamlcc_embedded_value pap_env[OCAMLCC_EMBEDDED_MAX_FIELDS];
+            pap_env[0] = closure;
+            for (unsigned i = 0; i < argc; ++i)
+                pap_env[1u + i] = args[i];
+            return ocamlcc_embedded_closure(
+                ocamlcc_embedded_pap_thunk, arity - argc, 1u + argc, pap_env);
+        }
+    }
 }
 
 void ocamlcc_embedded_retain(ocamlcc_embedded_value value)

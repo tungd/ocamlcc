@@ -167,6 +167,16 @@ struct ocamlcc_embedded_header {
     uint16_t next_drop;
 };
 
+typedef ocamlcc_embedded_value (*ocamlcc_embedded_closure_fn)(
+    ocamlcc_embedded_value closure,
+    const ocamlcc_embedded_value *args);
+
+struct ocamlcc_embedded_const_closure {
+    struct ocamlcc_embedded_header hdr;
+    ocamlcc_embedded_closure_fn fn;
+    ocamlcc_embedded_value arity;
+};
+
 #define OCAMLCC_EMBEDDED_CONST_INT(bits) \
     ((ocamlcc_embedded_value)((((uint32_t)(bits)) << 1) | 1u))
 
@@ -231,6 +241,18 @@ ocamlcc_embedded_value ocamlcc_embedded_bytes_set(
     ocamlcc_embedded_value idx,
     ocamlcc_embedded_value ch,
     bool checked);
+ocamlcc_embedded_value ocamlcc_embedded_closure(
+    ocamlcc_embedded_closure_fn fn,
+    unsigned arity,
+    unsigned env_count,
+    const ocamlcc_embedded_value *env);
+ocamlcc_embedded_value ocamlcc_embedded_closure_env(
+    ocamlcc_embedded_value closure,
+    unsigned index);
+ocamlcc_embedded_value ocamlcc_embedded_apply(
+    ocamlcc_embedded_value closure,
+    unsigned argc,
+    const ocamlcc_embedded_value *args);
 void ocamlcc_embedded_retain(ocamlcc_embedded_value value);
 void ocamlcc_embedded_release(ocamlcc_embedded_value value);
 struct ocamlcc_embedded_stats ocamlcc_embedded_measure(void);

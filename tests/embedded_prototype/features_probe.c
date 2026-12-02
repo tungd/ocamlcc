@@ -173,6 +173,18 @@ int main(void)
         return 1;
     }
 
+    /* Closures, partial application, over-application, heap-capturing lambdas */
+    /* test_closures(5): r1=7, r2=13+23=36, r3=15, r4=12+13=25 => 83 */
+    if (!check_int("test_closures(5)",
+                   ocamlcc_embedded_Features_test_5fclosures(ocamlcc_embedded_int(5)),
+                   83))
+        return 1;
+    if (ocamlcc_embedded_measure().live != 0) {
+        fprintf(stderr, "FAIL live after closures=%u expected 0\n",
+                ocamlcc_embedded_measure().live);
+        return 1;
+    }
+
     printf("Features probe PASS live=0 peak=%u\n", ocamlcc_embedded_measure().peak);
     return 0;
 }
