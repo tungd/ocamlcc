@@ -5,8 +5,8 @@ description: Stage 0 -> Stage 1 -> Stage 2 self-hosted compiler bootstrap, compi
 tags: [bootstrap, self-hosting, compiler-libs, runtime]
 status: draft
 generated:
-  by: codex/1
-  at: 2026-12-02T05:33:10Z
+  by: antigravity/1
+  at: 2026-12-02T07:50:00Z
 sources:
   - id: compiler-stubs
     resource: ../bootstrap/stubs/compiler_stubs.c
@@ -45,17 +45,19 @@ tracing GC):
    `ocamlcc`'s own left-to-right semantics.
 3. **Stage 2** — `stage1` compiles the same sources into `stage2/`.
 4. **Stage 3 & fixed point (`ninja -j1 bootstrap`)** — `stage2` compiles the
-   same modules into `stage3/`, verifies **440/440 bit-for-bit `.ssa` and
-   `.s` equality** between `stage2` and `stage3`, and validates the Stage 2
-   compiler across `hello`, `fib`, `closures`, `exn`, `mod_main`, `fiber_test`,
-   `fiber_io`, `primitives_test`, `bindgen`, and ASan checks.
+   same modules into `stage3/`, verifies **444/444 bit-for-bit `.ssa` and
+   `.s` equality** between `stage2` and `stage3` (including `Embedded_c` and
+   `Embedded_bindgen`), and validates the Stage 2 compiler across `hello`,
+   `fib`, `closures`, `exn`, `mod_main`, `fiber_test`, `fiber_io`,
+   `primitives_test`, `bindgen`, and ASan checks.
 
 # Embedded C verification
 
-On 2026-12-02, the full bootstrap timed out after linking Stage 2, before
-the Stage 3 comparison. A direct run with the new Stage 2 `occ` passed the
-host embedded fixture. Its generated headers matched the hosted compiler's
-headers byte for byte, and the C matched after normalizing local names.
+On 2026-12-02, `ninja -j1 bootstrap` completed end-to-end with **444/444
+matching Stage 2 and Stage 3 files and 0 differences**, covering `Embedded_c`
+and `Embedded_bindgen`. Running `sh tests/embedded_prototype/run.sh
+build/bootstrap/stage2/occ` passed all four host ASan/UBSan probes (`probe`,
+`projection_probe`, `features_probe`, and `bindgen_probe`).
 [Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library)
 
 # Native package tool
