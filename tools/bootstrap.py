@@ -522,7 +522,7 @@ def build_stage(
     p_qs = runner.run(
         [
             "cc", "-std=c11", "-O2", "-g", "-fPIC", "-Wall", "-Wextra", "-Werror",
-            f"-I{ROOT / 'runtime'}", f"-I{ROOT / 'vendor' / 'qbe'}", "-c",
+            "-DOCAMLCC_CAML_ALLOC", f"-I{ROOT / 'runtime'}", f"-I{ROOT / 'vendor' / 'qbe'}", "-c",
             str(ROOT / "lib" / "qbe_embed_stub.c"),
             "-o", str(qbe_stub_obj),
         ]
