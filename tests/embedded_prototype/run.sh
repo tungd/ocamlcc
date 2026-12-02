@@ -12,7 +12,7 @@ if [ "$#" -eq 0 ]; then
     set -- build/bin/occ
 fi
 compiler=$1
-for unit in score filter; do
+for unit in score filter projection; do
     "$compiler" compile-embedded "$source/$unit.ml" -o "$out/${unit}_generated.c" \
         --emit-header "$out/${unit}_generated.h"
 done
@@ -21,6 +21,12 @@ done
     "$source/probe.c" "$source/filter.c" "$runtime/ocamlcc_embedded.c" \
     "$out/score_generated.c" "$out/filter_generated.c" -o "$out/probe"
 "$out/probe"
+
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -I"$runtime" -I"$out" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    "$source/projection_probe.c" "$runtime/ocamlcc_embedded.c" \
+    "$out/projection_generated.c" -o "$out/projection_probe"
+"$out/projection_probe"
 
 unsupported=$(mktemp -d "$out/unsupported.XXXXXX")
 trap 'rm -rf "$unsupported"' EXIT

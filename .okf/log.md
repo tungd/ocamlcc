@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-02 (codex/1) — Retain owned heap field projections in embedded C. The host ASan/UBSan probe reads and releases the inner pair after its parent drops, ending with zero live objects. [Embedded C emission](/concepts/compiler-pipeline.md#embedded-c-emission)
+
 - 2026-12-02 (codex/1) — Add `occ compile-embedded` and package the embedded runtime sources. Run a stateful sensor library through 448 samples on each Cortex-M emulator, with zero live objects after teardown. Verify the embedded fixture with the hosted and self-hosted Stage 2 compilers. [Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library) · [Bootstrap verification](/concepts/self-hosting.md#embedded-c-verification)
 
 - 2026-12-02 (codex/1) — Run one post-ARC OCaml library as an SDK-linked archive on emulated RP2040 and nRF52840. Both run 514 calls and return the 96-byte pair arena to zero live objects after every call. [Cortex-M prototype](/concepts/roadmap.md#cortex-m-prototype)

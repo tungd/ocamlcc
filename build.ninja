@@ -532,7 +532,7 @@ rule run_embedded_library
   description = TEST embedded C library
   pool = console
 
-build test_embedded_library: run_embedded_library tests/embedded_prototype/run.sh tests/embedded_prototype/score.ml tests/embedded_prototype/filter.ml tests/embedded_prototype/filter.c tests/embedded_prototype/filter.h tests/embedded_prototype/probe.c runtime/embedded/ocamlcc_embedded.c runtime/embedded/ocamlcc_embedded.h | $builddir/bin/occ
+build test_embedded_library: run_embedded_library tests/embedded_prototype/run.sh tests/embedded_prototype/score.ml tests/embedded_prototype/filter.ml tests/embedded_prototype/filter.c tests/embedded_prototype/filter.h tests/embedded_prototype/probe.c tests/embedded_prototype/projection.ml tests/embedded_prototype/projection_probe.c runtime/embedded/ocamlcc_embedded.c runtime/embedded/ocamlcc_embedded.h | $builddir/bin/occ
 
 build test: phony test_host ocpkg_test test_qbe_arm64_long_branch test_qbe_tailcall test_ocaml_tailcall test_freestanding_linux test_embedded_library test_default_stdlib test_stdlib_opt test_separate_exports test_native_ffi test_single_thread_rc test_single_thread_driver test_stdlib_runtime test_hello test_fib test_tail test_bools test_strings test_match test_mutual test_adt test_closures test_objects test_loops test_arrays_bytes test_arc_test test_exn test_weak_cycle test_cycle_collect test_mod_main test_stdlib_test test_fiber_test test_fiber_io test_fiber_wait test_qbe_pic test_pic_so test_mt_ffi test_tupled_letrec test_primitives_test test_bindgen
 

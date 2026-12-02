@@ -41,6 +41,7 @@ extern "C" {
 bool ocamlcc_embedded_can_allocate(unsigned count);
 ocamlcc_embedded_value ocamlcc_embedded_block(unsigned count, const ocamlcc_embedded_value *fields);
 ocamlcc_embedded_value ocamlcc_embedded_field(ocamlcc_embedded_value owner, unsigned field);
+ocamlcc_embedded_value ocamlcc_embedded_field_owned(ocamlcc_embedded_value owner, unsigned field);
 void ocamlcc_embedded_retain(ocamlcc_embedded_value value);
 void ocamlcc_embedded_release(ocamlcc_embedded_value value);
 struct ocamlcc_embedded_stats ocamlcc_embedded_measure(void);

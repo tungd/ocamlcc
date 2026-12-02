@@ -55,6 +55,13 @@ ocamlcc_embedded_value ocamlcc_embedded_field(ocamlcc_embedded_value owner, unsi
     return block->fields[field];
 }
 
+ocamlcc_embedded_value ocamlcc_embedded_field_owned(ocamlcc_embedded_value owner, unsigned field)
+{
+    ocamlcc_embedded_value value = ocamlcc_embedded_field(owner, field);
+    ocamlcc_embedded_retain(value);
+    return value;
+}
+
 void ocamlcc_embedded_retain(ocamlcc_embedded_value value)
 {
     if ((value & 1u) == 0) {

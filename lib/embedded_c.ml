@@ -32,8 +32,12 @@ let computation arities : Anf.cexpr -> string = function
   | Binop (Cmp op, a, b) ->
       Printf.sprintf "ocamlcc_embedded_int(ocamlcc_embedded_to_int(%s) %s ocamlcc_embedded_to_int(%s))"
         (atom a) (comparison op) (atom b)
-  | Field (slot, _, owner) ->
-      Printf.sprintf "ocamlcc_embedded_field(%s, %d)" (atom owner) slot
+  | Field (slot, kind, owner) ->
+      let load = match kind with
+        | Anf.Immediate_field -> "ocamlcc_embedded_field"
+        | _ -> "ocamlcc_embedded_field_owned"
+      in
+      Printf.sprintf "%s(%s, %d)" load (atom owner) slot
   | MakeBlock (0, _, ([ _ ] | [ _; _ ] | [ _; _; _ ] as fields)) ->
       Printf.sprintf "ocamlcc_embedded_block(%d, (const ocamlcc_embedded_value[]){%s})"
         (List.length fields) (String.concat ", " (List.map atom fields))

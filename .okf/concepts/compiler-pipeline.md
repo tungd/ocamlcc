@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-02T05:21:23Z
+  at: 2026-12-02T06:08:09Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -270,6 +270,10 @@ header for one OCaml unit. The tagged-value ABI consumes owned arguments
 and returns owned results. The backend covers direct functions, integer
 operations, branches, and small acyclic blocks. The SDK compiles and links
 the output with the fixed arena in `runtime/embedded`.
+An owned field projection retains its heap result before the compiler
+releases the parent. Immediate and borrowed projections read the slot
+directly. The host sanitizer probe returns an inner pair through a
+consuming projection and checks that only the pair remains live.
 [Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library)
 
 # Self tail-calls
