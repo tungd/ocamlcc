@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-02 (antigravity/1) — Expand `occ compile-embedded` and `runtime/embedded` to cover ADTs/variants (`Switch`, `StaticCatch`, `StaticRaise`, tagged blocks), full 31-bit integer/boolean primitives, self-tail recursive loops (`for (;;)`), `Release` mode optimization, configurable arena macros (`OCAMLCC_EMBEDDED_ARENA_SLOTS`, `OCAMLCC_EMBEDDED_MAX_FIELDS`), and $O(1)$-stack iterative release. Verified with `test_host_embedded_c_test` and ASan/UBSan `features_probe` (200-node chain release to `live=0`, `sum_to 10000`). [Embedded C emission](/concepts/compiler-pipeline.md#embedded-c-emission)
+
 - 2026-12-02 (antigravity/1) — Lower Perceus in-place reuse (`DropReuse`, `AllocReuse`, `FreeReuse`) in `lib/embedded_c.ml` and `runtime/embedded/ocamlcc_embedded.{h,c}`. Removed the `[@inline never]` workaround from `tests/embedded_prototype/filter.ml`, reducing `step_slots` from 2 to 1 (7 concurrent live handles in the 8-slot arena, 448 tuple-only allocations across 448 steps) under host ASan/UBSan. [Embedded C emission](/concepts/compiler-pipeline.md#embedded-c-emission)
 
 - 2026-12-02 (antigravity/1) — Harden `owned_block` pointer validation in `runtime/embedded/ocamlcc_embedded.c` to verify arena bounds and slot alignment before dereferencing refcounts. The host ASan/UBSan probe traps cleanly on null, out-of-bounds, interior, and misaligned pointers. [Embedded C emission](/concepts/compiler-pipeline.md#embedded-c-emission)

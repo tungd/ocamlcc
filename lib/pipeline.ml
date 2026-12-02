@@ -119,7 +119,7 @@ let compile_file ?ast ?input (request : Request.t) =
 let compile_embedded_file ?ast (request : Request.t) =
   let open Sys_util.Result_syntax in
   let request = { request with nostdlib = true; nopervasives = true;
-    mode = Build_mode.Debug; export_policy = Collect } in
+    export_policy = Collect } in
   let* source = if Option.is_some ast then Ok "" else read_source request.filename in
   let* _, anf, exported = lower_source ?ast request source in
   let anf, _, _ = Arc_pass.run_with_effects ~exported anf in

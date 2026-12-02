@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: antigravity/1
-  at: 2026-12-02T06:20:00Z
+  at: 2026-12-02T07:00:00Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -267,9 +267,16 @@ application forms use a shared runtime dispatch path.
 `occ compile-embedded` shares the OCaml frontend, ANF lowering, and ARC
 pass with the QBE pipeline. It emits a C translation unit and an optional
 header for one OCaml unit. The tagged-value ABI consumes owned arguments
-and returns owned results. The backend covers direct functions, integer
-operations, branches, and small acyclic blocks. The SDK compiles and links
-the output with the fixed arena in `runtime/embedded`.
+and returns owned results. The backend covers direct functions, self-tail
+recursive loops (`for (;;)` with bounded stack), 31-bit integer arithmetic,
+bitwise, shift, comparison, and boolean primitives (with overflow-free C11
+helpers and explicit trap on division or modulo by zero), branches, ADTs
+and pattern matching (`Switch`, `StaticCatch`, `StaticRaise`, tagged blocks),
+and acyclic blocks. Embedded compilation respects the caller's `Build_mode.t`
+(defaulting to `Release`). The SDK compiles and links the output with the
+configurable static arena in `runtime/embedded` (`OCAMLCC_EMBEDDED_ARENA_SLOTS`
+and `OCAMLCC_EMBEDDED_MAX_FIELDS`), which releases deep chains iteratively in
+$O(1)$ stack space.
 An owned field projection retains its heap result before the compiler
 releases the parent. Immediate and borrowed projections read the slot
 directly. The host sanitizer probe returns an inner pair through a

@@ -12,7 +12,7 @@ if [ "$#" -eq 0 ]; then
     set -- build/bin/occ
 fi
 compiler=$1
-for unit in score filter projection; do
+for unit in score filter projection features; do
     "$compiler" compile-embedded "$source/$unit.ml" -o "$out/${unit}_generated.c" \
         --emit-header "$out/${unit}_generated.h"
 done
@@ -39,6 +39,13 @@ for case in ('0', 'outside', 'interior', 'misaligned'):
         sys.exit(f'arena pointer {case}: expected a trap, got {result.returncode}\n'
                  + result.stderr.decode(errors='replace'))
 PY
+
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -I"$runtime" -I"$out" \
+    -DOCAMLCC_EMBEDDED_ARENA_SLOTS=256 \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    "$source/features_probe.c" "$runtime/ocamlcc_embedded.c" \
+    "$out/features_generated.c" -o "$out/features_probe"
+"$out/features_probe"
 
 unsupported=$(mktemp -d "$out/unsupported.XXXXXX")
 trap 'rm -rf "$unsupported"' EXIT

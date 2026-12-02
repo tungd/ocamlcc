@@ -32,7 +32,111 @@ static inline ocamlcc_embedded_value ocamlcc_embedded_add(ocamlcc_embedded_value
     return (uint32_t)a + (uint32_t)b - 1u;
 }
 
-enum { OCAMLCC_EMBEDDED_MAX_FIELDS = 3 };
+static inline ocamlcc_embedded_value ocamlcc_embedded_sub(ocamlcc_embedded_value a, ocamlcc_embedded_value b)
+{
+    return ((uint32_t)a - (uint32_t)b) | 1u;
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_mul(ocamlcc_embedded_value a, ocamlcc_embedded_value b)
+{
+    return ocamlcc_embedded_int(
+        (uint32_t)ocamlcc_embedded_to_int(a) * (uint32_t)ocamlcc_embedded_to_int(b));
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_div(ocamlcc_embedded_value a, ocamlcc_embedded_value b)
+{
+    int32_t rhs = ocamlcc_embedded_to_int(b);
+    if (rhs == 0)
+        __builtin_trap();
+    return ocamlcc_embedded_int((uint32_t)(ocamlcc_embedded_to_int(a) / rhs));
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_mod(ocamlcc_embedded_value a, ocamlcc_embedded_value b)
+{
+    int32_t rhs = ocamlcc_embedded_to_int(b);
+    if (rhs == 0)
+        __builtin_trap();
+    return ocamlcc_embedded_int((uint32_t)(ocamlcc_embedded_to_int(a) % rhs));
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_and(ocamlcc_embedded_value a, ocamlcc_embedded_value b)
+{
+    return (uint32_t)a & (uint32_t)b;
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_or(ocamlcc_embedded_value a, ocamlcc_embedded_value b)
+{
+    return (uint32_t)a | (uint32_t)b;
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_xor(ocamlcc_embedded_value a, ocamlcc_embedded_value b)
+{
+    return ((uint32_t)a ^ (uint32_t)b) | 1u;
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_lsl(ocamlcc_embedded_value a, ocamlcc_embedded_value b)
+{
+    uint32_t shift = (uint32_t)ocamlcc_embedded_to_int(b) & 31u;
+    return ocamlcc_embedded_int(((uint32_t)ocamlcc_embedded_to_int(a)) << shift);
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_lsr(ocamlcc_embedded_value a, ocamlcc_embedded_value b)
+{
+    uint32_t shift = (uint32_t)ocamlcc_embedded_to_int(b) & 31u;
+    uint32_t bits = ((uint32_t)a >> 1) & UINT32_C(0x7fffffff);
+    return ocamlcc_embedded_int(bits >> shift);
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_asr(ocamlcc_embedded_value a, ocamlcc_embedded_value b)
+{
+    uint32_t shift = (uint32_t)ocamlcc_embedded_to_int(b) & 31u;
+    int32_t x = ocamlcc_embedded_to_int(a);
+    uint32_t ux = (uint32_t)x;
+    uint32_t res = (x < 0 && shift > 0)
+        ? (ux >> shift) | (~UINT32_C(0) << (32u - shift))
+        : (ux >> shift);
+    return ocamlcc_embedded_int(res);
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_neg(ocamlcc_embedded_value a)
+{
+    return ocamlcc_embedded_int(0u - (uint32_t)ocamlcc_embedded_to_int(a));
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_not(ocamlcc_embedded_value a)
+{
+    return ocamlcc_embedded_int(a == ocamlcc_embedded_int(0) ? 1u : 0u);
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_offset(ocamlcc_embedded_value a, int32_t k)
+{
+    return ocamlcc_embedded_int((uint32_t)ocamlcc_embedded_to_int(a) + (uint32_t)k);
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_isint(ocamlcc_embedded_value a)
+{
+    return ocamlcc_embedded_int((uint32_t)(a & 1u));
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_compare_ints(ocamlcc_embedded_value a, ocamlcc_embedded_value b)
+{
+    int32_t x = ocamlcc_embedded_to_int(a);
+    int32_t y = ocamlcc_embedded_to_int(b);
+    return ocamlcc_embedded_int((uint32_t)((x > y) - (x < y)));
+}
+
+static inline ocamlcc_embedded_value ocamlcc_embedded_isout(ocamlcc_embedded_value a, ocamlcc_embedded_value b)
+{
+    return ocamlcc_embedded_int((uint32_t)a < (uint32_t)b ? 1u : 0u);
+}
+
+#ifndef OCAMLCC_EMBEDDED_ARENA_SLOTS
+#define OCAMLCC_EMBEDDED_ARENA_SLOTS 8
+#endif
+
+#ifndef OCAMLCC_EMBEDDED_MAX_FIELDS
+#define OCAMLCC_EMBEDDED_MAX_FIELDS 4
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -40,13 +144,24 @@ extern "C" {
 
 bool ocamlcc_embedded_can_allocate(unsigned count);
 ocamlcc_embedded_value ocamlcc_embedded_block(unsigned count, const ocamlcc_embedded_value *fields);
+ocamlcc_embedded_value ocamlcc_embedded_block_tagged(
+    unsigned tag,
+    unsigned count,
+    const ocamlcc_embedded_value *fields);
 ocamlcc_embedded_value ocamlcc_embedded_drop_reuse(ocamlcc_embedded_value value);
 ocamlcc_embedded_value ocamlcc_embedded_alloc_reuse(
     ocamlcc_embedded_value primary,
     ocamlcc_embedded_value fallback,
     unsigned count,
     const ocamlcc_embedded_value *fields);
+ocamlcc_embedded_value ocamlcc_embedded_alloc_reuse_tagged(
+    ocamlcc_embedded_value primary,
+    ocamlcc_embedded_value fallback,
+    unsigned tag,
+    unsigned count,
+    const ocamlcc_embedded_value *fields);
 void ocamlcc_embedded_free_reuse(ocamlcc_embedded_value token);
+unsigned ocamlcc_embedded_tag(ocamlcc_embedded_value value);
 ocamlcc_embedded_value ocamlcc_embedded_field(ocamlcc_embedded_value owner, unsigned field);
 ocamlcc_embedded_value ocamlcc_embedded_field_owned(ocamlcc_embedded_value owner, unsigned field);
 void ocamlcc_embedded_retain(ocamlcc_embedded_value value);
