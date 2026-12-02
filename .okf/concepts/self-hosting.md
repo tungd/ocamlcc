@@ -6,7 +6,7 @@ tags: [bootstrap, self-hosting, compiler-libs, runtime]
 status: draft
 generated:
   by: antigravity/1
-  at: 2026-12-02T07:50:00Z
+  at: 2026-12-02T08:46:00Z
 sources:
   - id: compiler-stubs
     resource: ../bootstrap/stubs/compiler_stubs.c
@@ -45,17 +45,17 @@ tracing GC):
    `ocamlcc`'s own left-to-right semantics.
 3. **Stage 2** — `stage1` compiles the same sources into `stage2/`.
 4. **Stage 3 & fixed point (`ninja -j1 bootstrap`)** — `stage2` compiles the
-   same modules into `stage3/`, verifies **444/444 bit-for-bit `.ssa` and
-   `.s` equality** between `stage2` and `stage3` (including `Embedded_c` and
-   `Embedded_bindgen`), and validates the Stage 2 compiler across `hello`,
-   `fib`, `closures`, `exn`, `mod_main`, `fiber_test`, `fiber_io`,
-   `primitives_test`, `bindgen`, and ASan checks.
+   same modules into `stage3/`, verifies **446/446 bit-for-bit `.ssa` and
+   `.s` equality** between `stage2` and `stage3` (including `Qbe_embed`,
+   `Embedded_c`, and `Embedded_bindgen`), and validates the Stage 2 compiler
+   across `hello`, `fib`, `closures`, `exn`, `mod_main`, `fiber_test`,
+   `fiber_io`, `primitives_test`, `bindgen`, and ASan checks.
 
 # Embedded C verification
 
-On 2026-12-02, `ninja -j1 bootstrap` completed end-to-end with **444/444
-matching Stage 2 and Stage 3 files and 0 differences**, covering `Embedded_c`
-and `Embedded_bindgen`. Running `sh tests/embedded_prototype/run.sh
+On 2026-12-02, `ninja -j1 bootstrap` completed end-to-end with **446/446
+matching Stage 2 and Stage 3 files and 0 differences**, covering `Qbe_embed`,
+`Embedded_c`, and `Embedded_bindgen`. Running `sh tests/embedded_prototype/run.sh
 build/bootstrap/stage2/occ` passed all four host ASan/UBSan probes (`probe`,
 `projection_probe`, `features_probe`, and `bindgen_probe`).
 [Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library)
