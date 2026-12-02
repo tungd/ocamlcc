@@ -5,8 +5,8 @@ description: Static Perceus reference counting with reuse analysis, zero-leak er
 tags: [arc, memory, allocator, perceus, phase-2]
 status: stable
 generated:
-  by: codex/1
-  at: 2026-12-02T03:47:15Z
+  by: antigravity/1
+  at: 2026-12-02T08:10:00Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -222,6 +222,17 @@ per build on macOS ARM64, collecting a 32,768-node ring went from a median of
 original ARC live count. These measurements cover the synthetic graphs.
 Hosted collection can also wait for active mutators and do finalizer
 discovery. The table change affects the trial itself.[^cycle-runtime]
+
+The collector also retains its `TrialMap` and four `CCVec` scratch buffers
+across collections (capped at 4 MiB each, with oversized mappings detached
+before unlocking `g_cc_collect_lock` so `munmap` runs outside the pause).
+A 32-bit generation counter (`gen`) in `TrialEntry`'s existing padding resets
+the table in $O(1)$ without per-collection `mmap`, `munmap`, or `memset`.
+On macOS ARM64 (`cc_bench`), 100-iteration 1,024-node ring pauses dropped
+from 0.070/0.079/0.084 ms (p50/p95/p99) to 0.045/0.048/0.054 ms under atomic
+RC and from 0.050/0.059/0.134 ms to 0.042/0.046/0.073 ms under single-thread
+RC; 33-iteration 32,768-node ring p95/p99 dropped from 2.690/2.785 ms to
+2.416/2.520 ms (atomic) and from 2.520/2.537 ms to 1.991/2.088 ms (single-thread).
 
 **Weak copies.** A shallow duplicate starts with its own weak-target state.
 `Weak.get_copy` uses the same copy path as `Obj.dup` and preserves the logical
