@@ -145,8 +145,8 @@ type cexpr =
   | ArrayGet of bool * Lambda.array_kind * atom * atom
   | ArraySet of bool * Lambda.array_kind * atom * atom * atom
   | BigarrayAccess of bigarray_access * atom list
-  | ScalarLoad of bigarray_access * atom * atom
-  | ScalarStore of bigarray_access * atom * atom * scalar_operand
+  | ScalarLoad of bigarray_access * atom * atom list
+  | ScalarStore of bigarray_access * atom * atom list * scalar_operand
   | ScalarValue of scalar_rep * scalar_operand
   | BoxScalar of scalar_rep * scalar_operand
   | FloatArrayGet of bool * atom * atom

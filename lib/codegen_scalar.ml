@@ -241,7 +241,7 @@ let scalar_access_symbol op (access : Anf.bigarray_access) =
     | Pbigarray_int64 | Pbigarray_native_int -> "int64"
     | _ -> assert false
   in
-  Printf.sprintf "ocamlcc_ba_%s_%s_1" op kind
+  Printf.sprintf "ocamlcc_ba_%s_%s_%d" op kind access.rank
 
 let scalar_type = function
   | Anf.Double_scalar -> Double

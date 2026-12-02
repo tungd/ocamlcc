@@ -92,9 +92,9 @@ let rec specialize_scalar_chain bindings tail =
       | Some rep, Value (Atom value) ->
           Value (ScalarValue (rep, Boxed_scalar value)), Ident.Set.add id raw
       | Some rep, Value (BigarrayAccess
-          (({ operation = `Get; rank = 1; kind; layout; _ } as access), [arr; index]))
-        when scalar_layout layout && scalar_rep kind = Some rep ->
-          Value (ScalarLoad (access, arr, index)), Ident.Set.add id raw
+          (({ operation = `Get; rank = (1 | 2 | 3); kind; layout; _ } as access), arr :: indices))
+        when scalar_layout layout && scalar_rep kind = Some rep && List.length indices = access.rank ->
+          Value (ScalarLoad (access, arr, indices)), Ident.Set.add id raw
       | Some rep, Join rhs ->
           Join (specialize_branch rep rhs), Ident.Set.add id raw
       | _ -> binding, raw
@@ -104,9 +104,9 @@ let rec specialize_scalar_chain bindings tail =
       match binding with
       | Value (AssignScalar (slot, rep, value)) ->
           Ident.Set.add slot boxed, demand rep scalar value
-      | Value (ScalarStore (access, arr, index, v)) ->
+      | Value (ScalarStore (access, arr, indices, v)) ->
           let rep = Option.get (scalar_rep access.kind) in
-          Variables.atom (Variables.atom boxed arr) index, demand rep scalar v
+          List.fold_left Variables.atom (Variables.atom boxed arr) indices, demand rep scalar v
       | Value (BytesSetN (_, bytes, index, word)) ->
           let boxed = Variables.atom (Variables.atom boxed bytes) index in
           (match word with

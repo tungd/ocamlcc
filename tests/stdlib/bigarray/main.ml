@@ -202,6 +202,38 @@ let () =
   f.{2,3} <- 1.25;
   assert (f.{2,3} = 1.25);
   assert (try ignore f.{0,1}; false with Invalid_argument _ -> true);
+  (* Array2 float64 C-layout scalar loop + aliasing + bounds check *)
+  let m = Array2.create float64 c_layout 4 4 in
+  for i = 0 to 3 do
+    for j = 0 to 3 do
+      m.{i, j} <- float_of_int (i * 10 + j)
+    done
+  done;
+  for i = 0 to 3 do
+    for j = 0 to 3 do
+      m.{i, j} <- m.{i, j} *. 2.5 +. 1.0
+    done
+  done;
+  assert (m.{2, 3} = 58.5);
+  assert (try m.{4, 0} <- m.{0, 0} +. 1.0; false with Invalid_argument _ -> true);
+  (* Array3 int32 Fortran-layout scalar loop + bounds check *)
+  let cube = Array3.create int32 fortran_layout 2 3 4 in
+  for i = 1 to 2 do
+    for j = 1 to 3 do
+      for k = 1 to 4 do
+        cube.{i, j, k} <- Int32.of_int (i * 100 + j * 10 + k)
+      done
+    done
+  done;
+  for i = 1 to 2 do
+    for j = 1 to 3 do
+      for k = 1 to 4 do
+        cube.{i, j, k} <- Int32.add (Int32.mul cube.{i, j, k} 2l) 1l
+      done
+    done
+  done;
+  assert (cube.{2, 3, 4} = 469l);
+  assert (try cube.{0, 1, 1} <- Int32.add cube.{1, 1, 1} 1l; false with Invalid_argument _ -> true);
   let view =
     let owner = Array1.of_array int c_layout [|1; 2; 3; 4|] in
     let sub = Array1.sub owner 1 2 in

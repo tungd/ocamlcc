@@ -287,8 +287,10 @@ let atom_operands (ce : Anf.cexpr) : Ident.Set.t * Anf.atom list =
   | IntegerNeg (_, value) -> (Anf.scalar_operand_vars Ident.Set.empty value, [])
   | IntegerShift (_, _, value, count) ->
       (Anf.scalar_operand_vars (atom_vars count) value, [])
-  | FloatArrayGet (_, a, i) | ScalarLoad (_, a, i) -> (atoms_vars [a; i], [])
-  | FloatArraySet (_, a, i, v) | ScalarStore (_, a, i, v) -> (Anf.scalar_operand_vars (atoms_vars [a; i]) v, [])
+  | FloatArrayGet (_, a, i) -> (atoms_vars [a; i], [])
+  | ScalarLoad (_, a, indices) -> (atoms_vars (a :: indices), [])
+  | FloatArraySet (_, a, i, v) -> (Anf.scalar_operand_vars (atoms_vars [a; i]) v, [])
+  | ScalarStore (_, a, indices, v) -> (Anf.scalar_operand_vars (atoms_vars (a :: indices)) v, [])
   | FloatBinop (_, a, b) | FloatCompare (_, a, b) | IntegerBinop (_, _, a, b) | IntegerCompare (_, _, a, b) -> (Anf.scalar_operand_vars (Anf.scalar_operand_vars Ident.Set.empty a) b, [])
   | BigarrayAccess (_, args) | Ccall (_, args) | NativeCcall (_, args) -> (atoms_vars args, [])
   | GetGlobal _ | ImportDependency _ | PollFinalizers -> (Ident.Set.empty, [])

@@ -5,8 +5,8 @@ description: Keep automatic ARC while making Bigarray scalar loops and C buffer 
 tags: [memory, bigarray, ffi, compiler, performance]
 status: draft
 generated:
-  by: codex/1
-  at: 2026-11-23
+  by: antigravity/1
+  at: 2026-12-02T08:18:00Z
 sources:
   - id: scope
     resource: Conversation on 2026-11-18 about ARC, Bigarray, memory views, and desktop target scope
@@ -341,10 +341,11 @@ Unknown kind/layout or unsupported escape patterns retain the generic path.
 3. **Foreign backing ownership (implemented).** The runtime and generated
    headers accept caller-owned mutable storage with a release callback. Tests
    cover rejected transfers, escaping rows and cycle-owned views.
-4. **Typed scalar lowering (float32, float64, int32, int64, and nativeint Array1 arithmetic implemented).** Direct
-   expressions and straight-line local bindings use the scalar path. Further
-   work covers float unary operations and comparisons, more control-flow forms,
-   and additional element kinds.
+4. **Typed scalar lowering (float32, float64, int32, int64, and nativeint Array1, Array2, and Array3 implemented).** Direct
+   expressions and straight-line local bindings use the unboxed scalar path
+   (`ocamlcc_ba_{get,set}_{float32,float64,int32,int64}_{1,2,3}`), preserving
+   C/Fortran layouts, aliasing, and bounds-check exceptions across ranks 1–3.
+   Further work covers additional element kinds and loop bounds-check elimination.
 5. **Integration and reporting.** Update examples, public C ownership comments,
    [stdlib compatibility](/concepts/stdlib-compatibility.md), and the
    [compiler pipeline](/concepts/compiler-pipeline.md) to describe implemented

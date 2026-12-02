@@ -420,21 +420,31 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
   | Lprim (Pbigarrayref (unsafe, rank, kind, layout), args, _) ->
       let access = { operation = `Get; rank; kind; layout; checked = not unsafe } in
       conv_atoms env args (fun vs -> emit_cexpr (BigarrayAccess (access, vs)))
-  | Lprim (Pbigarrayset (unsafe, 1, ((Pbigarray_float32 | Pbigarray_float64) as kind), layout), [arr; index; value], _)
-    when scalar_layout layout ->
-      let access = { operation = `Set; rank = 1; kind;
-                     layout; checked = not unsafe } in
-      conv_expr env arr (fun a -> conv_expr env index (fun i ->
-        conv_float_operand env value (fun v -> emit_cexpr (ScalarStore (access, a, i, v)))))
-  | Lprim (Pbigarrayset (unsafe, 1,
+  | Lprim (Pbigarrayset (unsafe, (1 | 2 | 3 as rank),
+             ((Pbigarray_float32 | Pbigarray_float64) as kind), layout), args, _)
+    when scalar_layout layout && List.length args = rank + 2 ->
+      let access = { operation = `Set; rank; kind; layout; checked = not unsafe } in
+      let arr = List.hd args in
+      let rev_rest = List.rev (List.tl args) in
+      let value = List.hd rev_rest in
+      let indices = List.rev (List.tl rev_rest) in
+      conv_expr env arr (fun a ->
+        conv_atoms env indices (fun is ->
+          conv_float_operand env value (fun v ->
+            emit_cexpr (ScalarStore (access, a, is, v)))))
+  | Lprim (Pbigarrayset (unsafe, (1 | 2 | 3 as rank),
              ((Pbigarray_int32 | Pbigarray_int64 | Pbigarray_native_int) as kind),
-             layout), [arr; index; value], _)
-    when scalar_layout layout ->
-      let access = { operation = `Set; rank = 1; kind;
-                     layout; checked = not unsafe } in
-      conv_atoms env [arr; index; value] (function
-        | [a; i; v] -> emit_cexpr (ScalarStore (access, a, i, Boxed_scalar v))
-        | _ -> assert false)
+             layout), args, _)
+    when scalar_layout layout && List.length args = rank + 2 ->
+      let access = { operation = `Set; rank; kind; layout; checked = not unsafe } in
+      conv_atoms env args (fun vs ->
+        match vs with
+        | a :: rest ->
+            let rev_rest = List.rev rest in
+            let v = List.hd rev_rest in
+            let is = List.rev (List.tl rev_rest) in
+            emit_cexpr (ScalarStore (access, a, is, Boxed_scalar v))
+        | [] -> assert false)
   | Lprim (Pbigarrayset (unsafe, rank, kind, layout), args, _) ->
       let access = { operation = `Set; rank; kind; layout; checked = not unsafe } in
       conv_atoms env args (fun vs -> emit_cexpr (BigarrayAccess (access, vs)))
@@ -681,11 +691,12 @@ and conv_float_operand env lam k =
     Let (id, ce, k (Raw_scalar id))
   in
   match lam with
-  | Lambda.Lprim (Pbigarrayref (unsafe, 1, ((Pbigarray_float32 | Pbigarray_float64) as kind), layout), [arr; index], _)
-    when scalar_layout layout ->
-      let access = { operation = `Get; rank = 1; kind;
-                     layout; checked = not unsafe } in
-      conv_expr env arr (fun a -> conv_expr env index (fun i -> bind (ScalarLoad (access, a, i))))
+  | Lambda.Lprim (Pbigarrayref (unsafe, (1 | 2 | 3 as rank),
+                    ((Pbigarray_float32 | Pbigarray_float64) as kind), layout), arr :: indices, _)
+    when scalar_layout layout && List.length indices = rank ->
+      let access = { operation = `Get; rank; kind; layout; checked = not unsafe } in
+      conv_expr env arr (fun a ->
+        conv_atoms env indices (fun is -> bind (ScalarLoad (access, a, is))))
   | Lprim (((Paddfloat | Psubfloat | Pmulfloat | Pdivfloat) as prim), [lhs; rhs], _) ->
       conv_float_operand env lhs (fun l ->
           conv_float_operand env rhs (fun r -> bind (FloatBinop (float_arithmetic prim, l, r))))

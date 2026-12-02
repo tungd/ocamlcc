@@ -859,8 +859,8 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
       in
       emit b (Call_void { fn = Global symbol; args });
       unit_const
-  | ScalarLoad (access, arr, index) ->
-      let args = List.map (fun a -> Long, compile_atom hooks b a) [arr; index] in
+  | ScalarLoad (access, arr, indices) ->
+      let args = List.map (fun a -> Long, compile_atom hooks b a) (arr :: indices) in
       load_bigarray b access args
   | ScalarValue (rep, value) -> compile_scalar_operand hooks b rep value
   | BoxScalar (rep, value) ->
@@ -922,8 +922,8 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
       let value = compile_scalar_operand hooks b (Integer_scalar kind) value in
       let count = compile_atom hooks b count in
       integer_shift b ~boxed:false kind op value count
-  | ScalarStore (access, arr, index, value) ->
-      let args = List.map (fun a -> Long, compile_atom hooks b a) [arr; index] in
+  | ScalarStore (access, arr, indices, value) ->
+      let args = List.map (fun a -> Long, compile_atom hooks b a) (arr :: indices) in
       let rep = Option.get (Anf.scalar_rep access.kind) in
       let v = compile_scalar_operand hooks b rep value in
       store_bigarray b access args rep v

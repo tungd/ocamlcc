@@ -137,8 +137,8 @@ type cexpr =
   | ArrayGet of bool * Lambda.array_kind * atom * atom
   | ArraySet of bool * Lambda.array_kind * atom * atom * atom
   | BigarrayAccess of bigarray_access * atom list
-  | ScalarLoad of bigarray_access * atom * atom
-  | ScalarStore of bigarray_access * atom * atom * scalar_operand
+  | ScalarLoad of bigarray_access * atom * atom list
+  | ScalarStore of bigarray_access * atom * atom list * scalar_operand
   | ScalarValue of scalar_rep * scalar_operand
   | BoxScalar of scalar_rep * scalar_operand
   | FloatArrayGet of bool * atom * atom
@@ -349,9 +349,12 @@ let cexpr_vars ?(include_raw = true) free_aexpr acc ce =
   | ScalarValue (_, a) | BoxScalar (_, a) | IntOfFloat a | FloatSign (_, a) ->
       scalar_operand_vars acc a
   | FloatOfInt a -> atom_vars acc a
-  | FloatArrayGet (_, a, i) | ScalarLoad (_, a, i) -> atom_vars (atom_vars acc a) i
-  | FloatArraySet (_, a, i, v) | ScalarStore (_, a, i, v) ->
+  | FloatArrayGet (_, a, i) -> atom_vars (atom_vars acc a) i
+  | ScalarLoad (_, a, indices) -> List.fold_left atom_vars (atom_vars acc a) indices
+  | FloatArraySet (_, a, i, v) ->
       scalar_operand_vars (atom_vars (atom_vars acc a) i) v
+  | ScalarStore (_, a, indices, v) ->
+      scalar_operand_vars (List.fold_left atom_vars (atom_vars acc a) indices) v
   | FloatBinop (_, a, b) | FloatCompare (_, a, b) | IntegerBinop (_, _, a, b) | IntegerCompare (_, _, a, b) -> scalar_operand_vars (scalar_operand_vars acc a) b
   | Atom a -> atom_vars acc a
   | Binop (_, a, b) | IntSelect (_, a, b) | LoopPollDue (a, b) -> atom_vars (atom_vars acc a) b
