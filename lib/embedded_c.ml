@@ -137,6 +137,7 @@ type emit_ctx = {
   extern_decls : (string, int) Hashtbl.t;
   global_mods : string Ident.Map.t;
   imported_fns : (string * int) Ident.Map.t;
+  max_fields : int ref;
   self_id : Ident.t;
   self_params : Ident.t list option;
   next_label : int ref;
@@ -145,11 +146,15 @@ type emit_ctx = {
 let record_extern ctx sym arity =
   Hashtbl.replace ctx.extern_decls sym arity
 
+let note_fields ctx n =
+  if n > !(ctx.max_fields) then ctx.max_fields := n
+
 let rec atom ctx : Anf.atom -> string = function
   | Var id ->
       (match Ident.Map.find_opt id ctx.pool.values with
       | Some expr -> expr
       | None -> name id)
+  | MutVar id -> name id
   | ModuleSlot (id, _) ->
       (match Ident.Map.find_opt id ctx.pool.values with
       | Some expr -> expr
@@ -224,24 +229,52 @@ let computation ctx : Anf.cexpr -> string =
         | _ -> "ocamlcc_embedded_field_owned"
       in
       Printf.sprintf "%s(%s, %d)" load (atom owner) slot
+  | SetField (slot, _, owner, v) ->
+      Printf.sprintf "ocamlcc_embedded_set_field(%s, %d, %s)" (atom owner) slot (atom v)
+  | OffsetRef (k, r) ->
+      if k < -1073741824 || k > 1073741823 then
+        unsupported "integer offset outside the signed 31-bit range";
+      Printf.sprintf "ocamlcc_embedded_offset_ref(%s, INT32_C(%d))" (atom r) k
+  | ArraySet (checked, _, arr, idx, v) ->
+      Printf.sprintf "ocamlcc_embedded_array_set(%s, %s, %s, %s)"
+        (atom arr) (atom idx) (atom v) (if checked then "true" else "false")
+  | CreateBytes len ->
+      Printf.sprintf "ocamlcc_embedded_bytes_create(%s)" (atom len)
+  | BytesSet (checked, b, idx, ch) ->
+      Printf.sprintf "ocamlcc_embedded_bytes_set(%s, %s, %s, %s)"
+        (atom b) (atom idx) (atom ch) (if checked then "true" else "false")
+  | MakeArrayInit (len, init) ->
+      Printf.sprintf "ocamlcc_embedded_array_make(%s, %s)" (atom len) (atom init)
+  | MakeArray (_, []) ->
+      "ocamlcc_embedded_block(0, 0)"
+  | MakeArray (_, (_ :: _ as elems)) ->
+      let n = List.length elems in
+      note_fields ctx n;
+      let args = String.concat ", " (List.map atom elems) in
+      Printf.sprintf "ocamlcc_embedded_block(%d, (const ocamlcc_embedded_value[]){%s})" n args
+  | MakeBlock (tag, _, []) when tag >= 0 && tag <= 255 ->
+      Printf.sprintf "ocamlcc_embedded_block_tagged(%d, 0, 0)" tag
   | MakeBlock (tag, _, (_ :: _ as fields)) when tag >= 0 && tag <= 255 ->
+      let n = List.length fields in
+      note_fields ctx n;
       let args = String.concat ", " (List.map atom fields) in
       if tag = 0 then
-        Printf.sprintf "ocamlcc_embedded_block(%d, (const ocamlcc_embedded_value[]){%s})"
-          (List.length fields) args
+        Printf.sprintf "ocamlcc_embedded_block(%d, (const ocamlcc_embedded_value[]){%s})" n args
       else
         Printf.sprintf "ocamlcc_embedded_block_tagged(%d, %d, (const ocamlcc_embedded_value[]){%s})"
-          tag (List.length fields) args
+          tag n args
   | AllocReuse ({ primary; fallback }, tag, _, (_ :: _ as fields)) when tag >= 0 && tag <= 255 ->
+      let n = List.length fields in
+      note_fields ctx n;
       let fallback_expr = match fallback with None -> "0" | Some id -> name id in
       let args = String.concat ", " (List.map atom fields) in
       if tag = 0 then
         Printf.sprintf "ocamlcc_embedded_alloc_reuse(%s, %s, %d, (const ocamlcc_embedded_value[]){%s})"
-          (name primary) fallback_expr (List.length fields) args
+          (name primary) fallback_expr n args
       else
         Printf.sprintf
           "ocamlcc_embedded_alloc_reuse_tagged(%s, %s, %d, %d, (const ocamlcc_embedded_value[]){%s})"
-          (name primary) fallback_expr tag (List.length fields) args
+          (name primary) fallback_expr tag n args
   | App (Var id, args) when Ident.Map.find_opt id ctx.arities = Some (List.length args) ->
       Printf.sprintf "%s(%s)" (name id) (String.concat ", " (List.map atom args))
   | App (Var id, args) when Ident.Map.mem id ctx.imported_fns ->
@@ -256,6 +289,8 @@ let computation ctx : Anf.cexpr -> string =
           record_extern ctx sym arity;
           Printf.sprintf "%s(%s)" sym (String.concat ", " (List.map atom args))
       | _ -> unsupported "imported module call")
+  | LoopPollDue _ | KeepAlive _ ->
+      "OCAMLCC_EMBEDDED_CONST_INT(0)"
   | _ -> unsupported "computation"
 
 let rec is_tail_return res = function
@@ -268,8 +303,8 @@ let rec has_self_recur self_id : Anf.aexpr -> bool = function
   | Let (_, Recur _, _) -> true
   | Let (res, App (Var target, _), tail)
     when Ident.same target self_id && is_tail_return res tail -> true
-  | Let (_, _, next) | Retain (_, next) | Release (_, next)
-  | DropReuse (_, _, next) | FreeReuse (_, next)
+  | Let (_, _, next) | MutLet (_, _, next) | Retain (_, next) | Release (_, next)
+  | ReleaseMut (_, next) | DropReuse (_, _, next) | FreeReuse (_, next)
   | ShadowPush (_, _, _, next) | ShadowPop (_, _, next) -> has_self_recur self_id next
   | LetJoin (_, rhs, next) -> has_self_recur self_id rhs || has_self_recur self_id next
   | If (_, y, n) -> has_self_recur self_id y || has_self_recur self_id n
@@ -355,13 +390,73 @@ let rec emit_body out ctx handlers indent destination code =
           List.iter2 (fun p tmp -> line "%s = %s;\n" (name p) tmp) params temps;
           line "continue;\n"
       | _ -> unsupported "non-tail or mismatched self-recursion")
+  | Let (res, Assign (id, v), next) ->
+      let tmp = fresh_label ctx "assign" in
+      line "ocamlcc_embedded_value %s = %s;\n" tmp (atom v);
+      line "ocamlcc_embedded_release(%s);\n" (name id);
+      line "%s = %s;\n" (name id) tmp;
+      line "ocamlcc_embedded_value %s = OCAMLCC_EMBEDDED_CONST_INT(0);\n" (name res);
+      line "(void)%s;\n" (name res);
+      rest next
+  | Let (res, AssignImm (id, v), next) ->
+      line "%s = %s;\n" (name id) (atom v);
+      line "ocamlcc_embedded_value %s = OCAMLCC_EMBEDDED_CONST_INT(0);\n" (name res);
+      line "(void)%s;\n" (name res);
+      rest next
   | Let (id, rhs, next) ->
       line "ocamlcc_embedded_value %s = %s;\n" (name id) (computation rhs);
+      line "(void)%s;\n" (name id);
+      rest next
+  | MutLet (id, rhs, next) ->
+      line "ocamlcc_embedded_value %s = %s;\n" (name id) (computation rhs);
+      line "(void)%s;\n" (name id);
       rest next
   | LetJoin (id, rhs, next) ->
       line "ocamlcc_embedded_value %s;\n" (name id);
       emit_body out ctx handlers indent (Assign id) rhs;
+      line "(void)%s;\n" (name id);
       rest next
+  | While (cond, body) ->
+      let c_var = Ident.create_local (fresh_label ctx "wcond") in
+      let u_var = Ident.create_local (fresh_label ctx "wbody") in
+      line "for (;;) {\n";
+      line "    ocamlcc_embedded_value %s;\n" (name c_var);
+      emit_body out ctx handlers (indent + 4) (Assign c_var) cond;
+      line "    if (%s == OCAMLCC_EMBEDDED_CONST_INT(0)) break;\n" (name c_var);
+      line "    ocamlcc_embedded_value %s;\n" (name u_var);
+      emit_body out ctx handlers (indent + 4) (Assign u_var) body;
+      line "    (void)%s;\n" (name u_var);
+      line "}\n";
+      (match destination with
+      | Return -> line "return OCAMLCC_EMBEDDED_CONST_INT(0);\n"
+      | Assign id -> line "%s = OCAMLCC_EMBEDDED_CONST_INT(0);\n" (name id))
+  | For (var, start, stop, dir, body) ->
+      let s_lbl = fresh_label ctx "for_s" in
+      let e_lbl = fresh_label ctx "for_e" in
+      let i_lbl = fresh_label ctx "for_i" in
+      let u_var = Ident.create_local (fresh_label ctx "fbody") in
+      let cmp, step =
+        match dir with
+        | Asttypes.Upto -> "<=", "++" ^ i_lbl
+        | Asttypes.Downto -> ">=", "--" ^ i_lbl
+      in
+      line "{\n";
+      line "    int32_t %s = ocamlcc_embedded_to_int(%s);\n" s_lbl (atom start);
+      line "    int32_t %s = ocamlcc_embedded_to_int(%s);\n" e_lbl (atom stop);
+      line "    if (%s %s %s) {\n" s_lbl cmp e_lbl;
+      line "        for (int32_t %s = %s; ; %s) {\n" i_lbl s_lbl step;
+      line "            ocamlcc_embedded_value %s = ocamlcc_embedded_int((uint32_t)%s);\n" (name var) i_lbl;
+      line "            (void)%s;\n" (name var);
+      line "            ocamlcc_embedded_value %s;\n" (name u_var);
+      emit_body out ctx handlers (indent + 12) (Assign u_var) body;
+      line "            (void)%s;\n" (name u_var);
+      line "            if (%s == %s) break;\n" i_lbl e_lbl;
+      line "        }\n";
+      line "    }\n";
+      line "}\n";
+      (match destination with
+      | Return -> line "return OCAMLCC_EMBEDDED_CONST_INT(0);\n"
+      | Assign id -> line "%s = OCAMLCC_EMBEDDED_CONST_INT(0);\n" (name id))
   | If (condition, yes, no) ->
       let branch = emit_body out ctx handlers (indent + 4) destination in
       line "if (%s != ocamlcc_embedded_int(0)) {\n" (atom condition);
@@ -469,6 +564,9 @@ let rec emit_body out ctx handlers indent destination code =
               || Ident.Map.mem id ctx.global_mods
               || Ident.Map.mem id ctx.imported_fns) then
         line "ocamlcc_embedded_release(%s);\n" (name id);
+      rest next
+  | ReleaseMut (id, next) ->
+      line "ocamlcc_embedded_release(%s);\n" (name id);
       rest next
   | DropReuse (v, tok, next) ->
       if Ident.Map.mem v ctx.pool.values then
@@ -613,6 +711,7 @@ let emit ?(cmis = []) ~modname ~exported (program : Anf.program) =
     let pool = create_const_pool () in
     let imported_slots = load_imported_slots cmis in
     let extern_decls = Hashtbl.create 16 in
+    let max_fields = ref 0 in
     let all_functions, const_exports = functions pool program.code in
     if Ident.Set.is_empty roots && const_exports = [] then
       unsupported "unit with no exported functions";
@@ -649,6 +748,7 @@ let emit ?(cmis = []) ~modname ~exported (program : Anf.program) =
         extern_decls;
         global_mods = Ident.Map.empty;
         imported_fns = Ident.Map.empty;
+        max_fields;
         self_id = id;
         self_params = if is_loop then Some param_ids else None;
         next_label = ref 0;
@@ -678,6 +778,11 @@ let emit ?(cmis = []) ~modname ~exported (program : Anf.program) =
       | _ -> ()) const_exports;
     let source = Buffer.create (Buffer.length decls + Buffer.length bodies + 512) in
     Buffer.add_string source "#include \"ocamlcc_embedded.h\"\n";
+    if !max_fields > 0 then
+      Printf.bprintf source
+        "_Static_assert(OCAMLCC_EMBEDDED_MAX_FIELDS >= %d,\n\
+        \               \"OCAMLCC_EMBEDDED_MAX_FIELDS is too small for this module\");\n"
+        !max_fields;
     let sorted_externs =
       Hashtbl.fold (fun sym arity acc -> (sym, arity) :: acc) extern_decls []
       |> List.sort (fun (a, _) (b, _) -> String.compare a b)

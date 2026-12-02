@@ -24,10 +24,18 @@ external not : bool -> bool = "%boolnot"
 external compare : int -> int -> int = "%compare"
 external ( <= ) : int -> int -> bool = "%leint"
 external array_get : 'a array -> int -> 'a = "%array_safe_get"
+external array_set : 'a array -> int -> 'a -> unit = "%array_safe_set"
+external array_make : int -> 'a -> 'a array = "caml_array_make"
 external array_len : 'a array -> int = "%array_length"
 external string_get : string -> int -> char = "%string_safe_get"
 external string_len : string -> int = "%string_length"
+external bytes_create : int -> bytes = "caml_create_bytes"
+external bytes_set : bytes -> int -> char -> unit = "%bytes_safe_set"
+external bytes_get : bytes -> int -> char = "%bytes_safe_get"
+external bytes_len : bytes -> int = "%bytes_length"
 external char_code : char -> int = "%identity"
+external char_of_int : int -> char = "%identity"
+external ( < ) : int -> int -> bool = "%ltint"
 
 let keymap = [| Set 4; Set 5; Range (10, 25); Idle |]
 let device_name = "rp2040-kb"
@@ -66,3 +74,32 @@ let rec sum_chain xs acc =
   match xs with
   | Nil -> acc
   | Cons (x, tl) -> sum_chain tl (acc + x)
+
+type counter = { mutable count : int; limit : int }
+type 'a ref = { mutable contents : 'a }
+
+let make_counter limit = { count = 0; limit }
+
+let bump_counter c =
+  if c.count < c.limit then c.count <- c.count + 1;
+  c.count
+
+let array_loop_sum n =
+  let a = array_make 4 10 in
+  let acc = { contents = 0 } in
+  for i = 0 to n do
+    array_set a i (array_get a i + i);
+    acc.contents <- acc.contents + array_get a i
+  done;
+  acc.contents
+
+let hid_packet_checksum mods k0 k1 =
+  let b = bytes_create 8 in
+  bytes_set b 0 (char_of_int mods);
+  bytes_set b 2 (char_of_int k0);
+  bytes_set b 3 (char_of_int k1);
+  char_code (bytes_get b 0)
+  + char_code (bytes_get b 1)
+  + char_code (bytes_get b 2)
+  + char_code (bytes_get b 3)
+  + bytes_len b

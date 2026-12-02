@@ -115,6 +115,31 @@ int main(void)
         return 1;
     }
 
+    /* Mutable record fields, refs, mutable arrays, bytes, and for-loops */
+    ocamlcc_embedded_value ctr = ocamlcc_embedded_Features_make_5fcounter(ocamlcc_embedded_int(2));
+    ocamlcc_embedded_retain(ctr);
+    if (!check_int("bump 1", ocamlcc_embedded_Features_bump_5fcounter(ctr), 1))
+        return 1;
+    ocamlcc_embedded_retain(ctr);
+    if (!check_int("bump 2", ocamlcc_embedded_Features_bump_5fcounter(ctr), 2))
+        return 1;
+    if (!check_int("bump 3 (clamped)", ocamlcc_embedded_Features_bump_5fcounter(ctr), 2))
+        return 1;
+    if (!check_int("array_loop_sum(3)",
+                   ocamlcc_embedded_Features_array_5floop_5fsum(ocamlcc_embedded_int(3)),
+                   46))
+        return 1;
+    if (!check_int("hid_packet_checksum",
+                   ocamlcc_embedded_Features_hid_5fpacket_5fchecksum(
+                       ocamlcc_embedded_int(2), ocamlcc_embedded_int(4), ocamlcc_embedded_int(5)),
+                   19))
+        return 1;
+    if (ocamlcc_embedded_measure().live != 0) {
+        fprintf(stderr, "FAIL live after mutable tests=%u expected 0\n",
+                ocamlcc_embedded_measure().live);
+        return 1;
+    }
+
     printf("Features probe PASS live=0 peak=%u\n", ocamlcc_embedded_measure().peak);
     return 0;
 }

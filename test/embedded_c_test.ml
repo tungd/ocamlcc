@@ -170,6 +170,41 @@ let () =
       failwith "expected extern declaration for Keycode.code_of";
     if not (contains ~needle:"extern ocamlcc_embedded_value ocamlcc_embedded_Keycode_default_5fkey(void);" km_out.source) then
       failwith "expected extern declaration for Keycode.default_key");
+  (* Mutable state: mutable record fields, ref, mutable arrays, bytes, and for/while loops *)
+  let mut_out = expect_success {|
+    type counter = { mutable count : int; limit : int }
+    type 'a ref = { mutable contents : 'a }
+    external ( + ) : int -> int -> int = "%addint"
+    external ( < ) : int -> int -> bool = "%ltint"
+    external array_get : 'a array -> int -> 'a = "%array_safe_get"
+    external array_set : 'a array -> int -> 'a -> unit = "%array_safe_set"
+    external bytes_create : int -> bytes = "caml_create_bytes"
+    external bytes_set : bytes -> int -> char -> unit = "%bytes_safe_set"
+    external bytes_get : bytes -> int -> char = "%bytes_safe_get"
+    external bytes_len : bytes -> int = "%bytes_length"
+    external char_of_int : int -> char = "%identity"
+    external int_of_char : char -> int = "%identity"
+    let bump c =
+      if c.count < c.limit then c.count <- c.count + 1;
+      c.count
+    let make_counter limit = { count = 0; limit }
+    let sum_array n =
+      let a = [| 1; 2; 3; 4 |] in
+      let acc = { contents = 0 } in
+      for i = 0 to n do
+        array_set a i (array_get a i + 1);
+        acc.contents <- acc.contents + array_get a i
+      done;
+      acc.contents
+    let build_hid_report mods k0 k1 =
+      let b = bytes_create 8 in
+      bytes_set b 0 (char_of_int mods);
+      bytes_set b 2 (char_of_int k0);
+      bytes_set b 3 (char_of_int k1);
+      int_of_char (bytes_get b 0) + int_of_char (bytes_get b 2) + int_of_char (bytes_get b 3) + bytes_len b
+  |} in
+  if not (contains ~needle:"_Static_assert(OCAMLCC_EMBEDDED_MAX_FIELDS >=" mut_out.source) then
+    failwith "expected _Static_assert for OCAMLCC_EMBEDDED_MAX_FIELDS";
   (* Determinism: repeated compilation produces identical C and header *)
   let det1 = expect_success "external ( + ) : int -> int -> int = \"%addint\" let f x = x + 1" in
   let det2 = expect_success "external ( + ) : int -> int -> int = \"%addint\" let f x = x + 1" in

@@ -202,15 +202,34 @@ unsigned ocamlcc_embedded_byte_length(ocamlcc_embedded_value value);
 const uint8_t *ocamlcc_embedded_bytes_ptr(ocamlcc_embedded_value value);
 ocamlcc_embedded_value ocamlcc_embedded_field(ocamlcc_embedded_value owner, unsigned field);
 ocamlcc_embedded_value ocamlcc_embedded_field_owned(ocamlcc_embedded_value owner, unsigned field);
+ocamlcc_embedded_value ocamlcc_embedded_set_field(
+    ocamlcc_embedded_value owner,
+    unsigned field,
+    ocamlcc_embedded_value val);
+ocamlcc_embedded_value ocamlcc_embedded_offset_ref(ocamlcc_embedded_value r, int32_t delta);
 ocamlcc_embedded_value ocamlcc_embedded_array_length(ocamlcc_embedded_value arr);
+ocamlcc_embedded_value ocamlcc_embedded_array_make(
+    ocamlcc_embedded_value len,
+    ocamlcc_embedded_value init);
 ocamlcc_embedded_value ocamlcc_embedded_array_get(
     ocamlcc_embedded_value arr,
     ocamlcc_embedded_value idx,
+    bool checked);
+ocamlcc_embedded_value ocamlcc_embedded_array_set(
+    ocamlcc_embedded_value arr,
+    ocamlcc_embedded_value idx,
+    ocamlcc_embedded_value val,
     bool checked);
 ocamlcc_embedded_value ocamlcc_embedded_string_length(ocamlcc_embedded_value s);
 ocamlcc_embedded_value ocamlcc_embedded_string_get(
     ocamlcc_embedded_value s,
     ocamlcc_embedded_value idx,
+    bool checked);
+ocamlcc_embedded_value ocamlcc_embedded_bytes_create(ocamlcc_embedded_value len);
+ocamlcc_embedded_value ocamlcc_embedded_bytes_set(
+    ocamlcc_embedded_value b,
+    ocamlcc_embedded_value idx,
+    ocamlcc_embedded_value ch,
     bool checked);
 void ocamlcc_embedded_retain(ocamlcc_embedded_value value);
 void ocamlcc_embedded_release(ocamlcc_embedded_value value);
