@@ -150,6 +150,31 @@ static inline ocamlcc_embedded_value ocamlcc_embedded_isout(ocamlcc_embedded_val
 #define OCAMLCC_EMBEDDED_MAX_FIELDS 4
 #endif
 
+#define OCAMLCC_EMBEDDED_MAX_BYTES \
+    ((uint32_t)(OCAMLCC_EMBEDDED_MAX_FIELDS * sizeof(ocamlcc_embedded_value)))
+
+typedef struct {
+    const uint8_t *data;
+    uint32_t len;
+} ocamlcc_embedded_bytes_view;
+
+typedef struct {
+    uint8_t *data;
+    uint32_t cap;
+    uint32_t len;
+} ocamlcc_embedded_bytes_buf;
+
+typedef struct {
+    const int32_t *data;
+    uint32_t len;
+} ocamlcc_embedded_int_array_view;
+
+typedef struct {
+    int32_t *data;
+    uint32_t cap;
+    uint32_t len;
+} ocamlcc_embedded_int_array_buf;
+
 #define OCAMLCC_EMBEDDED_REFS_IMMORTAL 0xffffu
 #define OCAMLCC_EMBEDDED_TAG_STRING    252u
 #define OCAMLCC_EMBEDDED_TAG_CLOSURE   247u
@@ -241,6 +266,14 @@ ocamlcc_embedded_value ocamlcc_embedded_bytes_set(
     ocamlcc_embedded_value idx,
     ocamlcc_embedded_value ch,
     bool checked);
+ocamlcc_embedded_value ocamlcc_embedded_bytes_of_slice(const uint8_t *data, uint32_t len);
+ocamlcc_embedded_status ocamlcc_embedded_bytes_copy_out(
+    ocamlcc_embedded_value value,
+    ocamlcc_embedded_bytes_buf *out);
+ocamlcc_embedded_value ocamlcc_embedded_int_array_of_slice(const int32_t *data, uint32_t len);
+ocamlcc_embedded_status ocamlcc_embedded_int_array_copy_out(
+    ocamlcc_embedded_value value,
+    ocamlcc_embedded_int_array_buf *out);
 ocamlcc_embedded_value ocamlcc_embedded_closure(
     ocamlcc_embedded_closure_fn fn,
     unsigned arity,

@@ -66,6 +66,17 @@ PY
     "$out/keycode_generated.c" "$out/keymap_generated.c" -o "$out/multimod_probe"
 "$out/multimod_probe"
 
+"$compiler" compile-mli --nostdlib --nopervasives "$source/hid.mli" -o "$out/hid.cmi"
+"$compiler" compile-embedded -I "$out" "$source/hid.ml" -o "$out/hid_generated.c" \
+    --emit-header "$out/hid_generated.h"
+"$compiler" bindgen --embedded --generated-header hid_generated.h \
+    "$source/hid.mli" -o "$out/hid_typed.h" --shim "$out/hid_typed.c"
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -I"$runtime" -I"$out" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    "$source/hid_probe.c" "$out/hid_typed.c" "$runtime/ocamlcc_embedded.c" \
+    "$out/hid_generated.c" -o "$out/hid_probe"
+"$out/hid_probe"
+
 unsupported=$(mktemp -d "$out/unsupported.XXXXXX")
 trap 'rm -rf "$unsupported"' EXIT
 printf 'let run () = 1.5\n' > "$unsupported/rejected.ml"

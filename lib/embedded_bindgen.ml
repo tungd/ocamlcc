@@ -32,6 +32,9 @@ and c_type =
   | CT_unit
   | CT_int
   | CT_bool
+  | CT_char
+  | CT_bytes
+  | CT_int_array
   | CT_option of c_type
   | CT_tuple of c_type list
   | CT_record of record_info
@@ -69,6 +72,9 @@ let rec type_slug = function
   | CT_unit -> "unit"
   | CT_int -> "int32"
   | CT_bool -> "bool"
+  | CT_char -> "char"
+  | CT_bytes -> "bytes"
+  | CT_int_array -> "int_array"
   | CT_option t -> "opt_" ^ type_slug t
   | CT_tuple ts -> "tuple_" ^ String.concat "_" (List.map type_slug ts)
   | CT_record r -> r.ri_cname
@@ -79,14 +85,23 @@ let c_type_name ~mod_prefix = function
   | CT_unit -> "void"
   | CT_int -> "int32_t"
   | CT_bool -> "bool"
+  | CT_char -> "uint8_t"
+  | CT_bytes -> "ocamlcc_embedded_bytes_view"
+  | CT_int_array -> "ocamlcc_embedded_int_array_view"
   | CT_option t -> mod_prefix ^ "_opt_" ^ type_slug t
   | CT_tuple ts -> mod_prefix ^ "_tuple_" ^ String.concat "_" (List.map type_slug ts)
   | CT_record r -> r.ri_cname
   | CT_variant v -> v.vi_cname
   | CT_opaque s -> s
 
+let c_out_type_name ~mod_prefix = function
+  | CT_bytes -> "ocamlcc_embedded_bytes_buf"
+  | CT_int_array -> "ocamlcc_embedded_int_array_buf"
+  | t -> c_type_name ~mod_prefix t
+
 let rec slots_for_input = function
-  | CT_unit | CT_int | CT_bool | CT_opaque _ -> 0
+  | CT_unit | CT_int | CT_bool | CT_char | CT_opaque _ -> 0
+  | CT_bytes | CT_int_array -> 1
   | CT_option t -> 1 + slots_for_input t
   | CT_tuple ts -> 1 + List.fold_left (fun acc t -> acc + slots_for_input t) 0 ts
   | CT_record r ->
@@ -103,8 +118,8 @@ let rec slots_for_input = function
           max acc n) 0 v.vi_ctors
 
 let rec slots_for_output = function
-  | CT_unit | CT_int | CT_bool -> 0
-  | CT_opaque _ -> 1
+  | CT_unit | CT_int | CT_bool | CT_char -> 0
+  | CT_opaque _ | CT_bytes | CT_int_array -> 1
   | CT_option t -> 1 + slots_for_output t
   | CT_tuple ts -> 1 + List.fold_left (fun acc t -> acc + slots_for_output t) 0 ts
   | CT_record r ->
@@ -168,6 +183,16 @@ let convert_type ~mod_prefix env ty =
         if Path.same path Predef.path_unit && args = [] then CT_unit
         else if Path.same path Predef.path_int && args = [] then CT_int
         else if Path.same path Predef.path_bool && args = [] then CT_bool
+        else if Path.same path Predef.path_char && args = [] then CT_char
+        else if (Path.same path Predef.path_string || Path.same path Predef.path_bytes) && args = [] then
+          CT_bytes
+        else if Path.same path Predef.path_array then (
+          match args with
+          | [ inner ] ->
+              (match go inner with
+              | CT_int -> CT_int_array
+              | _ -> failwith "embedded bindgen only supports int array")
+          | _ -> failwith "invalid array type in embedded bindgen")
         else if Path.same path Predef.path_option then (
           match args with
           | [ inner ] ->
@@ -287,7 +312,7 @@ let emit_decl ~mod_prefix buf =
         p "    } payload;\n";
         p "} %s;\n\n" v.vi_cname
       end
-  | CT_unit | CT_int | CT_bool -> ()
+  | CT_unit | CT_int | CT_bool | CT_char | CT_bytes | CT_int_array -> ()
 
 let fn_signature ~mod_prefix ef =
   let cname = mod_prefix ^ "_" ^ sanitize_c ef.ef_name in
@@ -299,7 +324,7 @@ let fn_signature ~mod_prefix ef =
           Printf.sprintf "%s arg%d" (c_type_name ~mod_prefix t) (i + 1)) rest_params in
         let out_param = match extra_opt with
           | None | Some CT_unit -> []
-          | Some extra -> [ Printf.sprintf "%s *out" (c_type_name ~mod_prefix extra) ]
+          | Some extra -> [ Printf.sprintf "%s *out" (c_out_type_name ~mod_prefix extra) ]
         in
         (Printf.sprintf "%s *handle" h) :: (c_rest @ out_param)
     | None ->
@@ -313,7 +338,7 @@ let fn_signature ~mod_prefix ef =
         let out_param =
           match ef.ef_ret with
           | CT_unit -> []
-          | t -> [ Printf.sprintf "%s *out" (c_type_name ~mod_prefix t) ]
+          | t -> [ Printf.sprintf "%s *out" (c_out_type_name ~mod_prefix t) ]
         in
         c_params @ out_param
   in
@@ -323,9 +348,18 @@ let fn_signature ~mod_prefix ef =
 let emit_validate_input buf expr ct =
   let p fmt = Printf.bprintf buf fmt in
   let rec go expr = function
-    | CT_unit | CT_bool -> ()
+    | CT_unit | CT_bool | CT_char -> ()
     | CT_int ->
         p "    if (!ocamlcc_embedded_fits_int(%s)) return OCAMLCC_EMBEDDED_ERR_RANGE;\n" expr
+    | CT_bytes ->
+        p "    if (%s.len > 0 && %s.data == NULL) return OCAMLCC_EMBEDDED_ERR_NULL;\n" expr expr;
+        p "    if (%s.len > OCAMLCC_EMBEDDED_MAX_BYTES) return OCAMLCC_EMBEDDED_ERR_RANGE;\n" expr
+    | CT_int_array ->
+        p "    if (%s.len > 0 && %s.data == NULL) return OCAMLCC_EMBEDDED_ERR_NULL;\n" expr expr;
+        p "    if (%s.len > OCAMLCC_EMBEDDED_MAX_FIELDS) return OCAMLCC_EMBEDDED_ERR_RANGE;\n" expr;
+        p "    for (uint32_t _ai = 0; _ai < %s.len; ++_ai) {\n" expr;
+        p "        if (!ocamlcc_embedded_fits_int(%s.data[_ai])) return OCAMLCC_EMBEDDED_ERR_RANGE;\n" expr;
+        p "    }\n"
     | CT_opaque _ ->
         p "    if (%s == NULL) return OCAMLCC_EMBEDDED_ERR_NULL;\n" expr
     | CT_option t ->
@@ -356,6 +390,17 @@ let emit_to_ocaml buf fresh expr ct =
     | CT_unit -> "ocamlcc_embedded_int(0)"
     | CT_int -> Printf.sprintf "ocamlcc_embedded_int((uint32_t)%s)" expr
     | CT_bool -> Printf.sprintf "ocamlcc_embedded_int(%s ? 1u : 0u)" expr
+    | CT_char -> Printf.sprintf "ocamlcc_embedded_int((uint32_t)%s)" expr
+    | CT_bytes ->
+        let v = fresh "bytes" in
+        p "    ocamlcc_embedded_value %s = ocamlcc_embedded_bytes_of_slice(%s.data, %s.len);\n"
+          v expr expr;
+        v
+    | CT_int_array ->
+        let v = fresh "arr" in
+        p "    ocamlcc_embedded_value %s = ocamlcc_embedded_int_array_of_slice(%s.data, %s.len);\n"
+          v expr expr;
+        v
     | CT_opaque _ ->
         let v = fresh "h" in
         p "    ocamlcc_embedded_value %s = (ocamlcc_embedded_value)%s;\n" v expr;
@@ -408,12 +453,21 @@ let emit_to_ocaml buf fresh expr ct =
   in
   go expr ct
 
-let emit_from_ocaml ~mod_prefix buf fresh val_expr dst_expr ct =
+let emit_from_ocaml ~mod_prefix ~cleanup buf fresh val_expr dst_expr ct =
   let p fmt = Printf.bprintf buf fmt in
   let rec go v dst = function
     | CT_unit -> ()
     | CT_int -> p "    %s = ocamlcc_embedded_to_int(%s);\n" dst v
     | CT_bool -> p "    %s = ocamlcc_embedded_to_int(%s) != 0;\n" dst v
+    | CT_char -> p "    %s = (uint8_t)ocamlcc_embedded_to_int(%s);\n" dst v
+    | CT_bytes ->
+        let st = fresh "st" in
+        p "    ocamlcc_embedded_status %s = ocamlcc_embedded_bytes_copy_out(%s, &(%s));\n" st v dst;
+        p "    if (%s != OCAMLCC_EMBEDDED_OK) { %s return %s; }\n" st cleanup st
+    | CT_int_array ->
+        let st = fresh "st" in
+        p "    ocamlcc_embedded_status %s = ocamlcc_embedded_int_array_copy_out(%s, &(%s));\n" st v dst;
+        p "    if (%s != OCAMLCC_EMBEDDED_OK) { %s return %s; }\n" st cleanup st
     | CT_opaque cname ->
         p "    ocamlcc_embedded_retain(%s);\n" v;
         p "    %s = (%s)%s;\n" dst cname v
@@ -551,18 +605,19 @@ let generate ?ast ?(include_dirs = []) ?header_include ?generated_header ~filena
                 | Some extra ->
                     cp "    ocamlcc_embedded_value _next = ocamlcc_embedded_field(_res, 0);\n";
                     cp "    ocamlcc_embedded_retain(_next);\n";
+                    let cleanup = Printf.sprintf "ocamlcc_embedded_release(_res); *handle = (%s)_next;" h in
                     (match extra with
                     | CT_unit -> ()
                     | CT_tuple rest_ts ->
                         List.iteri (fun i t ->
                           let fv = fresh "outf" in
                           cp "    ocamlcc_embedded_value %s = ocamlcc_embedded_field(_res, %d);\n" fv (i + 1);
-                          emit_from_ocaml ~mod_prefix cbuf fresh fv (Printf.sprintf "out->f%d" i) t)
+                          emit_from_ocaml ~mod_prefix ~cleanup cbuf fresh fv (Printf.sprintf "out->f%d" i) t)
                           rest_ts
                     | single ->
                         let fv = fresh "outv" in
                         cp "    ocamlcc_embedded_value %s = ocamlcc_embedded_field(_res, 1);\n" fv;
-                        emit_from_ocaml ~mod_prefix cbuf fresh fv "(*out)" single);
+                        emit_from_ocaml ~mod_prefix ~cleanup cbuf fresh fv "(*out)" single);
                     cp "    ocamlcc_embedded_release(_res);\n";
                     cp "    *handle = (%s)_next;\n" h);
                 cp "    return OCAMLCC_EMBEDDED_OK;\n}\n\n"
@@ -594,7 +649,8 @@ let generate ?ast ?(include_dirs = []) ?header_include ?generated_header ~filena
                 | CT_opaque cname ->
                     cp "    *out = (%s)_res;\n" cname
                 | ret ->
-                    emit_from_ocaml ~mod_prefix cbuf fresh "_res" "(*out)" ret;
+                    emit_from_ocaml ~mod_prefix ~cleanup:"ocamlcc_embedded_release(_res);"
+                      cbuf fresh "_res" "(*out)" ret;
                     cp "    ocamlcc_embedded_release(_res);\n");
                 cp "    return OCAMLCC_EMBEDDED_OK;\n}\n\n") fns;
 

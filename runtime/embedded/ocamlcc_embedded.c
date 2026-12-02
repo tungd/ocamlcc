@@ -342,6 +342,62 @@ ocamlcc_embedded_value ocamlcc_embedded_bytes_set(
     return ocamlcc_embedded_int(0);
 }
 
+ocamlcc_embedded_value ocamlcc_embedded_bytes_of_slice(const uint8_t *data, uint32_t len)
+{
+    if ((len > 0 && data == NULL) || len > OCAMLCC_EMBEDDED_MAX_BYTES)
+        __builtin_trap();
+    ocamlcc_embedded_value b = ocamlcc_embedded_bytes_create(ocamlcc_embedded_int(len));
+    if (len > 0) {
+        struct block *block = owned_block(b);
+        memcpy(block->fields, data, len);
+    }
+    return b;
+}
+
+ocamlcc_embedded_status ocamlcc_embedded_bytes_copy_out(
+    ocamlcc_embedded_value value,
+    ocamlcc_embedded_bytes_buf *out)
+{
+    if (out == NULL)
+        return OCAMLCC_EMBEDDED_ERR_NULL;
+    unsigned len = ocamlcc_embedded_byte_length(value);
+    if (len > 0 && out->data == NULL)
+        return OCAMLCC_EMBEDDED_ERR_NULL;
+    if (len > out->cap)
+        return OCAMLCC_EMBEDDED_ERR_RANGE;
+    if (len > 0)
+        memcpy(out->data, ocamlcc_embedded_bytes_ptr(value), len);
+    out->len = len;
+    return OCAMLCC_EMBEDDED_OK;
+}
+
+ocamlcc_embedded_value ocamlcc_embedded_int_array_of_slice(const int32_t *data, uint32_t len)
+{
+    if ((len > 0 && data == NULL) || len > OCAMLCC_EMBEDDED_MAX_FIELDS)
+        __builtin_trap();
+    ocamlcc_embedded_value elems[OCAMLCC_EMBEDDED_MAX_FIELDS];
+    for (uint32_t i = 0; i < len; ++i)
+        elems[i] = ocamlcc_embedded_int((uint32_t)data[i]);
+    return ocamlcc_embedded_block(len, elems);
+}
+
+ocamlcc_embedded_status ocamlcc_embedded_int_array_copy_out(
+    ocamlcc_embedded_value value,
+    ocamlcc_embedded_int_array_buf *out)
+{
+    if (out == NULL)
+        return OCAMLCC_EMBEDDED_ERR_NULL;
+    unsigned len = ocamlcc_embedded_block_length(value);
+    if (len > 0 && out->data == NULL)
+        return OCAMLCC_EMBEDDED_ERR_NULL;
+    if (len > out->cap)
+        return OCAMLCC_EMBEDDED_ERR_RANGE;
+    for (unsigned i = 0; i < len; ++i)
+        out->data[i] = ocamlcc_embedded_to_int(ocamlcc_embedded_field(value, i));
+    out->len = len;
+    return OCAMLCC_EMBEDDED_OK;
+}
+
 ocamlcc_embedded_value ocamlcc_embedded_closure(
     ocamlcc_embedded_closure_fn fn,
     unsigned arity,

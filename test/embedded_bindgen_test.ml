@@ -17,7 +17,7 @@ let () =
     val inspect : t -> reading
     val set_mode : mode -> int option -> int
   |} in
-  match
+  (match
     Embedded_bindgen.generate ~filename:"sensor.mli" ~modname:"Sensor" mli
   with
   | Error msg -> failwith msg
@@ -44,4 +44,35 @@ let () =
       if not (contains ~needle:"ocamlcc_embedded_Sensor_set_5fmode" shim_c) then
         failwith "expected shim to call escaped low-level symbol";
       if not (contains ~needle:"OCAMLCC_EMBEDDED_ERR_NULL" shim_c) then
-        failwith "expected null-pointer error code"
+        failwith "expected null-pointer error code");
+  (* String, bytes, char, and int array marshaling *)
+  let buf_mli = {|
+    val checksum : bytes -> int
+    val make_report : int -> int -> bytes [@@embedded.slots 1]
+    val sum_keys : int array -> int
+    val decode_keys : int -> int array [@@embedded.slots 1]
+    val upper_byte : char -> char
+  |} in
+  match
+    Embedded_bindgen.generate ~filename:"hid.mli" ~modname:"Hid" buf_mli
+  with
+  | Error msg -> failwith msg
+  | Ok { header; shim_c; exported_symbols } ->
+      List.iter (fun sym ->
+        if not (List.mem sym exported_symbols) then
+          failwith ("missing exported symbol: " ^ sym))
+        [ "hid_checksum"; "hid_make_report"; "hid_sum_keys"; "hid_decode_keys"; "hid_upper_byte" ];
+      if not (contains ~needle:"ocamlcc_embedded_bytes_view" header) then
+        failwith "expected ocamlcc_embedded_bytes_view in header";
+      if not (contains ~needle:"ocamlcc_embedded_bytes_buf *out" header) then
+        failwith "expected ocamlcc_embedded_bytes_buf *out in header";
+      if not (contains ~needle:"ocamlcc_embedded_int_array_view" header) then
+        failwith "expected ocamlcc_embedded_int_array_view in header";
+      if not (contains ~needle:"ocamlcc_embedded_int_array_buf *out" header) then
+        failwith "expected ocamlcc_embedded_int_array_buf *out in header";
+      if not (contains ~needle:"uint8_t" header) then
+        failwith "expected uint8_t for char in header";
+      if not (contains ~needle:"ocamlcc_embedded_bytes_of_slice" shim_c) then
+        failwith "expected ocamlcc_embedded_bytes_of_slice in shim";
+      if not (contains ~needle:"ocamlcc_embedded_int_array_of_slice" shim_c) then
+        failwith "expected ocamlcc_embedded_int_array_of_slice in shim"
