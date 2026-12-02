@@ -18,7 +18,10 @@ let exported_name modname id = prefix modname ^ "_" ^ fragment (Ident.name id)
 let rec atom : Anf.atom -> string = function
   | Var id -> name id
   | Unit -> "ocamlcc_embedded_int(0)"
-  | Int n -> Printf.sprintf "ocamlcc_embedded_int(UINT32_C(0x%lx))" (Int32.of_int n)
+  | Int n ->
+      if n < -1073741824 || n > 1073741823 then
+        unsupported "integer literal outside the signed 31-bit range";
+      Printf.sprintf "ocamlcc_embedded_int(UINT32_C(0x%lx))" (Int32.of_int n)
   | BorrowedField (slot, owner) ->
       Printf.sprintf "ocamlcc_embedded_field(%s, %d)" (atom owner) slot
   | _ -> unsupported "value"

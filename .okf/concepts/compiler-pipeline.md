@@ -274,6 +274,8 @@ An owned field projection retains its heap result before the compiler
 releases the parent. Immediate and borrowed projections read the slot
 directly. The host sanitizer probe returns an inner pair through a
 consuming projection and checks that only the pair remains live.
+Integer literals must be in the signed 31-bit range, from −1,073,741,824
+through 1,073,741,823. Arithmetic on tagged values wraps at that width.
 [Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library)
 
 # Self tail-calls

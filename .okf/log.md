@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-02 (codex/1) — Reject embedded integer literals outside the signed 31-bit range. The host compiler test checks both endpoints and rejects values that previously truncated. [Embedded C emission](/concepts/compiler-pipeline.md#embedded-c-emission)
+
 - 2026-12-02 (codex/1) — Retain owned heap field projections in embedded C. The host ASan/UBSan probe reads and releases the inner pair after its parent drops, ending with zero live objects. [Embedded C emission](/concepts/compiler-pipeline.md#embedded-c-emission)
 
 - 2026-12-02 (codex/1) — Add `occ compile-embedded` and package the embedded runtime sources. Run a stateful sensor library through 448 samples on each Cortex-M emulator, with zero live objects after teardown. Verify the embedded fixture with the hosted and self-hosted Stage 2 compilers. [Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library) · [Bootstrap verification](/concepts/self-hosting.md#embedded-c-verification)
