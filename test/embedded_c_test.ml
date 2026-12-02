@@ -124,6 +124,52 @@ let () =
     failwith "expected static const .rodata definitions in generated C";
   if not (contains ~needle:"OCAMLCC_EMBEDDED_CONST_PTR" const_out.source) then
     failwith "expected OCAMLCC_EMBEDDED_CONST_PTR in generated C";
+  (* Multi-module embedded compilation: Keycode (--emit-cmi) -> Keymap *)
+  let tmpdir = Filename.temp_file "embedded_mm" "" in
+  Sys.remove tmpdir;
+  Unix.mkdir tmpdir 0o700;
+  Fun.protect ~finally:(fun () ->
+    Array.iter (fun f -> Sys.remove (Filename.concat tmpdir f)) (Sys.readdir tmpdir);
+    Unix.rmdir tmpdir) (fun () ->
+    let kc_ml = Filename.concat tmpdir "keycode.ml" in
+    let km_ml = Filename.concat tmpdir "keymap.ml" in
+    Out_channel.with_open_text kc_ml (fun out ->
+      output_string out {|
+        type key = KC of int | MO of int | Trans
+        external ( + ) : int -> int -> int = "%addint"
+        let default_key = KC 4
+        let code_of k =
+          match k with
+          | KC c -> c
+          | MO l -> l + 100
+          | Trans -> 0
+      |});
+    Out_channel.with_open_text km_ml (fun out ->
+      output_string out {|
+        external ( + ) : int -> int -> int = "%addint"
+        let eval_default bonus = Keycode.code_of Keycode.default_key + bonus
+      |});
+    let kc_req = {
+      (Pipeline.Request.create ~filename:kc_ml ~modname:"Keycode") with
+      emit_cmi = true;
+      output_prefix = Some (Filename.concat tmpdir "keycode");
+    } in
+    (match Pipeline.compile_embedded_file kc_req with
+    | Ok _ -> ()
+    | Error msg -> failwith ("Keycode compile failed: " ^ msg));
+    let km_req = {
+      (Pipeline.Request.create ~filename:km_ml ~modname:"Keymap") with
+      include_dirs = [tmpdir];
+    } in
+    let km_out =
+      match Pipeline.compile_embedded_file km_req with
+      | Ok o -> o
+      | Error msg -> failwith ("Keymap compile failed: " ^ msg)
+    in
+    if not (contains ~needle:"extern ocamlcc_embedded_value ocamlcc_embedded_Keycode_code_5fof(" km_out.source) then
+      failwith "expected extern declaration for Keycode.code_of";
+    if not (contains ~needle:"extern ocamlcc_embedded_value ocamlcc_embedded_Keycode_default_5fkey(void);" km_out.source) then
+      failwith "expected extern declaration for Keycode.default_key");
   (* Determinism: repeated compilation produces identical C and header *)
   let det1 = expect_success "external ( + ) : int -> int -> int = \"%addint\" let f x = x + 1" in
   let det2 = expect_success "external ( + ) : int -> int -> int = \"%addint\" let f x = x + 1" in

@@ -16,7 +16,7 @@ let usage =
    \       occ compile [--target t] [-I dir] [--nostdlib] [--nopervasives] [--emit-cmi] \
    [--cmi-prefix p] [--mod] [--emit-opt] [--stdlib-dir dir] \
    [--debug|--release] [-g] [--inline-single-thread-rc] <file.ml> [-o <out.ssa>]\n\
-   \       occ compile-embedded [-I dir] [--emit-header h] <file.ml> [-o <out.c>]\n\
+   \       occ compile-embedded [-I dir] [--emit-cmi] [--cmi-prefix p] [--emit-header h] <file.ml> [-o <out.c>]\n\
    \       occ compile-mli [-I dir] [--nostdlib] [--nopervasives] \
    <file.mli> [-o <out.cmi>]\n\
    \       occ bindgen [--embedded] [--generated-header <gen.h>] [-I dir] [--nostdlib] [--nopervasives] \
@@ -274,8 +274,16 @@ let compile_embedded opts =
       Error "embedded C and header outputs must have different paths"
     else
       let modname = Pipeline.module_name_of_file filename in
+      let output_prefix =
+        match opts.cmi_prefix with
+        | Some p -> Some p
+        | None when opts.emit_cmi ->
+            Some (Filename.remove_extension (Option.value ~default:filename opts.out))
+        | None -> None
+      in
       let request = { (Pipeline.Request.create ~filename ~modname) with
-        include_dirs = opts.include_dirs; open_modules = opts.open_modules } in
+        include_dirs = opts.include_dirs; open_modules = opts.open_modules;
+        emit_cmi = opts.emit_cmi; output_prefix } in
       let* ast = prepare_source opts Ppx.parse_and_rewrite_impl Pprintast.structure filename in
       let* { Embedded_c.source; header } = Pipeline.compile_embedded_file ?ast request in
       Option.iter (fun path -> Sys_util.write_if_changed path header) opts.emit_header;

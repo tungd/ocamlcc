@@ -46,18 +46,19 @@ module Output = struct
   }
 end
 
-let lower_source ?ast ?input (request : Request.t) source =
+let lower_source ?ast ?input ?resolve_imports (request : Request.t) source =
   let open Sys_util.Result_syntax in
   let { Request.filename; modname; include_dirs; hidden_include_dirs; stdlib_dir; output_prefix;
         emit_cmi; nopervasives; nostdlib; no_alias_deps; nolabels; open_modules;
         mode; debug_info; imports; summaries; export_policy; _ } =
     request
   in
+  let resolve_imports = Option.value ~default:(Option.is_some summaries) resolve_imports in
   let optimize = Build_mode.optimize mode in
   let* implementation =
     Frontend.compile_unit ?ast ~include_dirs ~hidden_include_dirs ?output_prefix ~emit_cmi ~nopervasives
       ~nostdlib ~no_alias_deps ~nolabels ~open_modules
-      ~resolve_imports:(Option.is_some summaries) ?source_file:input ~filename ~modname source
+      ~resolve_imports ?source_file:input ~filename ~modname source
     |> Result.map_error (fun { Frontend.msg } -> msg)
   in
   let { Frontend.Implementation.lambda; cmis; nonsuspending_externals; _ } = implementation in
@@ -121,9 +122,9 @@ let compile_embedded_file ?ast (request : Request.t) =
   let request = { request with nostdlib = true; nopervasives = true;
     export_policy = Collect } in
   let* source = if Option.is_some ast then Ok "" else read_source request.filename in
-  let* _, anf, exported = lower_source ?ast request source in
+  let* implementation, anf, exported = lower_source ?ast ~resolve_imports:true request source in
   let anf, _, _ = Arc_pass.run_with_effects ~exported anf in
-  Embedded_c.emit ~modname:request.modname ~exported anf
+  Embedded_c.emit ~cmis:implementation.cmis ~modname:request.modname ~exported anf
 
 let compile_interface_file ?ast ?input (request : Request.t) =
   let open Sys_util.Result_syntax in

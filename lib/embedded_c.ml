@@ -13,7 +13,8 @@ let fragment identifier =
 
 let name id = "v_" ^ fragment (Ident.unique_name id)
 let prefix modname = "ocamlcc_embedded_" ^ fragment modname
-let exported_name modname id = prefix modname ^ "_" ^ fragment (Ident.name id)
+let exported_name_str modname val_name = prefix modname ^ "_" ^ fragment val_name
+let exported_name modname id = exported_name_str modname (Ident.name id)
 
 type const_pool = {
   mutable next_id : int;
@@ -23,6 +24,31 @@ type const_pool = {
 
 let create_const_pool () =
   { next_id = 0; defs = []; values = Ident.Map.empty }
+
+let rec arrow_arity ty =
+  match Types.get_desc ty with
+  | Types.Tarrow (_, _, res, _) -> 1 + arrow_arity res
+  | Types.Tpoly (t, _) -> arrow_arity t
+  | _ -> 0
+
+let load_imported_slots cmis =
+  let tbl = Hashtbl.create 32 in
+  List.iter (fun (mod_name, cmi_path) ->
+    let cmi = Cmi_format.read_cmi cmi_path in
+    let slot = ref 0 in
+    List.iter (function
+      | Types.Sig_value (id, vd, _) ->
+          (match vd.Types.val_kind with
+          | Types.Val_prim _ -> ()
+          | _ ->
+              let sym = exported_name_str mod_name (Ident.name id) in
+              let arity = arrow_arity vd.Types.val_type in
+              Hashtbl.replace tbl (mod_name, !slot) (sym, arity);
+              incr slot)
+      | Types.Sig_module _ | Types.Sig_typext _ | Types.Sig_class _ -> incr slot
+      | Types.Sig_type _ | Types.Sig_modtype _ | Types.Sig_class_type _ -> ())
+      cmi.Cmi_format.cmi_sign) cmis;
+  tbl
 
 let int_literal n =
   if n < -1073741824 || n > 1073741823 then
@@ -102,31 +128,55 @@ let rec const_item pool : Anf.const_item -> string = function
   | Var id | ModuleSlot (id, _) -> Ident.Map.find_opt id pool.values
   | _ -> None
 
-let rec atom pool : Anf.atom -> string = function
+type destination = Return | Assign of Ident.t
+
+type emit_ctx = {
+  pool : const_pool;
+  arities : int Ident.Map.t;
+  imported_slots : (string * int, string * int) Hashtbl.t;
+  extern_decls : (string, int) Hashtbl.t;
+  global_mods : string Ident.Map.t;
+  imported_fns : (string * int) Ident.Map.t;
+  self_id : Ident.t;
+  self_params : Ident.t list option;
+  next_label : int ref;
+}
+
+let record_extern ctx sym arity =
+  Hashtbl.replace ctx.extern_decls sym arity
+
+let rec atom ctx : Anf.atom -> string = function
   | Var id ->
-      (match Ident.Map.find_opt id pool.values with
+      (match Ident.Map.find_opt id ctx.pool.values with
       | Some expr -> expr
       | None -> name id)
   | ModuleSlot (id, _) ->
-      (match Ident.Map.find_opt id pool.values with
+      (match Ident.Map.find_opt id ctx.pool.values with
       | Some expr -> expr
       | None -> unsupported "module slot")
-  | Unit -> "ocamlcc_embedded_int(0)"
+  | Unit -> "OCAMLCC_EMBEDDED_CONST_INT(0)"
   | Int n -> int_literal n
   | Char c -> char_literal c
-  | String s -> emit_const_string pool s
+  | String s -> emit_const_string ctx.pool s
   | ConstBlock (tag, items) ->
-      let fields = List.map (const_item pool) items in
-      emit_const_block pool tag fields
+      let fields = List.map (const_item ctx.pool) items in
+      emit_const_block ctx.pool tag fields
+  | BorrowedField (slot, Var g) when Ident.Map.mem g ctx.global_mods ->
+      let mod_name = Ident.Map.find g ctx.global_mods in
+      (match Hashtbl.find_opt ctx.imported_slots (mod_name, slot) with
+      | Some (sym, 0) ->
+          record_extern ctx sym 0;
+          Printf.sprintf "%s()" sym
+      | _ -> unsupported "imported module slot")
   | BorrowedField (slot, owner) ->
-      Printf.sprintf "ocamlcc_embedded_field(%s, %d)" (atom pool owner) slot
+      Printf.sprintf "ocamlcc_embedded_field(%s, %d)" (atom ctx owner) slot
   | _ -> unsupported "value"
 
 let comparison : Lambda.integer_comparison -> string = function
   | Ceq -> "==" | Cne -> "!=" | Clt -> "<" | Cgt -> ">" | Cle -> "<=" | Cge -> ">="
 
-let computation pool arities : Anf.cexpr -> string =
-  let atom = atom pool in
+let computation ctx : Anf.cexpr -> string =
+  let atom = atom ctx in
   function
   | Atom value -> atom value
   | Binop (Add, a, b) -> Printf.sprintf "ocamlcc_embedded_add(%s, %s)" (atom a) (atom b)
@@ -192,19 +242,21 @@ let computation pool arities : Anf.cexpr -> string =
         Printf.sprintf
           "ocamlcc_embedded_alloc_reuse_tagged(%s, %s, %d, %d, (const ocamlcc_embedded_value[]){%s})"
           (name primary) fallback_expr tag (List.length fields) args
-  | App (Var id, args) when Ident.Map.find_opt id arities = Some (List.length args) ->
+  | App (Var id, args) when Ident.Map.find_opt id ctx.arities = Some (List.length args) ->
       Printf.sprintf "%s(%s)" (name id) (String.concat ", " (List.map atom args))
+  | App (Var id, args) when Ident.Map.mem id ctx.imported_fns ->
+      let sym, arity = Ident.Map.find id ctx.imported_fns in
+      if List.length args <> arity then unsupported "partial or over-applied imported call";
+      record_extern ctx sym arity;
+      Printf.sprintf "%s(%s)" sym (String.concat ", " (List.map atom args))
+  | App (BorrowedField (slot, Var g), args) when Ident.Map.mem g ctx.global_mods ->
+      let mod_name = Ident.Map.find g ctx.global_mods in
+      (match Hashtbl.find_opt ctx.imported_slots (mod_name, slot) with
+      | Some (sym, arity) when List.length args = arity ->
+          record_extern ctx sym arity;
+          Printf.sprintf "%s(%s)" sym (String.concat ", " (List.map atom args))
+      | _ -> unsupported "imported module call")
   | _ -> unsupported "computation"
-
-type destination = Return | Assign of Ident.t
-
-type emit_ctx = {
-  pool : const_pool;
-  arities : int Ident.Map.t;
-  self_id : Ident.t;
-  self_params : Ident.t list option;
-  next_label : int ref;
-}
 
 let rec is_tail_return res = function
   | Anf.Halt (Anf.Var v) -> Ident.same res v
@@ -217,7 +269,8 @@ let rec has_self_recur self_id : Anf.aexpr -> bool = function
   | Let (res, App (Var target, _), tail)
     when Ident.same target self_id && is_tail_return res tail -> true
   | Let (_, _, next) | Retain (_, next) | Release (_, next)
-  | DropReuse (_, _, next) | FreeReuse (_, next) -> has_self_recur self_id next
+  | DropReuse (_, _, next) | FreeReuse (_, next)
+  | ShadowPush (_, _, _, next) | ShadowPop (_, _, next) -> has_self_recur self_id next
   | LetJoin (_, rhs, next) -> has_self_recur self_id rhs || has_self_recur self_id next
   | If (_, y, n) -> has_self_recur self_id y || has_self_recur self_id n
   | Switch (_, { consts; blocks; fail; _ }) ->
@@ -236,8 +289,8 @@ let fresh_label ctx prefix =
 let rec emit_body out ctx handlers indent destination code =
   let line fmt = Buffer.add_string out (String.make indent ' '); Printf.bprintf out fmt in
   let rest = emit_body out ctx handlers indent destination in
-  let atom = atom ctx.pool in
-  let computation arities c = computation ctx.pool arities c in
+  let atom = atom ctx in
+  let computation c = computation ctx c in
   let emit_switch_cases scrut_expr arms default_fn =
     line "switch (%s) {\n" scrut_expr;
     List.iter (fun (tag, arm) ->
@@ -257,9 +310,26 @@ let rec emit_body out ctx handlers indent destination code =
       | Return -> line "return %s;\n" (atom value)
       | Assign id -> line "%s = %s;\n" (name id) (atom value))
   | Let (_, PollFinalizers, next)
-  | CheckExn (_, _, next) ->
-      (* The embedded profile has no finalizer registry or exceptions; traps replace raises. *)
+  | Let (_, ImportDependency _, next)
+  | CheckExn (_, _, next)
+  | ShadowPush (_, _, _, next)
+  | ShadowPop (_, _, next) ->
+      (* The embedded profile has no finalizer registry, fibers, or exceptions; traps replace raises. *)
       rest next
+  | Let (g, GetGlobal mod_name, next) ->
+      let ctx' = { ctx with global_mods = Ident.Map.add g mod_name ctx.global_mods } in
+      emit_body out ctx' handlers indent destination next
+  | Let (id, Field (slot, _, Var g), next) when Ident.Map.mem g ctx.global_mods ->
+      let mod_name = Ident.Map.find g ctx.global_mods in
+      (match Hashtbl.find_opt ctx.imported_slots (mod_name, slot) with
+      | Some (sym, 0) ->
+          record_extern ctx sym 0;
+          line "ocamlcc_embedded_value %s = %s();\n" (name id) sym;
+          rest next
+      | Some (sym, arity) ->
+          let ctx' = { ctx with imported_fns = Ident.Map.add id (sym, arity) ctx.imported_fns } in
+          emit_body out ctx' handlers indent destination next
+      | None -> unsupported "imported module slot")
   | Let (_, Recur (self_opt, args), _) ->
       let matches_self = match self_opt with
         | None -> true
@@ -286,7 +356,7 @@ let rec emit_body out ctx handlers indent destination code =
           line "continue;\n"
       | _ -> unsupported "non-tail or mismatched self-recursion")
   | Let (id, rhs, next) ->
-      line "ocamlcc_embedded_value %s = %s;\n" (name id) (computation ctx.arities rhs);
+      line "ocamlcc_embedded_value %s = %s;\n" (name id) (computation rhs);
       rest next
   | LetJoin (id, rhs, next) ->
       line "ocamlcc_embedded_value %s;\n" (name id);
@@ -389,11 +459,15 @@ let rec emit_body out ctx handlers indent destination code =
           List.iter2 (fun p tmp -> line "%s = %s;\n" (name p) tmp) params temps;
           line "goto %s;\n" sc_lbl)
   | Retain (id, next) ->
-      if not (Ident.Map.mem id ctx.pool.values) then
+      if not (Ident.Map.mem id ctx.pool.values
+              || Ident.Map.mem id ctx.global_mods
+              || Ident.Map.mem id ctx.imported_fns) then
         line "ocamlcc_embedded_retain(%s);\n" (name id);
       rest next
   | Release (id, next) ->
-      if not (Ident.Map.mem id ctx.pool.values) then
+      if not (Ident.Map.mem id ctx.pool.values
+              || Ident.Map.mem id ctx.global_mods
+              || Ident.Map.mem id ctx.imported_fns) then
         line "ocamlcc_embedded_release(%s);\n" (name id);
       rest next
   | DropReuse (v, tok, next) ->
@@ -510,6 +584,7 @@ let functions pool code =
         collect definitions aliases known next
     | Retain (id, next) | Release (id, next) when Ident.Set.mem id known ->
         collect definitions aliases known next
+    | Let (_, ImportDependency _, next)
     | CheckExn (_, _, next) | Let (_, PollFinalizers, next) ->
         collect definitions aliases known next
     | _ -> unsupported "module initializer"
@@ -531,11 +606,13 @@ let parameters names =
   | [] -> "void"
   | _ -> String.concat ", " (List.map (fun name -> "ocamlcc_embedded_value " ^ name) names)
 
-let emit ~modname ~exported (program : Anf.program) =
+let emit ?(cmis = []) ~modname ~exported (program : Anf.program) =
   try
     let roots = List.fold_left (fun roots (_, id) -> Ident.Set.add id roots)
         Ident.Set.empty exported in
     let pool = create_const_pool () in
+    let imported_slots = load_imported_slots cmis in
+    let extern_decls = Hashtbl.create 16 in
     let all_functions, const_exports = functions pool program.code in
     if Ident.Set.is_empty roots && const_exports = [] then
       unsupported "unit with no exported functions";
@@ -568,6 +645,10 @@ let emit ~modname ~exported (program : Anf.program) =
       let ctx = {
         pool;
         arities = body_arities;
+        imported_slots;
+        extern_decls;
+        global_mods = Ident.Map.empty;
+        imported_fns = Ident.Map.empty;
         self_id = id;
         self_params = if is_loop then Some param_ids else None;
         next_label = ref 0;
@@ -597,6 +678,14 @@ let emit ~modname ~exported (program : Anf.program) =
       | _ -> ()) const_exports;
     let source = Buffer.create (Buffer.length decls + Buffer.length bodies + 512) in
     Buffer.add_string source "#include \"ocamlcc_embedded.h\"\n";
+    let sorted_externs =
+      Hashtbl.fold (fun sym arity acc -> (sym, arity) :: acc) extern_decls []
+      |> List.sort (fun (a, _) (b, _) -> String.compare a b)
+    in
+    List.iter (fun (sym, arity) ->
+      let params = List.init arity (fun i -> "arg" ^ string_of_int i) in
+      Printf.bprintf source "extern ocamlcc_embedded_value %s(%s);\n"
+        sym (parameters params)) sorted_externs;
     List.iter (Buffer.add_string source) (List.rev pool.defs);
     Buffer.add_buffer source decls;
     Buffer.add_buffer source bodies;
