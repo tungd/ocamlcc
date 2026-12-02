@@ -47,6 +47,7 @@ static bool replay_filter(void)
         return false;
 
     enum { repeats = 32, samples = sizeof(trace) / sizeof(trace[0]) };
+    unsigned allocs_before = ocamlcc_embedded_measure().allocations;
     for (unsigned repeat = 0; repeat < repeats; ++repeat) {
         for (unsigned i = 0; i < samples; ++i) {
             if (!embedded_filter_step(&sensor, trace[i].sample, &active) ||
@@ -57,6 +58,12 @@ static bool replay_filter(void)
                 return false;
             }
         }
+    }
+    /* Each step reuses the state slot in place, allocating only the 2-tuple. */
+    if (ocamlcc_embedded_measure().allocations - allocs_before != repeats * samples) {
+        report("ARC probe FAIL reuse allocations=%u expected=%u\n",
+               ocamlcc_embedded_measure().allocations - allocs_before, repeats * samples);
+        return false;
     }
 
     embedded_filter_destroy(&sensor);
@@ -74,16 +81,16 @@ static bool replay_filter(void)
 
 static bool filter_capacity(void)
 {
-    /* Eight arena slots with two left for a replacement and its result. */
-    embedded_filter sensors[7] = {NULL};
-    for (unsigned i = 0; i < 6; ++i)
+    /* Eight arena slots with one left for the result tuple (state reuses in place). */
+    embedded_filter sensors[8] = {NULL};
+    for (unsigned i = 0; i < 7; ++i)
         if (!embedded_filter_create(&sensors[i], 0, 10))
             return false;
     bool active = false;
-    if (embedded_filter_create(&sensors[6], 0, 10) || sensors[6] != NULL ||
+    if (embedded_filter_create(&sensors[7], 0, 10) || sensors[7] != NULL ||
         !embedded_filter_step(&sensors[0], 10, &active) || !active)
         return false;
-    for (unsigned i = 0; i < 6; ++i)
+    for (unsigned i = 0; i < 7; ++i)
         embedded_filter_destroy(&sensors[i]);
     return ocamlcc_embedded_measure().live == 0;
 }

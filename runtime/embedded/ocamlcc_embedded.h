@@ -40,6 +40,13 @@ extern "C" {
 
 bool ocamlcc_embedded_can_allocate(unsigned count);
 ocamlcc_embedded_value ocamlcc_embedded_block(unsigned count, const ocamlcc_embedded_value *fields);
+ocamlcc_embedded_value ocamlcc_embedded_drop_reuse(ocamlcc_embedded_value value);
+ocamlcc_embedded_value ocamlcc_embedded_alloc_reuse(
+    ocamlcc_embedded_value primary,
+    ocamlcc_embedded_value fallback,
+    unsigned count,
+    const ocamlcc_embedded_value *fields);
+void ocamlcc_embedded_free_reuse(ocamlcc_embedded_value token);
 ocamlcc_embedded_value ocamlcc_embedded_field(ocamlcc_embedded_value owner, unsigned field);
 ocamlcc_embedded_value ocamlcc_embedded_field_owned(ocamlcc_embedded_value owner, unsigned field);
 void ocamlcc_embedded_retain(ocamlcc_embedded_value value);

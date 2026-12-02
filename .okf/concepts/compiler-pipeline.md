@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: antigravity/1
-  at: 2026-12-02T06:13:00Z
+  at: 2026-12-02T06:20:00Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -278,6 +278,10 @@ Integer literals must be in the signed 31-bit range, from −1,073,741,824
 through 1,073,741,823. Arithmetic on tagged values wraps at that width.
 The embedded runtime validates that every heap pointer falls within the
 arena bounds and aligns to a block slot before dereferencing its refcount.
+Perceus in-place reuse (`DropReuse`, `AllocReuse`, `FreeReuse`) lowers to
+`ocamlcc_embedded_drop_reuse`, `ocamlcc_embedded_alloc_reuse`, and
+`ocamlcc_embedded_free_reuse`, reusing unique slots in place without
+consuming additional arena capacity.
 [Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library)
 
 # Self tail-calls

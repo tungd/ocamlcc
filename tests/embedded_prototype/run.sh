@@ -18,6 +18,7 @@ for unit in score filter projection; do
 done
 
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -I"$source" -I"$runtime" -I"$out" \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
     "$source/probe.c" "$source/filter.c" "$runtime/ocamlcc_embedded.c" \
     "$out/score_generated.c" "$out/filter_generated.c" -o "$out/probe"
 "$out/probe"

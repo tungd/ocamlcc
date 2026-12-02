@@ -89,6 +89,58 @@ void ocamlcc_embedded_release(ocamlcc_embedded_value value)
     }
 }
 
+ocamlcc_embedded_value ocamlcc_embedded_drop_reuse(ocamlcc_embedded_value value)
+{
+    if ((value & 1u) != 0)
+        return 0;
+    struct block *block = owned_block(value);
+    if (block->refs == 1) {
+        unsigned count = block->count;
+        block->count = 0;
+        for (unsigned field = 0; field < count; ++field)
+            ocamlcc_embedded_release(block->fields[field]);
+        return (ocamlcc_embedded_value)block;
+    }
+    --block->refs;
+    return 0;
+}
+
+void ocamlcc_embedded_free_reuse(ocamlcc_embedded_value token)
+{
+    if (token == 0)
+        return;
+    struct block *block = owned_block(token);
+    if (block->refs != 1 || block->count != 0)
+        __builtin_trap();
+    block->refs = 0;
+    --live;
+}
+
+ocamlcc_embedded_value ocamlcc_embedded_alloc_reuse(
+    ocamlcc_embedded_value primary,
+    ocamlcc_embedded_value fallback,
+    unsigned count,
+    const ocamlcc_embedded_value *fields)
+{
+    if (count == 0 || count > OCAMLCC_EMBEDDED_MAX_FIELDS)
+        __builtin_trap();
+    ocamlcc_embedded_value token = primary;
+    if (token != 0) {
+        ocamlcc_embedded_free_reuse(fallback);
+    } else if (fallback != 0) {
+        token = fallback;
+    } else {
+        return ocamlcc_embedded_block(count, fields);
+    }
+    struct block *block = owned_block(token);
+    if (block->refs != 1 || block->count != 0)
+        __builtin_trap();
+    block->count = count;
+    for (unsigned field = 0; field < count; ++field)
+        block->fields[field] = fields[field];
+    return (ocamlcc_embedded_value)block;
+}
+
 struct ocamlcc_embedded_stats ocamlcc_embedded_measure(void)
 {
     return (struct ocamlcc_embedded_stats){allocations, retains, live, peak,

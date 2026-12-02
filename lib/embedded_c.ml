@@ -44,6 +44,11 @@ let computation arities : Anf.cexpr -> string = function
   | MakeBlock (0, _, ([ _ ] | [ _; _ ] | [ _; _; _ ] as fields)) ->
       Printf.sprintf "ocamlcc_embedded_block(%d, (const ocamlcc_embedded_value[]){%s})"
         (List.length fields) (String.concat ", " (List.map atom fields))
+  | AllocReuse ({ primary; fallback }, 0, _, ([ _ ] | [ _; _ ] | [ _; _; _ ] as fields)) ->
+      let fallback_expr = match fallback with None -> "0" | Some id -> name id in
+      Printf.sprintf "ocamlcc_embedded_alloc_reuse(%s, %s, %d, (const ocamlcc_embedded_value[]){%s})"
+        (name primary) fallback_expr (List.length fields)
+        (String.concat ", " (List.map atom fields))
   | App (Var id, args) when Ident.Map.find_opt id arities = Some (List.length args) ->
       Printf.sprintf "%s(%s)" (name id) (String.concat ", " (List.map atom args))
   | _ -> unsupported "computation"
@@ -78,6 +83,12 @@ let rec emit_body out arities indent destination code =
       line "}\n"
   | Retain (id, next) -> line "ocamlcc_embedded_retain(%s);\n" (name id); rest next
   | Release (id, next) -> line "ocamlcc_embedded_release(%s);\n" (name id); rest next
+  | DropReuse (v, tok, next) ->
+      line "ocamlcc_embedded_value %s = ocamlcc_embedded_drop_reuse(%s);\n" (name tok) (name v);
+      rest next
+  | FreeReuse (tok, next) ->
+      line "ocamlcc_embedded_free_reuse(%s);\n" (name tok);
+      rest next
   | _ -> unsupported "control flow or ARC operation"
 
 let functions code =

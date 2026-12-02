@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 
-enum { step_slots = 2 };
+enum { step_slots = 1 };
 
 static bool fits_ocaml_int(int32_t input)
 {

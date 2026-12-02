@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-02 (antigravity/1) — Lower Perceus in-place reuse (`DropReuse`, `AllocReuse`, `FreeReuse`) in `lib/embedded_c.ml` and `runtime/embedded/ocamlcc_embedded.{h,c}`. Removed the `[@inline never]` workaround from `tests/embedded_prototype/filter.ml`, reducing `step_slots` from 2 to 1 (7 concurrent live handles in the 8-slot arena, 448 tuple-only allocations across 448 steps) under host ASan/UBSan. [Embedded C emission](/concepts/compiler-pipeline.md#embedded-c-emission)
+
 - 2026-12-02 (antigravity/1) — Harden `owned_block` pointer validation in `runtime/embedded/ocamlcc_embedded.c` to verify arena bounds and slot alignment before dereferencing refcounts. The host ASan/UBSan probe traps cleanly on null, out-of-bounds, interior, and misaligned pointers. [Embedded C emission](/concepts/compiler-pipeline.md#embedded-c-emission)
 
 - 2026-12-02 (codex/1) — Reject embedded integer literals outside the signed 31-bit range. The host compiler test checks both endpoints and rejects values that previously truncated. [Embedded C emission](/concepts/compiler-pipeline.md#embedded-c-emission)
