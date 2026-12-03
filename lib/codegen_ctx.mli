@@ -36,6 +36,7 @@ val bind_value : t -> Ident.t -> Qbe_il.t -> unit
 val bound_value : t -> Ident.t -> Qbe_il.t
 val bound_value_opt : t -> Ident.t -> Qbe_il.t option
 val forget_value : t -> Ident.t -> unit
+val with_value : t -> Ident.t -> Qbe_il.t -> (unit -> 'a) -> 'a
 val find_ocaml_value : t -> Ident.t -> Qbe_il.t option
 val with_shadowed_vars : t -> Ident.t list -> (unit -> 'a) -> 'a
 
@@ -46,9 +47,10 @@ val forget_slot : t -> Ident.t -> unit
 val untagged_index : t -> Ident.t -> Qbe_il.t option
 val with_untagged_index : t -> Ident.t -> Qbe_il.t -> (unit -> 'a) -> 'a
 
+val declare_local : t -> Ident.t -> arity:int -> has_closure:bool -> string
+val assign_group : t -> string -> Ident.t list -> (fn_info -> fn_info -> unit) -> unit
 val function_info : t -> Ident.t -> fn_info
 val function_info_opt : t -> Ident.t -> fn_info option
-val declare_function : t -> Ident.t -> fn_info -> unit
 val forget_function : t -> Ident.t -> unit
 val record_function : t -> Ident.t -> string * bool * int -> unit
 val emitted_function : t -> Ident.t -> (string * bool * int) option
@@ -74,6 +76,12 @@ val set_poll_tick : t -> Qbe_il.t option -> unit
 val open_label : t -> string
 val block_is_open : t -> bool
 val emit : t -> inst -> unit
+val define_temp : t -> string -> (Qbe_il.t -> inst) -> Qbe_il.t
+val emit_binop : t -> string -> Binop.t -> ty -> Qbe_il.t -> Qbe_il.t -> Qbe_il.t
+val emit_cmp : t -> string -> Cmp.t -> ty -> Qbe_il.t -> Qbe_il.t -> Qbe_il.t
+val emit_load : t -> string -> load_op -> ty -> Qbe_il.t -> Qbe_il.t
+val emit_call : t -> string -> ty -> call -> Qbe_il.t
+val emit_phi : t -> string -> ty -> (string * Qbe_il.t) list -> Qbe_il.t
 val emit_loc : t -> Ident.t -> unit
 val emit_start_alloc : t -> Qbe_il.t -> int -> unit
 val start_block : t -> string -> unit
@@ -130,10 +138,9 @@ val pad_to : int -> Qbe_il.t list -> Qbe_il.t list
 val split_at : int -> 'a list -> 'a list * 'a list
 
 val string_data : t -> string -> string
-val float_data : t -> float -> string
-val custom_data : t -> int32 -> int64 -> string
-val float_array_data : t -> float list -> string
-val emit_const_block : t -> int -> Anf.const_item list -> string
+val add_immortal_data : t -> string -> tag:int -> scan:int -> byte_size:int32 -> reserved:int32 -> data_item list -> string
+val static_payload_ptr : t -> string -> string -> Qbe_il.t
+val emit_constant : t -> Anf.const_item -> Qbe_il.t
 
 val compile_bounds_guarded :
   t -> ?drop_on_oob:Qbe_il.t -> ?on_oob:(unit -> unit) -> ?result_type:ty ->
@@ -146,6 +153,8 @@ val compile_bytes_slice_bounds_guarded :
 
 val string_len_raw : t -> Qbe_il.t -> Qbe_il.t
 val array_len_raw : t -> Qbe_il.t -> Qbe_il.t
+val allocate_block :
+  t -> ?reuse:(Qbe_il.t * Qbe_il.t option) -> string -> tag:int -> scan:int -> bytes:int -> Qbe_il.t
 val emit_block_alloc :
   t -> ?reuse:(Qbe_il.t * Qbe_il.t option) -> Anf.block_scan -> int ->
   Qbe_il.t list -> Qbe_il.t

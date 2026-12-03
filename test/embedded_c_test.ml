@@ -24,7 +24,29 @@ let contains ~needle haystack =
   in
   loop 0
 
+let test_import_after_alias () =
+  let get = function Ok value -> value | Error msg -> failwith msg in
+  Sys_util.with_temp_dir "embedded-import-" (fun dir ->
+    let provider = Filename.concat dir "provider.mli" in
+    Sys_util.write_file provider {|
+      external identity : int -> int = "%identity"
+      val first : int -> int
+      module Local : sig end
+      module Alias = Local
+      val second : int -> int
+    |};
+    let request = Pipeline.Request.create ~filename:provider ~modname:"Provider" in
+    ignore (get (Pipeline.compile_interface_file { request with nostdlib = true; nopervasives = true }));
+    let consumer = Filename.concat dir "consumer.ml" in
+    Sys_util.write_file consumer "let run n = Provider.second (Provider.identity n)";
+    let request = Pipeline.Request.create ~filename:consumer ~modname:"Consumer" in
+    let output = get (Pipeline.compile_embedded_file { request with include_dirs = [dir] }) in
+    let needle = Embedded_c.exported_symbol "Provider" "second" ^ "(" in
+    if not (contains ~needle output.source) then
+      failwith "expected the imported function after the module alias")
+
 let () =
+  test_import_after_alias ();
   ignore (expect_success "let min () = -1073741824 let max () = 1073741823");
   let expected = "embedded C does not support integer literal outside the signed 31-bit range" in
   expect_error "let run () = 1073741824" expected;

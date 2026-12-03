@@ -170,12 +170,7 @@ _Noreturn void caml_raise_zero_divide(void)
 
 _Noreturn void caml_invalid_argument(const char *message)
 {
-    value text = caml_copy_string(message);
-    value *block = arc_alloc(0, 2, 2 * sizeof *block);
-    block[0] = (value)(uintptr_t)ocamlcc_global_Invalid_argument;
-    arc_retain_val(text);
-    block[1] = text;
-    ocamlcc_set_exn((value)(uintptr_t)block);
+    raise_string_arg((value)(uintptr_t)ocamlcc_global_Invalid_argument, alloc_cstr_z(message));
     unwind_caml_primitive();
 }
 
@@ -196,45 +191,32 @@ value ocamlcc_caml_install_lookup(value fn)
 
 const value *caml_named_value(const char *name)
 {
-    /* Names registered through Callback.register live in the CamlinternalSys
-       table, reachable through the installed OCaml lookup closure.  C stubs
-       may call this without an active CAML frame, so establish one here. */
+    static _Thread_local value cached = Val_unit;
     value lookup = atomic_load_explicit(&caml_lookup, memory_order_acquire);
     if (lookup == 0)
         return NULL;
 
-    static _Thread_local value cached = 0;
-
-    CamlFrame frame = {0};
-    frame.allocations = frame.inline_allocations;
-    frame.capacity = sizeof frame.inline_allocations / sizeof *frame.inline_allocations;
-    CamlFrame *previous = caml_frame;
-    caml_frame = &frame;
-
-    jmp_buf raise_to;
-    frame.raise_to = &raise_to;
-    value option = Val_unit;
-    if (setjmp(raise_to) == 0) {
-        value key = caml_copy_string(name);
-        option = ocamlcc_apply1_raw(lookup, key);
-        if (ocamlcc_get_exn() != 0)
-            unwind_caml_primitive();
-    } else {
-        caml_frame = previous;
-        return NULL; /* lookup raised: treat as absent */
-    }
-    caml_frame = previous;
-
-    if (option == Val_unit)
-        return NULL;
-
-    /* Keep the returned block alive until the next lookup; the caller
-       reads it synchronously. */
-    if (cached != 0)
-        arc_release_val(cached);
-    cached = option;
-    arc_retain_val(option);
-    return (const value *)(uintptr_t)&cached;
+    int entered = arc_mutator_enter();
+    const value *result = NULL;
+    value key = alloc_cstr_z(name);
+    if (ocamlcc_get_exn() == 0) {
+        arc_retain_val(lookup);
+        value option = ocamlcc_apply1_raw(lookup, key);
+        if (ocamlcc_get_exn() == 0 && option != Val_unit) {
+            /* The option keeps its field alive through the calling primitive. */
+            if (caml_frame != NULL)
+                track_caml_allocation(option, 0);
+            else {
+                arc_release_val(cached);
+                cached = option;
+            }
+            result = (const value *)(uintptr_t)option;
+        } else
+            arc_release_val(option);
+    } else
+        arc_release_val(key);
+    arc_mutator_leave(entered);
+    return result;
 }
 
 uint32_t caml_hash_mix_uint32(uint32_t hash, uint32_t data)

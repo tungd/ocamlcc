@@ -26,8 +26,6 @@ let create ~enabled ~verbose =
   in
   { mode; current_line = false; active_scope = None; last_tty_draw = 0.0 }
 
-let is_tty t = t.mode = Tty
-
 let format_duration secs =
   if secs < 1.0 then Printf.sprintf "%.2fs" secs
   else Printf.sprintf "%.1fs" secs

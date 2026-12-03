@@ -1,17 +1,6 @@
 open Sys_util
 
-module Request = struct
-  type t = {
-    single_thread : bool;
-    prefer_prebuilt : bool;
-    include_main : bool;
-    prebuilt_dir : string option;
-    source_dir : string option;
-    work_dir : string;
-    toolchain : Target.Toolchain.t;
-    verbose : bool;
-  }
-end
+module Request = Native_build_types.Runtime
 
 let runtime_parts = [ "slab.c"; "cycle.c"; "weak.c"; "primitives.c" ]
 
@@ -30,7 +19,8 @@ let runtime_objects ~include_main dir =
   let split = List.exists (fun unit -> Sys.file_exists (object_path unit)) runtime_parts in
   runtime_units ~split ~include_main |> List.map object_path
 
-let compile_runtime_objs ?parallel ~verbose (tc : Target.Toolchain.t) ~include_main
+let compile_runtime_objs ?(parallel = Result_list.map (fun (_, compile) -> compile ()))
+    ~verbose (tc : Target.Toolchain.t) ~include_main
     ~single_thread ~mode ~debug_info ~extra_cflags runtime_dir out_dir =
   mkdir_p out_dir;
   let srcs = runtime_sources ~include_main runtime_dir in
@@ -52,45 +42,18 @@ let compile_runtime_objs ?parallel ~verbose (tc : Target.Toolchain.t) ~include_m
         | Error _ as e -> e
         | Ok () -> Ok obj)) srcs
   in
-  match parallel with
-  | Some run -> run tasks
-  | None ->
-      let rec go acc = function
-        | [] -> Ok (List.rev acc)
-        | (_, f) :: rest ->
-            match f () with
-            | Error _ as e -> e
-            | Ok obj -> go (obj :: acc) rest
-      in
-      go [] tasks
+  parallel tasks
 
 let header_files dir =
-  let caml_dir = Filename.concat dir "caml" in
-  let base_headers =
-    if Sys.file_exists dir && Sys.is_directory dir then
-      Sys.readdir dir |> Array.to_list
-      |> List.filter (fun name ->
-             Filename.check_suffix name ".h" || Filename.check_suffix name ".inc")
-      |> List.sort String.compare |> List.map (Filename.concat dir)
-    else []
-  in
-  let caml_headers =
-    if Sys.file_exists caml_dir && Sys.is_directory caml_dir then
-      Sys.readdir caml_dir |> Array.to_list
-      |> List.filter (fun name -> Filename.check_suffix name ".h")
-      |> List.sort String.compare |> List.map (Filename.concat caml_dir)
-    else []
-  in
-  base_headers @ caml_headers
+  files_with_extensions dir [".h"; ".inc"]
+  @ files_with_extensions (Filename.concat dir "caml") [".h"]
 
 let link_inputs ?parallel ?(mode = Build_mode.Release) ?debug_info
     ?(extra_cflags = []) ?cache_dir (request : Request.t) =
   let open Result_syntax in
   let { Request.single_thread; prefer_prebuilt; include_main; prebuilt_dir;
         source_dir; work_dir; toolchain; verbose } = request in
-  let debug_info =
-    match debug_info with Some b -> b | None -> mode = Build_mode.Debug
-  in
+  let debug_info = Build_mode.debug_info mode debug_info in
   let allow_prebuilt =
     prefer_prebuilt && (Option.is_some prebuilt_dir || mode = Build_mode.Release)
   in

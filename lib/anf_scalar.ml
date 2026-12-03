@@ -19,55 +19,35 @@ let bind_scalar_chain id binding body =
   | Value ce -> Let (id, ce, body)
   | Join rhs -> LetJoin (id, rhs, body)
 
-let raw_boxed_arithmetic op lhs rhs =
-  match op with
-  | Bint_arith (kind, arithmetic) ->
-      Some (Integer_scalar kind, IntegerBinop (kind, arithmetic, lhs, Boxed_scalar rhs))
-  | Bint_shift (kind, shift) ->
-      Some (Integer_scalar kind, IntegerShift (kind, shift, lhs, rhs))
-  | _ -> None
-
-let raw_producer = function
-  | BytesGetN (safe, Boxed_word word, bytes, index) ->
-      Some (Integer_scalar (Builtins.Byte_access.boxed_integer word),
-            BytesGetN (safe, Raw_word word, bytes, index))
-  | ArrayGet (safe, Lambda.Pfloatarray, arr, index) ->
-      Some (Double_scalar, FloatArrayGet (safe, arr, index))
-  | Binop (Float_arithmetic op, lhs, rhs) ->
-      Some (Double_scalar, FloatBinop (op, Boxed_scalar lhs, Boxed_scalar rhs))
-  | Binop (op, lhs, rhs) -> raw_boxed_arithmetic op (Boxed_scalar lhs) rhs
-  | Unop (Float_of_int, value) -> Some (Double_scalar, FloatOfInt value)
-  | Unop ((Fneg | Fabs as op), value) ->
-      let op = match op with Fneg -> `Neg | _ -> `Abs in
-      Some (Double_scalar, FloatSign (op, Boxed_scalar value))
-  | Unop (Bint_of_int kind, value) ->
-      Some (Integer_scalar kind, IntegerOfInt (kind, value))
-  | Unop (Bint_cvt (src, dst), value) ->
-      Some (Integer_scalar dst, IntegerConvert (src, dst, Boxed_scalar value))
-  | Unop (Bint_neg kind, value) ->
-      Some (Integer_scalar kind, IntegerNeg (kind, Boxed_scalar value))
-  | _ -> None
-
-let collect_scalar_binding id ce bindings =
-  match raw_producer ce with
-  | Some (rep, producer) ->
-      let raw = Ident.create_local "scalar" in
-      (id, Value (BoxScalar (rep, Raw_scalar raw))) :: (raw, Value producer) :: bindings
-  | None ->
-      let ce =
-        match ce with
-        | Unop (Int_of_bint kind, value) -> IntOfInteger (kind, Boxed_scalar value)
-        | Unop (Int_of_float, value) -> IntOfFloat (Boxed_scalar value)
-        | Binop (Bint_cmp (kind, cmp), lhs, rhs) ->
-            IntegerCompare (kind, Predicate cmp, Boxed_scalar lhs, Boxed_scalar rhs)
-        | Binop (Compare_bints kind, lhs, rhs) ->
-            IntegerCompare (kind, Three_way, Boxed_scalar lhs, Boxed_scalar rhs)
-        | Binop (Fcmp cmp, lhs, rhs) -> FloatCompare (cmp, Boxed_scalar lhs, Boxed_scalar rhs)
-        | ArraySet (safe, Lambda.Pfloatarray, arr, index, value) ->
-            FloatArraySet (safe, arr, index, Boxed_scalar value)
-        | _ -> ce
-      in
-      (id, Value ce) :: bindings
+let map_scalar_operands ~float_fields ~byte_stores map ce =
+  let float = map Double_scalar in
+  let integer kind = map (Integer_scalar kind) in
+  match ce with
+  | AssignScalar (slot, rep, v) -> AssignScalar (slot, rep, map rep v)
+  | ScalarValue (rep, v) -> ScalarValue (rep, map rep v)
+  | BoxScalar (rep, v) -> BoxScalar (rep, map rep v)
+  | ScalarStore (access, arr, indices, v) ->
+      let rep = Option.get (scalar_rep access.kind) in
+      ScalarStore (access, arr, indices, map rep v)
+  | SetFloatField (index, owner, v) when float_fields -> SetFloatField (index, owner, float v)
+  | SetBoxedFloatField (index, owner, v) when float_fields ->
+      SetBoxedFloatField (index, owner, float v)
+  | BytesSetN (safe, bytes, index, Int32 v) when byte_stores ->
+      BytesSetN (safe, bytes, index, Int32 (integer Pint32 v))
+  | BytesSetN (safe, bytes, index, Int64 v) when byte_stores ->
+      BytesSetN (safe, bytes, index, Int64 (integer Pint64 v))
+  | FloatBinop (op, lhs, rhs) -> FloatBinop (op, float lhs, float rhs)
+  | FloatCompare (op, lhs, rhs) -> FloatCompare (op, float lhs, float rhs)
+  | FloatSign (op, v) -> FloatSign (op, float v)
+  | IntOfFloat v -> IntOfFloat (float v)
+  | FloatArraySet (safe, arr, index, v) -> FloatArraySet (safe, arr, index, float v)
+  | IntegerBinop (kind, op, lhs, rhs) -> IntegerBinop (kind, op, integer kind lhs, integer kind rhs)
+  | IntegerCompare (kind, op, lhs, rhs) -> IntegerCompare (kind, op, integer kind lhs, integer kind rhs)
+  | IntOfInteger (kind, v) -> IntOfInteger (kind, integer kind v)
+  | IntegerConvert (src, dst, v) -> IntegerConvert (src, dst, integer src v)
+  | IntegerNeg (kind, v) -> IntegerNeg (kind, integer kind v)
+  | IntegerShift (kind, op, v, count) -> IntegerShift (kind, op, integer kind v, count)
+  | ce -> ce
 
 (* Walk backwards from scalar consumers. Uses that cross a control-flow
    boundary or need an OCaml value keep the binding boxed. Conflicting
@@ -102,36 +82,15 @@ let rec specialize_scalar_chain bindings tail =
     let boxed = Ident.Set.remove id boxed and scalar = Ident.Map.remove id scalar in
     let boxed, scalar =
       match binding with
-      | Value (AssignScalar (slot, rep, value)) ->
-          Ident.Set.add slot boxed, demand rep scalar value
-      | Value (ScalarStore (access, arr, indices, v)) ->
-          let rep = Option.get (scalar_rep access.kind) in
-          List.fold_left Variables.atom (Variables.atom boxed arr) indices, demand rep scalar v
-      | Value (BytesSetN (_, bytes, index, word)) ->
-          let boxed = Variables.atom (Variables.atom boxed bytes) index in
-          (match word with
-           | Uint16 v -> Variables.atom boxed v, scalar
-           | Int32 v -> boxed, demand (Integer_scalar Pint32) scalar v
-           | Int64 v -> boxed, demand (Integer_scalar Pint64) scalar v)
-      | Value (FloatArraySet (_, arr, index, v)) ->
-          Variables.atom (Variables.atom boxed arr) index, demand Double_scalar scalar v
-      | Value (SetFloatField (_, owner, v) | SetBoxedFloatField (_, owner, v)) ->
-          Variables.atom boxed owner, demand Double_scalar scalar v
-      | Value (FloatBinop (_, lhs, rhs) | FloatCompare (_, lhs, rhs)) ->
-          boxed, demand Double_scalar (demand Double_scalar scalar lhs) rhs
-      | Value (IntOfFloat value | FloatSign (_, value)) ->
-          boxed, demand Double_scalar scalar value
-      | Value (IntegerBinop (kind, _, lhs, rhs) | IntegerCompare (kind, _, lhs, rhs)) ->
-          let rep = Integer_scalar kind in
-          boxed, demand rep (demand rep scalar lhs) rhs
-      | Value (IntegerNeg (kind, value) | IntOfInteger (kind, value)
-               | IntegerConvert (kind, _, value)) ->
-          boxed, demand (Integer_scalar kind) scalar value
-      | Value (IntegerShift (kind, _, value, count)) ->
-          Variables.atom boxed count, demand (Integer_scalar kind) scalar value
-      | Value (ScalarValue (rep, value) | BoxScalar (rep, value)) ->
-          boxed, demand rep scalar value
-      | Value ce -> Variables.computation free_vars boxed ce, scalar
+      | Value ce ->
+          let scalar = ref scalar in
+          (* Only ordinary OCaml operands constrain the binding to stay boxed. *)
+          let record rep operand =
+            scalar := demand rep !scalar operand;
+            Boxed_scalar Unit
+          in
+          let ordinary = map_scalar_operands ~float_fields:true ~byte_stores:true record ce in
+          Variables.computation free_vars boxed ordinary, !scalar
       | Join rhs -> Ident.Set.union boxed (free_vars rhs), scalar
     in
     boxed, scalar, raw, (id, binding) :: code
@@ -146,33 +105,9 @@ let rec specialize_scalar_chain bindings tail =
   List.fold_right (fun (id, binding) body ->
     let binding =
       match binding with
-      | Value (AssignScalar (slot, rep, value)) ->
-          Value (AssignScalar (slot, rep, operand value))
-      | Value (ScalarStore (access, arr, index, v)) ->
-          Value (ScalarStore (access, arr, index, operand v))
-      | Value (BytesSetN (safe, bytes, index, Int32 v)) ->
-          Value (BytesSetN (safe, bytes, index, Int32 (operand v)))
-      | Value (BytesSetN (safe, bytes, index, Int64 v)) ->
-          Value (BytesSetN (safe, bytes, index, Int64 (operand v)))
-      | Value (FloatBinop (op, lhs, rhs)) -> Value (FloatBinop (op, operand lhs, operand rhs))
-      | Value (FloatCompare (op, lhs, rhs)) -> Value (FloatCompare (op, operand lhs, operand rhs))
-      | Value (FloatArraySet (safe, arr, index, value)) ->
-          Value (FloatArraySet (safe, arr, index, operand value))
-      | Value (IntOfFloat value) -> Value (IntOfFloat (operand value))
-      | Value (FloatSign (op, value)) -> Value (FloatSign (op, operand value))
-      | Value (BoxScalar (rep, value)) -> Value (BoxScalar (rep, operand value))
-      | Value (IntegerBinop (kind, op, lhs, rhs)) ->
-          Value (IntegerBinop (kind, op, operand lhs, operand rhs))
-      | Value (IntegerCompare (kind, op, lhs, rhs)) ->
-          Value (IntegerCompare (kind, op, operand lhs, operand rhs))
-      | Value (IntOfInteger (kind, value)) -> Value (IntOfInteger (kind, operand value))
-      | Value (IntegerConvert (src, dst, value)) ->
-          Value (IntegerConvert (src, dst, operand value))
-      | Value (IntegerNeg (kind, value)) -> Value (IntegerNeg (kind, operand value))
-      | Value (IntegerShift (kind, op, value, count)) ->
-          Value (IntegerShift (kind, op, operand value, count))
-      | Value (ScalarValue (rep, v)) -> Value (ScalarValue (rep, operand v))
-      | _ -> binding
+      | Value ce ->
+          Value (map_scalar_operands ~float_fields:false ~byte_stores:true (fun _ -> operand) ce)
+      | Join _ -> binding
     in
     bind_scalar_chain id binding body) code tail
 
@@ -181,19 +116,15 @@ and specialize_branch rep = function
   | If (cond, yes, no) ->
       ScalarIf (rep, cond, specialize_scalar_arm rep [] yes, specialize_scalar_arm rep [] no)
   | Switch (scrutinee, cases) ->
-      let arm (tag, body) = tag, specialize_scalar_arm rep [] body in
-      Switch (scrutinee,
-              { result_rep = Some rep;
-                consts = List.map arm cases.consts;
-                blocks = List.map arm cases.blocks;
-                fail = Option.map (specialize_scalar_arm rep []) cases.fail })
+      let cases = map_switch_cases (specialize_scalar_arm rep []) cases in
+      Switch (scrutinee, { cases with result_rep = Some rep })
   | StaticCatch (body, label, params, handler, _) ->
       StaticCatch (specialize_scalar_arm rep [] body, label, params,
                    specialize_scalar_arm rep [] handler, Some rep)
   | _ -> assert false
 
 and specialize_scalar_arm rep bindings = function
-  | Let (id, ce, body) -> specialize_scalar_arm rep (collect_scalar_binding id ce bindings) body
+  | Let (id, ce, body) -> specialize_scalar_arm rep ((id, Value ce) :: bindings) body
   | LetJoin (id, rhs, body) when boxed_branch rhs ->
       specialize_scalar_arm rep ((id, Join rhs) :: bindings) body
   | Halt value ->
@@ -225,12 +156,9 @@ let map_loop_children visit ~tail = function
   | ScalarIf (rep, cond, yes, no) ->
       ScalarIf (rep, cond, visit ~tail:false yes, visit ~tail:false no)
   | Switch (value, cases) ->
-      let arm (tag, body) = tag, visit ~tail body in
-      Switch (value, { cases with consts = List.map arm cases.consts;
-                                  blocks = List.map arm cases.blocks;
-                                  fail = Option.map (visit ~tail) cases.fail })
+      Switch (value, map_switch_cases (visit ~tail) cases)
   | StringSwitch (value, cases, fail) ->
-      StringSwitch (value, List.map (fun (tag, body) -> tag, visit ~tail body) cases,
+      StringSwitch (value, map_arms (visit ~tail) cases,
                     Option.map (visit ~tail) fail)
   | StaticCatch (body, label, params, handler, rep) ->
       let tail = tail && Option.is_none rep in
@@ -295,39 +223,12 @@ let scalarize_loop specialize (rb : rec_binding) =
       | Boxed_scalar (Var id) when raw_rep id = Some rep -> Raw_scalar id
       | operand -> operand
     in
-    let float = scalar_operand Double_scalar in
-    let int kind = scalar_operand (Integer_scalar kind) in
     let check_ids uses =
       if not (Ident.Set.disjoint raw_ids uses) then raise Boxed_use
     in
     let check_atom value = check_ids (Variables.atom Ident.Set.empty value) in
     let rewrite_ce ce =
-      let ce =
-        match ce with
-        | ScalarValue (rep, value) -> ScalarValue (rep, scalar_operand rep value)
-        | AssignScalar (slot, rep, value) ->
-            AssignScalar (slot, rep, scalar_operand rep value)
-        | BoxScalar (rep, value) -> BoxScalar (rep, scalar_operand rep value)
-        | FloatBinop (op, lhs, rhs) -> FloatBinop (op, float lhs, float rhs)
-        | FloatCompare (op, lhs, rhs) -> FloatCompare (op, float lhs, float rhs)
-        | FloatSign (op, value) -> FloatSign (op, float value)
-        | IntOfFloat value -> IntOfFloat (float value)
-        | FloatArraySet (safe, arr, index, value) -> FloatArraySet (safe, arr, index, float value)
-        | SetFloatField (index, owner, v) -> SetFloatField (index, owner, float v)
-        | SetBoxedFloatField (index, owner, v) -> SetBoxedFloatField (index, owner, float v)
-        | ScalarStore (access, arr, index, value) ->
-            let rep = Option.get (scalar_rep access.kind) in
-            ScalarStore (access, arr, index, scalar_operand rep value)
-        | IntegerBinop (kind, op, lhs, rhs) ->
-            IntegerBinop (kind, op, int kind lhs, int kind rhs)
-        | IntegerCompare (kind, op, lhs, rhs) ->
-            IntegerCompare (kind, op, int kind lhs, int kind rhs)
-        | IntOfInteger (kind, value) -> IntOfInteger (kind, int kind value)
-        | IntegerConvert (src, dst, value) -> IntegerConvert (src, dst, int src value)
-        | IntegerNeg (kind, value) -> IntegerNeg (kind, int kind value)
-        | IntegerShift (kind, op, value, count) -> IntegerShift (kind, op, int kind value, count)
-        | ce -> ce
-      in
+      let ce = map_scalar_operands ~float_fields:true ~byte_stores:false scalar_operand ce in
       check_ids (Variables.computation ~include_raw:false free_vars Ident.Set.empty ce);
       ce
     in
@@ -392,10 +293,6 @@ let rec specialize_scalar_bindings = function
   | Let _ as expr -> specialize_let_chain [] expr
   | LetJoin (_, rhs, _) as expr when boxed_branch rhs ->
       specialize_let_chain [] expr
-  | MutLet (id, ce, body) ->
-      MutLet (id, ce, specialize_scalar_bindings body)
-  | LetJoin (id, rhs, body) ->
-      LetJoin (id, specialize_scalar_bindings rhs, specialize_scalar_bindings body)
   | LetRec (defs, body) ->
       let defs =
         match defs with
@@ -408,32 +305,12 @@ let rec specialize_scalar_bindings = function
         | _ -> List.map (fun rb -> { rb with def = specialize_scalar_function rb.def }) defs
       in
       LetRec (defs, specialize_scalar_bindings body)
-  | If (v, yes, no) ->
-      If (v, specialize_scalar_bindings yes, specialize_scalar_bindings no)
-  | ScalarIf (rep, v, yes, no) ->
-      ScalarIf (rep, v, specialize_scalar_bindings yes, specialize_scalar_bindings no)
-  | Switch (v, cases) ->
-      Switch (v, { cases with consts = List.map specialize_scalar_case cases.consts;
-                   blocks = List.map specialize_scalar_case cases.blocks;
-                   fail = Option.map specialize_scalar_bindings cases.fail })
-  | StringSwitch (v, cases, fail) ->
-      StringSwitch (v, List.map specialize_scalar_case cases,
-                    Option.map specialize_scalar_bindings fail)
-  | StaticCatch (body, label, params, handler, result_rep) ->
-      StaticCatch (specialize_scalar_bindings body, label, params,
-                   specialize_scalar_bindings handler, result_rep)
-  | TryWith (body, exn, handler) ->
-      TryWith (specialize_scalar_bindings body, exn, specialize_scalar_bindings handler)
-  | While (cond, body) ->
-      While (specialize_scalar_bindings cond, specialize_scalar_bindings body)
-  | For (id, start, stop, dir, body) ->
-      For (id, start, stop, dir, specialize_scalar_bindings body)
-  | expr -> expr
+  | expr -> map_loop_children (fun ~tail:_ -> specialize_scalar_bindings) ~tail:false expr
 
 and specialize_let_chain bindings = function
   | Let (id, ce, body) ->
       let ce = match ce with Fun lf -> Fun (specialize_scalar_function lf) | _ -> ce in
-      specialize_let_chain (collect_scalar_binding id ce bindings) body
+      specialize_let_chain ((id, Value ce) :: bindings) body
   | LetJoin (id, rhs, body) when boxed_branch rhs ->
       let rhs = specialize_scalar_bindings rhs in
       specialize_let_chain ((id, Join rhs) :: bindings) body
@@ -450,9 +327,6 @@ and specialize_let_chain bindings = function
 
 and specialize_scalar_function lf =
   with_entry_poll { lf with body = specialize_scalar_bindings lf.body }
-
-and specialize_scalar_case : 'a. 'a * aexpr -> 'a * aexpr =
-  fun (tag, arm) -> tag, specialize_scalar_bindings arm
 
 let run program =
   { program with code = specialize_scalar_bindings program.code }

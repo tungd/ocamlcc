@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the host OCaml build graph using ocamldep."""
+"""Generate the compiler, native runtime, and example build edges."""
 
 import argparse
 from graphlib import TopologicalSorter
@@ -8,9 +8,9 @@ import subprocess
 
 
 PACKAGE_MODULES = {
-    "Ocpkg_format", "Pkg_archive", "Pkg_vendor", "Pkg_project",
+    "Ocpkg_types", "Ocpkg_format", "Pkg_archive", "Pkg_vendor", "Pkg_project",
     "Http_fetch", "Digest_index", "Pkg_progress",
-    "Pkg_parallel", "Pkg_toolchain", "Pkg_compile", "Workspace",
+    "Pkg_parallel", "Pkg_build_types", "Pkg_toolchain", "Pkg_compile", "Workspace",
 }
 
 TEST_ARGS = {
@@ -20,6 +20,18 @@ TEST_ARGS = {
     "mutrec_closure_tail_test": ["$builddir/qbe/qbe"],
     "phi_split_test": ["$builddir/qbe/qbe"],
     "ocpkg_format_test": ["packages/snapshots/default.snap"],
+}
+
+EXAMPLES = (
+    "hello", "fib", "tail", "bools", "strings", "match", "mutual", "adt",
+    "closures", "objects", "loops", "arrays_bytes", "arc_test", "exn",
+    "weak_cycle", "cycle_collect", "mod_main", "stdlib_test", "fiber_test", "fiber_io",
+    "tupled_letrec", "primitives_test",
+)
+STDLIB_EXAMPLES = {"objects", "stdlib_test", "fiber_test", "fiber_io", "tupled_letrec", "primitives_test"}
+ASAN_EXAMPLES = {
+    "adt", "closures", "arrays_bytes", "arc_test", "exn", "weak_cycle",
+    "cycle_collect", "mod_main", "stdlib_test", "fiber_test", "fiber_io", "tupled_letrec", "primitives_test",
 }
 
 
@@ -66,6 +78,109 @@ def bootstrap_sources(library, dependencies):
     return [*TopologicalSorter(graph).static_order(), Path("bin/main.ml")]
 
 
+def qbe_edges(edge):
+    output = "$builddir/qbe/"
+    common = ("util", "parse", "abi", "cfg", "mem", "ssa", "alias", "load", "copy", "fold",
+              "gvn", "gcm", "simpl", "ifopt", "live", "spill", "rega", "emit")
+    targets = {"amd64": ("targ", "sysv", "isel", "emit", "winabi"),
+               "arm64": ("targ", "abi", "isel", "emit"),
+               "rv64": ("targ", "abi", "isel", "emit")}
+    headers = ["$qbe_dir/all.h", "$qbe_dir/ops.h"]
+    config = output + "config.h"
+    edge(config, "gen_config", [])
+    edge(output + "main.o", "cc_qbe", ["$qbe_dir/main.c"], implicit=[*headers, config])
+    edge(output + "qbe_lib.o", "cc_qbe", ["$qbe_dir/qbe_lib.c"],
+         implicit=[*headers, "$qbe_dir/qbe_lib.h", config])
+    for name in common:
+        edge(output + name + ".o", "cc_qbe", [f"$qbe_dir/{name}.c"], implicit=headers)
+    names = list(common)
+    for target, units in targets.items():
+        for unit in units:
+            name = f"{target}/{unit}"
+            names.append(name)
+            edge(output + name + ".o", "cc_qbe", [f"$qbe_dir/{name}.c"],
+                 implicit=[*headers, f"$qbe_dir/{target}/all.h"])
+    objects = [output + name + ".o" for name in names]
+    edge(output + "qbe", "link_qbe", [output + "main.o", *objects])
+    edge(output + "libqbe.a", "ar", [output + "qbe_lib.o", *objects])
+
+
+def runtime_edges(edge):
+    arc = ("arc", "slab", "cycle", "weak", "primitives")
+    common = ("pal", "pal_ctx", *arc, "closure", "fiber", "builtins", "main_entry")
+    arc_headers = ("arc_internal.h", "arc.h", "pal.h", "fiber.h",
+                   "ocamlcc_bigarray.h", "ocamlcc_bigarray_types.h")
+    primitives = ("bigarray.inc", "math_primitives.inc", "caml_compat.inc",
+                  "caml/mlvalues.h", "caml/alloc.h", "caml/custom.h", "caml/callback.h",
+                  "caml/fail.h", "caml/hash.h", "caml/intext.h")
+    headers = {
+        **dict.fromkeys(arc, arc_headers),
+        "primitives": (*arc_headers, *primitives), "pal": ("pal.h",),
+        "closure": ("arc.h", "fiber.h", "pal.h"), "fiber": arc_headers,
+    }
+    for variant, rule in (("rt", "cc_rt"), ("asan/rt", "cc_rt_asan"), ("tsan/rt", "cc_rt_tsan"),
+                          ("rt-single", "cc_rt_single")):
+        prefix = f"$builddir/{variant}/"
+        single = variant == "rt-single"
+        units = (*arc, "pal", "fiber") if single else common
+        for unit in units:
+            source = f"runtime/{unit}"
+            build_rule, extension = ("as_obj", ".S") if unit == "pal_ctx" else (rule, ".c")
+            edge(prefix + unit + ".o", build_rule, [source + extension],
+                 implicit=[f"runtime/{header}" for header in headers.get(unit, ())])
+        if single:
+            copied = ("pal_ctx", "closure", "builtins", "main_entry")
+            edge(" ".join(prefix + name + ".o" for name in copied), "copy_rt_single",
+                 [f"$builddir/rt/{name}.o" for name in copied])
+            units = (*arc, "pal", "pal_ctx", "closure", "fiber", "builtins", "main_entry")
+        archive = "libocamlrt_st.a" if single else "libocamlrt.a"
+        edge(prefix + archive, "ar", [prefix + name + ".o" for name in units])
+
+
+def example_edges(edge):
+    def golden(name, binary, *, variant="", fixture=None, environment="", track_fixture=False):
+        directory = f"$builddir/{variant}/" if variant else "$builddir/"
+        program = directory + binary
+        expected = f"tests/{fixture or name}.expected"
+        inputs = [program, expected] if track_fixture else [program]
+        captured = directory + name + ".out"
+        edge((variant or "test") + "_" + name, "compare_output", [], implicit=inputs,
+             program=environment + program, capture=captured, expected=expected,
+             redirect=captured + (" 2>&1" if variant == "tsan" else ""),
+             mode=f"({variant.upper()})" if variant else "", name=name)
+
+    for name in EXAMPLES:
+        base = "$builddir/" + name
+        stdlib_inputs = ["$stdlibdir/libocamlstdlib.a"] if name in STDLIB_EXAMPLES else []
+        if name == "mod_main":
+            extra = ["$builddir/mod_lib.s"]
+        else:
+            implicit = ["$builddir/bin/occ"]
+            flags = ""
+            if stdlib_inputs:
+                implicit.append("$stdlibdir/stdlib.cmi")
+                flags = "--nostdlib -I $stdlibdir"
+            edge(base + ".ssa", "occ_ssa", [f"examples/{name}.ml"], implicit=implicit, flags=flags)
+            edge(base + ".s", "qbe_ssa", [base + ".ssa"], implicit=["$builddir/qbe/qbe"])
+            extra = stdlib_inputs
+        edge(base, "cc_link", [base + ".s", *extra, "$builddir/rt/libocamlrt.a"])
+        golden(name, name)
+        if name in ASAN_EXAMPLES:
+            asan_base = "$builddir/asan/" + name
+            edge(asan_base, "cc_link_asan", [base + ".s", *extra, "$builddir/asan/rt/libocamlrt.a"])
+            golden(name, name, variant="asan")
+
+    golden("pic_so", "pic_so_host", environment="env LD_LIBRARY_PATH=$builddir DYLD_LIBRARY_PATH=$builddir ",
+           track_fixture=True)
+    for variant in ("", "asan", "tsan"):
+        golden("mt_ffi", "mt_ffi_host", variant=variant, track_fixture=True)
+    for variant in ("", "asan"):
+        bindgen_host = "bindgen_host_bin" if variant else "bindgen_host"
+        golden("bindgen", bindgen_host, variant=variant, fixture="bindgen_host", track_fixture=True)
+        golden("stdlib_runtime", "stdlib_runtime", variant=variant, track_fixture=True)
+    golden("cc_reserved_race", "cc_reserved_race", variant="tsan", track_fixture=True)
+
+
 def build_graph(library, binaries, tests, dependencies):
     lines = ["# Generated by tools/host-ninja.py. Edit the source or generator.", ""]
 
@@ -74,7 +189,7 @@ def build_graph(library, binaries, tests, dependencies):
             output += " | " + " ".join(outputs)
         inputs = " ".join(map(str, inputs))
         if implicit:
-            inputs += " | " + " ".join(implicit)
+            inputs = " | ".join((inputs, " ".join(implicit))).lstrip()
         lines.append(f"build {output}: {rule} {inputs}".rstrip())
         lines.extend(f"  {key} = {value}" for key, value in variables.items() if value)
 
@@ -171,6 +286,9 @@ def build_graph(library, binaries, tests, dependencies):
             edge(target, "host_test", [executable], implicit=args, args=" ".join(args))
         test_targets.append(target)
     edge("test_host", "phony", test_targets)
+    for generate in (qbe_edges, runtime_edges, example_edges):
+        lines.append("")
+        generate(edge)
     return "\n".join(lines) + "\n"
 
 

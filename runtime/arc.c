@@ -16,13 +16,8 @@ extern void ocamlcc_c_thread_free(void *p);
 _Atomic int g_cc_waiting = 0;
 _Atomic int g_active_mutators = 0;
 ARC_THREAD_LOCAL int tls_os_mutator_active = 0;
-#ifdef OCAMLCC_SINGLE_THREAD_RC
-static ForeignRelease *pending_foreign_releases;
-static unsigned foreign_release_depth;
-#else
-static _Thread_local ForeignRelease *pending_foreign_releases;
-static _Thread_local unsigned foreign_release_depth;
-#endif
+static ARC_THREAD_LOCAL ForeignRelease *pending_foreign_releases;
+static ARC_THREAD_LOCAL unsigned foreign_release_depth;
 
 /* Keep TLS address materialization in the cold calls. Optimizers can
  * otherwise hoist it out of the branch even when accesses are guarded. */
@@ -397,21 +392,10 @@ int64_t caml_update_dummy(int64_t dummy_val, int64_t new_val)
         pal_abort();
 
     /* Release any previously held scanned children on [dummy]. */
-    uint16_t old_count = arc_scan_count(dhdr);
-    if (dhdr->tag == (uint16_t)ARC_TAG_CLOSURE) {
-        ArcClosure *dc = (ArcClosure *)(uintptr_t)dummy_val;
-        for (uint16_t i = 0; i < old_count; i++)
-            arc_release_val((int64_t)dc->env[i]);
-    } else if (dhdr->tag == (uint16_t)ARC_TAG_ARRAY) {
-        int64_t *da = (int64_t *)(uintptr_t)dummy_val;
-        uint32_t n = array_pointer_slots(dhdr);
-        for (uint32_t i = 0; i < n; i++)
-            arc_release_val(da[i]);
-    } else if (!is_unscanned_leaf_tag(dhdr->tag)) {
-        int64_t *df = (int64_t *)(uintptr_t)dummy_val;
-        for (uint16_t i = 0; i < old_count; i++)
-            arc_release_val(df[i]);
-    }
+    void *payload = (void *)(uintptr_t)dummy_val;
+    ArcWordChildren old = arc_word_children(dhdr, payload);
+    for (uint32_t i = 0; i < old.count; i++)
+        arc_release_val(old.words[i]);
 
     arc_lock(&g_cc_lock);
     cc_roots_remove_locked(dhdr);
@@ -434,21 +418,11 @@ int64_t caml_update_dummy(int64_t dummy_val, int64_t new_val)
     /* Preserve dhdr->byte_size so slab_free returns it to its original class. */
 
     /* Retain newly-copied scanned children because [dummy] now owns a ref. */
-    if (dhdr->tag == (uint16_t)ARC_TAG_CLOSURE) {
-        ArcClosure *dc = (ArcClosure *)(uintptr_t)dummy_val;
-        for (uint16_t i = 0; i < new_count; i++)
-            arc_retain_val((int64_t)dc->env[i]);
-    } else if (dhdr->tag == (uint16_t)ARC_TAG_ARRAY) {
-        int64_t *da = (int64_t *)(uintptr_t)dummy_val;
-        uint32_t n = array_pointer_slots(nhdr);
-        for (uint32_t i = 0; i < n; i++)
-            arc_retain_val(da[i]);
+    arc_retain_word_children(nhdr, payload);
+    if (dhdr->tag == ARC_TAG_ARRAY) {
+        int64_t *words = payload;
         for (uint32_t i = nhdr->byte_size / 8u; i < dhdr->byte_size / 8u; i++)
-            da[i] = 1;
-    } else if (!is_unscanned_leaf_tag(dhdr->tag)) {
-        int64_t *df = (int64_t *)(uintptr_t)dummy_val;
-        for (uint16_t i = 0; i < new_count; i++)
-            arc_retain_val(df[i]);
+            words[i] = 1;
     }
     return 1;
 }
@@ -465,10 +439,8 @@ DEFINE_IMMORTAL_STR(g_inv_arg_fiber_str,
 
 void raise_invalid_arg_imm(const char *imm_str)
 {
-    int64_t *blk = (int64_t *)arc_alloc(0u, 2u, 16u);
-    blk[0] = (int64_t)(uintptr_t)ocamlcc_global_Invalid_argument;
-    blk[1] = (int64_t)(uintptr_t)imm_str;
-    ocamlcc_set_exn((int64_t)(uintptr_t)blk);
+    raise_string_arg((int64_t)(uintptr_t)ocamlcc_global_Invalid_argument,
+                     (int64_t)(uintptr_t)imm_str);
 }
 
 void ocamlcc_raise_invalid_arg_oob(void)
@@ -485,10 +457,8 @@ DEFINE_IMMORTAL_STR(g_sys_err_pipe_str, "pipe failed");
 
 void ocamlcc_raise_sys_error_pipe(void)
 {
-    int64_t *blk = (int64_t *)arc_alloc(0u, 2u, 16u);
-    blk[0] = (int64_t)(uintptr_t)ocamlcc_global_Sys_error;
-    blk[1] = (int64_t)(uintptr_t)g_sys_err_pipe_str.str;
-    ocamlcc_set_exn((int64_t)(uintptr_t)blk);
+    raise_string_arg((int64_t)(uintptr_t)ocamlcc_global_Sys_error,
+                     (int64_t)(uintptr_t)g_sys_err_pipe_str.str);
 }
 
 void arc_retain(void *obj)
@@ -540,17 +510,22 @@ static ArcHeader *work_pop(DropWorklist *w)
     return NULL;
 }
 
+static inline int release_reference(ArcHeader *hdr)
+{
+    uint32_t rc = atomic_load_explicit(&hdr->refcount, memory_order_relaxed);
+    if (rc == ARC_IMMORTAL)
+        return 0;
+    if (rc > 1u)
+        cc_roots_add(hdr);
+    return refcount_drop_last(hdr, rc);
+}
+
 static inline void drop_child_val(DropWorklist *w, int64_t val, ArcHeader **tail)
 {
     if (!is_heap_ptr(val))
         return;
     ArcHeader *chdr = (ArcHeader *)(uintptr_t)val - 1;
-    uint32_t rc = atomic_load_explicit(&chdr->refcount, memory_order_relaxed);
-    if (rc == ARC_IMMORTAL)
-        return;
-    if (rc > 1u)
-        cc_roots_add(chdr);
-    if (refcount_drop_last(chdr, rc)) {
+    if (release_reference(chdr)) {
         if (*tail != NULL)
             work_push(w, *tail);
         *tail = chdr;
@@ -578,22 +553,12 @@ static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
     while (cur != NULL) {
         ArcHeader *tail = NULL;
         uint16_t tag = cur->tag;
-        if (tag == ARC_TAG_CLOSURE) {
-            ArcClosure *c = (ArcClosure *)(cur + 1);
-            uint32_t n = arc_scan_count(cur);
-            for (uint32_t i = 0; i < n; i++)
-                drop_child_val(&w, (int64_t)c->env[i], &tail);
-        } else if (tag == ARC_TAG_PAP) {
+        if (tag == ARC_TAG_PAP) {
             ArcPap *p = (ArcPap *)(cur + 1);
             drop_child_val(&w, (int64_t)(uintptr_t)p->orig, &tail);
             uint64_t n = p->n_applied;
             for (uint64_t i = 0; i < n; i++)
                 drop_child_val(&w, p->args[i], &tail);
-        } else if (tag == ARC_TAG_ARRAY) {
-            int64_t *arr = (int64_t *)(cur + 1);
-            uint32_t n = array_pointer_slots(cur);
-            for (uint32_t i = 0; i < n; i++)
-                drop_child_val(&w, arr[i], &tail);
         } else if (tag == ARC_TAG_WEAK) {
             weak_unlink((ArcWeakArray *)(cur + 1));
         } else if (tag == ARC_TAG_FIBER) {
@@ -632,11 +597,10 @@ static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
                     pal_page_free(b->data, b->bytes);
                 }
             }
-        } else if (!is_unscanned_leaf_tag(tag)) {
-            int64_t *fields = (int64_t *)(cur + 1);
-            uint32_t n = arc_scan_count(cur);
-            for (uint32_t i = 0; i < n; i++)
-                drop_child_val(&w, fields[i], &tail);
+        } else {
+            ArcWordChildren children = arc_word_children(cur, cur + 1);
+            for (uint32_t i = 0; i < children.count; i++)
+                drop_child_val(&w, children.words[i], &tail);
         }
 
         if (might_be_weak_target(cur))
@@ -681,14 +645,8 @@ static inline void release_subtree(ArcHeader *root, int free_root)
 void arc_release(void *obj)
 {
     ArcHeader *hdr = (ArcHeader *)obj - 1;
-    uint32_t rc = atomic_load_explicit(&hdr->refcount, memory_order_relaxed);
-    if (rc == ARC_IMMORTAL)
-        return;
-    if (rc > 1u)
-        cc_roots_add(hdr);
-    if (refcount_drop_last(hdr, rc)) {
+    if (release_reference(hdr))
         release_subtree(hdr, 1);
-    }
 }
 
 void arc_retain_val(int64_t val)
@@ -714,12 +672,7 @@ void *arc_drop_reuse(int64_t val)
     if (!is_heap_ptr(val))
         return NULL;
     ArcHeader *hdr = (ArcHeader *)(uintptr_t)val - 1;
-    uint32_t rc = atomic_load_explicit(&hdr->refcount, memory_order_relaxed);
-    if (rc == ARC_IMMORTAL)
-        return NULL;
-    if (rc > 1u)
-        cc_roots_add(hdr);
-    if (refcount_drop_last(hdr, rc)) {
+    if (release_reference(hdr)) {
         release_subtree(hdr, 0);
         return (void *)hdr;
     }
@@ -744,12 +697,7 @@ void *arc_alloc_reuse(void *reuse_tok, uint16_t tag, uint16_t scan_fields, uint3
 
     ArcHeader *hdr = (ArcHeader *)reuse_tok;
     if (reuse_fits(hdr, byte_size)) {
-        atomic_init(&hdr->refcount, 1u);
-        hdr->tag = tag;
-        atomic_init(&hdr->scan_fields, raw_scan_fields(tag, scan_fields, byte_size));
-        hdr->byte_size = byte_size;
-        hdr->reserved = 0;
-        account_objects(&g_live_objects, 1);
+        init_live_header(hdr, tag, raw_scan_fields(tag, scan_fields, byte_size), byte_size);
         account_objects(&g_reuse_hits, 1);
         return hdr + 1;
     }
@@ -815,6 +763,23 @@ static _Atomic enum DispatchState finalizer_dispatch;
 _Atomic uint64_t ocamlcc_finalizer_count;
 _Atomic uint32_t ocamlcc_automatic_finalizer_raised;
 static _Atomic uint64_t last_finalizer_poll;
+
+Finalizer *claim_finalizers(Finalizer **list, bool (*ready)(Finalizer *, void *), void *context)
+{
+    Finalizer *claimed = NULL, **tail = &claimed;
+    for (Finalizer **link = list; *link != NULL;) {
+        Finalizer *f = *link;
+        if (ready(f, context)) {
+            *link = f->next;
+            *tail = f;
+            tail = &f->next;
+        } else {
+            link = &f->next;
+        }
+    }
+    *tail = NULL;
+    return claimed;
+}
 
 void append_pending(Finalizer *ready)
 {
@@ -917,11 +882,16 @@ int64_t caml_gc_quick_stat(int64_t ignored)
     return (int64_t)(uintptr_t)st;
 }
 
+static void collect_gc_stats(void)
+{
+    (void)ocamlcc_arc_collect(1);
+    atomic_fetch_add_explicit(&g_gc_collections, 1, memory_order_relaxed);
+}
+
 int64_t caml_gc_stat(int64_t ignored)
 {
     (void)ignored;
-    (void)ocamlcc_arc_collect(1);
-    atomic_fetch_add_explicit(&g_gc_collections, 1, memory_order_relaxed);
+    collect_gc_stats();
     return caml_gc_quick_stat(1);
 }
 
@@ -949,8 +919,7 @@ int64_t caml_gc_set(int64_t ctrl_val)
 int64_t caml_gc_minor(int64_t ignored)
 {
     (void)ignored;
-    (void)ocamlcc_arc_collect(1);
-    atomic_fetch_add_explicit(&g_gc_collections, 1, memory_order_relaxed);
+    collect_gc_stats();
     return 1;
 }
 
@@ -963,23 +932,17 @@ int64_t caml_gc_major_slice(int64_t n_val)
 
 /* Weak clearing is synchronized with ARC destruction and in-place reuse.
  * A cleared slot can never alias the next occupant of the same address. */
+static bool weak_target_gone(Finalizer *f, void *unused)
+{
+    (void)unused;
+    ArcWeakArray *weak = (ArcWeakArray *)(uintptr_t)f->value;
+    return weak->slots[0] == 0;
+}
+
 static void claim_last_finalizers(void)
 {
-    Finalizer *ready = NULL;
-    Finalizer **tail = &ready;
     arc_lock(&g_weak_lock);
-    for (Finalizer **link = &last_finalizers; *link != NULL;) {
-        Finalizer *f = *link;
-        ArcWeakArray *weak = (ArcWeakArray *)(uintptr_t)f->value;
-        if (weak->slots[0] == 0) {
-            *link = f->next;
-            *tail = f;
-            tail = &f->next;
-        } else {
-            link = &f->next;
-        }
-    }
-    *tail = NULL;
+    Finalizer *ready = claim_finalizers(&last_finalizers, weak_target_gone, NULL);
     arc_unlock(&g_weak_lock);
     append_pending(ready);
 }

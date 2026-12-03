@@ -7,31 +7,22 @@ module Step = struct
 end
 
 let parse_deps ~parsed ~(kind : [ `Mli | `Ml ]) path =
-  try
-    let lexbuf () =
-      let src = Sys_util.read_file path in
-      let lb = Lexing.from_string src in
-      Lexing.set_filename lb path;
-      lb
+  let add parse prepared visit =
+    let ast = match prepared parsed path with
+      | Some ast -> ast
+      | None -> Frontend.parse_file parse ~filename:path path
     in
+    visit Depend.String.Map.empty ast
+  in
+  try
     let saved = !Depend.free_structure_names in
     Fun.protect
       ~finally:(fun () -> Depend.free_structure_names := saved)
       (fun () ->
         Depend.free_structure_names := Depend.String.Set.empty;
         (match kind with
-        | `Mli ->
-            let sg = match Ppx.Prepared.interface parsed path with
-              | Some ast -> ast
-              | None -> Parse.interface (lexbuf ())
-            in
-            Depend.add_signature Depend.String.Map.empty sg
-        | `Ml ->
-            let impl = match Ppx.Prepared.implementation parsed path with
-              | Some ast -> ast
-              | None -> Parse.implementation (lexbuf ())
-            in
-            Depend.add_implementation Depend.String.Map.empty impl);
+        | `Mli -> add Parse.interface Ppx.Prepared.interface Depend.add_signature
+        | `Ml -> add Parse.implementation Ppx.Prepared.implementation Depend.add_implementation);
         Ok (Depend.String.Set.elements !Depend.free_structure_names))
   with exn ->
     Error (Printf.sprintf "dependency parse failed for %s:\n%s" path (Frontend.error_msg exn))
@@ -43,241 +34,105 @@ module Plan = struct
   }
 end
 
-let plan_build_dag ?(parsed = Ppx.Prepared.empty) (ocaml_files : string list) : (Plan.group list, string) result =
-  let mli_by_mod : (string, int * string) Hashtbl.t = Hashtbl.create 16 in
-  let ml_by_mod : (string, int * string) Hashtbl.t = Hashtbl.create 16 in
-  let order_counter = ref 0 in
-  let next_ord () =
-    let v = !order_counter in
-    incr order_counter;
-    v
+module Modules = Map.Make (String)
+
+type sources = { intf : int option; impl : int option }
+
+let index_sources files =
+  let rec collect index modules steps = function
+    | [] -> Ok (Array.of_list (List.rev steps), modules)
+    | path :: remaining ->
+        let modname = Pipeline.module_name_of_file path in
+        let sources = Modules.find_opt modname modules
+                      |> Option.value ~default:{ intf = None; impl = None } in
+        let continue kind sources =
+          collect (index + 1) (Modules.add modname sources modules)
+            ({ Step.modname; kind; path } :: steps) remaining
+        in
+        if Filename.check_suffix path ".mli" then
+          if Option.is_some sources.intf then Error ("duplicate .mli for module " ^ modname)
+          else continue `Mli { sources with intf = Some index }
+        else if Filename.check_suffix path ".ml" then
+          if Option.is_some sources.impl then Error ("duplicate .ml for module " ^ modname)
+          else continue `Ml { sources with impl = Some index }
+        else Error ("expected .ml or .mli input: " ^ path)
   in
-  let rec collect = function
-    | [] -> Ok ()
-    | f :: rest ->
-        let modname = Pipeline.module_name_of_file f in
-        let ord = next_ord () in
-        if Filename.check_suffix f ".mli" then begin
-          if Hashtbl.mem mli_by_mod modname then
-            Error ("duplicate .mli for module " ^ modname)
-          else begin
-            Hashtbl.add mli_by_mod modname (ord, f);
-            collect rest
-          end
-        end
-        else if Filename.check_suffix f ".ml" then begin
-          if Hashtbl.mem ml_by_mod modname then
-            Error ("duplicate .ml for module " ^ modname)
-          else begin
-            Hashtbl.add ml_by_mod modname (ord, f);
-            collect rest
-          end
-        end
-        else Error ("expected .ml or .mli input: " ^ f)
+  collect 0 Modules.empty [] files
+
+let source_dependencies ~parsed steps modules =
+  let open Result.Syntax in
+  let hard = Array.make (Array.length steps) [] in
+  let all = Array.make (Array.length steps) [] in
+  let rec discover index =
+    if index = Array.length steps then Ok (hard, all)
+    else
+      let { Step.modname; kind; path } = steps.(index) in
+      let* references = parse_deps ~parsed ~kind path in
+      let depend ?(required = true) target =
+        Option.iter (fun target ->
+          all.(index) <- target :: all.(index);
+          if required then hard.(index) <- target :: hard.(index)) target
+      in
+      if kind = `Ml then depend (Modules.find modname modules).intf;
+      List.iter (fun name ->
+        if name <> modname then
+          match Modules.find_opt name modules with
+          | None -> ()
+          | Some { intf = None; impl } -> depend impl
+          | Some { intf; impl } ->
+              depend intf;
+              if kind = `Ml then depend ~required:false impl) references;
+      discover (index + 1)
   in
-  match collect ocaml_files with
-  | Error _ as e -> e
-  | Ok () ->
-      (* Build graph nodes (modname, `Mli | `Ml) with input order index. *)
-      let nodes = ref [] in
-      Hashtbl.iter
-        (fun modname (ord, path) ->
-          nodes := ({ Step.modname; kind = `Mli; path }, ord) :: !nodes)
-        mli_by_mod;
-      Hashtbl.iter
-        (fun modname (ord, path) ->
-          nodes := ({ Step.modname; kind = `Ml; path }, ord) :: !nodes)
-        ml_by_mod;
-      let nodes =
-        List.sort (fun (_, a) (_, b) -> compare a b) !nodes |> List.map fst
-      in
-      let key_of (s : Step.t) =
-        (s.modname, match s.kind with `Mli -> 0 | `Ml -> 1)
-      in
-      let node_set = Hashtbl.create 32 in
-      List.iteri (fun idx s -> Hashtbl.add node_set (key_of s) (idx, s)) nodes;
-      let n = List.length nodes in
-      let hard_deps = Array.make n [] in
-      let soft_deps = Array.make n [] in
-      let soft_rev = Array.make n [] in
-      let dep_res = ref (Ok ()) in
-      List.iteri
-        (fun i (s : Step.t) ->
-          if !dep_res = Ok () then
-            match parse_deps ~parsed ~kind:s.kind s.path with
-            | Error _ as e -> dep_res := e
-            | Ok mod_refs ->
-                let add_edge ~hard target_key =
-                  match Hashtbl.find_opt node_set target_key with
-                  | Some (j, _) when j <> i ->
-                      if hard && not (List.mem j hard_deps.(i)) then
-                        hard_deps.(i) <- j :: hard_deps.(i);
-                      if not (List.mem j soft_deps.(i)) then begin
-                        soft_deps.(i) <- j :: soft_deps.(i);
-                        soft_rev.(j) <- i :: soft_rev.(j)
-                      end
-                  | _ -> ()
-                in
-                (match s.kind with
-                | `Ml -> add_edge ~hard:true (s.modname, 0)
-                | `Mli -> ());
-                List.iter
-                  (fun dep_mod ->
-                    if dep_mod <> s.modname then begin
-                      if Hashtbl.mem mli_by_mod dep_mod then begin
-                        add_edge ~hard:true (dep_mod, 0);
-                        if s.kind = `Ml && Hashtbl.mem ml_by_mod dep_mod then
-                          add_edge ~hard:false (dep_mod, 1)
-                      end
-                      else if Hashtbl.mem ml_by_mod dep_mod then
-                        add_edge ~hard:true (dep_mod, 1)
-                    end)
-                  mod_refs)
-        nodes;
-      match !dep_res with
-      | Error _ as e -> e
-      | Ok () -> (
-          (* Compute Tarjan SCCs on soft_rev so .mli-mediated mutual .ml
-             dependencies form one SCC while preserving dependency order
-             between SCCs. *)
-          let index = Array.make n (-1) in
-          let lowlink = Array.make n 0 in
-          let on_stack = Array.make n false in
-          let stack = ref [] in
-          let next_idx = ref 0 in
-          let sccs = ref [] in
-          let rec strongconnect v =
-            index.(v) <- !next_idx;
-            lowlink.(v) <- !next_idx;
-            incr next_idx;
-            stack := v :: !stack;
-            on_stack.(v) <- true;
-            List.iter
-              (fun w ->
-                if index.(w) = -1 then begin
-                  strongconnect w;
-                  lowlink.(v) <- min lowlink.(v) lowlink.(w)
-                end
-                else if on_stack.(w) then
-                  lowlink.(v) <- min lowlink.(v) index.(w))
-              soft_rev.(v);
-            if lowlink.(v) = index.(v) then begin
-              let rec pop acc =
-                match !stack with
-                | [] -> acc
-                | w :: rest ->
-                    stack := rest;
-                    on_stack.(w) <- false;
-                    let acc = w :: acc in
-                    if w = v then acc else pop acc
-              in
-              sccs := List.sort compare (pop []) :: !sccs
-            end
-          in
-          for v = 0 to n - 1 do
-            if index.(v) = -1 then strongconnect v
-          done;
-          let scc_arr = Array.of_list !sccs in
-          let num_sccs = Array.length scc_arr in
-          let scc_of = Array.make n 0 in
-          Array.iteri
-            (fun cid members ->
-              List.iter (fun u -> scc_of.(u) <- cid) members)
-            scc_arr;
-          (* Topological order over condensation DAG via Kahn with node-index tie-break. *)
-          let c_rev = Array.make num_sccs [] in
-          let c_deps = Array.make num_sccs [] in
-          let c_indeg = Array.make num_sccs 0 in
-          for i = 0 to n - 1 do
-            let ci = scc_of.(i) in
-            List.iter
-              (fun j ->
-                let cj = scc_of.(j) in
-                if ci <> cj && not (List.mem ci c_rev.(cj)) then begin
-                  c_rev.(cj) <- ci :: c_rev.(cj);
-                  c_deps.(ci) <- cj :: c_deps.(ci);
-                  c_indeg.(ci) <- c_indeg.(ci) + 1
-                end)
-              soft_deps.(i)
-          done;
-          let min_node cid = List.hd scc_arr.(cid) in
-          let cmp_cid a b = compare (min_node a) (min_node b) in
-          let ready_c = ref [] in
-          for cid = 0 to num_sccs - 1 do
-            if c_indeg.(cid) = 0 then ready_c := cid :: !ready_c
-          done;
-          ready_c := List.sort cmp_cid !ready_c;
-          let topo_hard members =
-            let m_set = Hashtbl.create 8 in
-            List.iter (fun u -> Hashtbl.add m_set u ()) members;
-            let indeg = Hashtbl.create 8 in
-            let rev = Hashtbl.create 8 in
-            List.iter
-              (fun u ->
-                Hashtbl.add indeg u 0;
-                Hashtbl.add rev u [])
-              members;
-            List.iter
-              (fun i ->
-                List.iter
-                  (fun j ->
-                    if Hashtbl.mem m_set j then begin
-                      Hashtbl.replace indeg i (Hashtbl.find indeg i + 1);
-                      Hashtbl.replace rev j (i :: Hashtbl.find rev j)
-                    end)
-                  hard_deps.(i))
-              members;
-            let ready = ref [] in
-            List.iter
-              (fun u -> if Hashtbl.find indeg u = 0 then ready := u :: !ready)
-              members;
-            ready := List.sort compare !ready;
-            let out = ref [] in
-            while !ready <> [] do
-              let cur = List.hd !ready in
-              ready := List.tl !ready;
-              out := cur :: !out;
-              List.iter
-                (fun nxt ->
-                  let d = Hashtbl.find indeg nxt - 1 in
-                  Hashtbl.replace indeg nxt d;
-                  if d = 0 then ready := List.sort compare (nxt :: !ready))
-                (Hashtbl.find rev cur)
-            done;
-            if List.length !out <> List.length members then None
-            else Some (List.rev !out)
-          in
-          let scc_pos = Array.make num_sccs (-1) in
-          let groups = ref [] in
-          let group_count = ref 0 in
-          let step_count = ref 0 in
-          let cyclic = ref false in
-          while !ready_c <> [] && not !cyclic do
-            let cid = List.hd !ready_c in
-            ready_c := List.tl !ready_c;
-            (match topo_hard scc_arr.(cid) with
-            | None -> cyclic := true
-            | Some sorted ->
-                let pos = !group_count in
-                incr group_count;
-                scc_pos.(cid) <- pos;
-                let steps = List.map (List.nth nodes) sorted in
-                step_count := !step_count + List.length steps;
-                let deps =
-                  List.map (fun dep -> scc_pos.(dep)) c_deps.(cid)
-                  |> List.sort_uniq compare
-                in
-                groups := { Plan.steps; deps } :: !groups);
-            List.iter
-              (fun nxt ->
-                c_indeg.(nxt) <- c_indeg.(nxt) - 1;
-                if c_indeg.(nxt) = 0 then
-                  ready_c := List.sort cmp_cid (nxt :: !ready_c))
-              c_rev.(cid)
-          done;
-          if !cyclic || !step_count <> n then
-            Error "cyclic module dependency detected"
-          else Ok (List.rev !groups))
+  discover 0
+
+(* Kahn order with a deterministic source-order tie break. Dependencies
+   outside the supplied vertex set have already been scheduled. *)
+let topological_order ~compare ~dependencies vertices =
+  let ready = Digraph.Ready.create ~compare ~dependencies vertices in
+  let rec visit order =
+    match Digraph.Ready.take ready with
+    | None -> if List.length order = List.length vertices then Some (List.rev order) else None
+    | Some vertex -> Digraph.Ready.complete ready vertex; visit (vertex :: order)
+  in
+  visit []
+
+let plan_build_dag ?(parsed = Ppx.Prepared.empty) ocaml_files =
+  let open Result.Syntax in
+  let* steps, modules = index_sources ocaml_files in
+  let* hard, all = source_dependencies ~parsed steps modules in
+  let count = Array.length steps in
+  let components =
+    Digraph.strongly_connected_components (List.init count Fun.id)
+      ~iter_successors:(fun index visit -> List.iter visit all.(index))
+    |> List.map (List.sort Int.compare) |> Array.of_list
+  in
+  let group_of = Array.make count 0 in
+  Array.iteri (fun group -> List.iter (fun index -> group_of.(index) <- group)) components;
+  let dependencies = Array.mapi (fun group members ->
+    List.concat_map (fun index -> all.(index)) members
+    |> List.filter_map (fun index ->
+         let dependency = group_of.(index) in
+         if dependency = group then None else Some dependency)
+    |> List.sort_uniq Int.compare) components
+  in
+  let compare_groups left right =
+    Int.compare (List.hd components.(left)) (List.hd components.(right))
+  in
+  let cyclic = Error "cyclic module dependency detected" in
+  match topological_order ~compare:compare_groups ~dependencies:(Array.get dependencies)
+          (List.init (Array.length components) Fun.id) with
+  | None -> cyclic
+  | Some ordered ->
+      let positions = Array.make (Array.length components) 0 in
+      List.iteri (fun position group -> positions.(group) <- position) ordered;
+      Sys_util.Result_list.map (fun group ->
+        match topological_order ~compare:Int.compare ~dependencies:(Array.get hard) components.(group) with
+        | None -> cyclic
+        | Some indices ->
+            let steps = List.map (Array.get steps) indices in
+            let deps = List.map (Array.get positions) dependencies.(group) |> List.sort Int.compare in
+            Ok { Plan.steps; deps }) ordered
 
 let plan_build_order ?parsed ocaml_files =
   Result.map (List.concat_map (fun (g : Plan.group) -> g.steps)) (plan_build_dag ?parsed ocaml_files)

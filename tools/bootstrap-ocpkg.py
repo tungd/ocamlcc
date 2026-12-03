@@ -6,12 +6,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-from bootstrap import ROOT, detect_zstd_flags
+from bootstrap import ARC_UNIX, ROOT, detect_zstd_flags
 
 
 def main(stage: Path, version_source: Path) -> None:
     stage = stage.resolve()
-    unix = ROOT / "packages/ports/arc-unix"
     runtime = ROOT / "runtime"
     curl = subprocess.check_output(["sh", ROOT / "tools/curl-link-flags.sh"], text=True).splitlines()[1::2]
     _, zstd = detect_zstd_flags()
@@ -26,7 +25,7 @@ def main(stage: Path, version_source: Path) -> None:
     # parser and code generator as the compiler executable.
     if sys.platform == "darwin":
         args.extend(["--ldflags", "-Wl,-stack_size,0x4000000"])
-    args.extend([unix / "unix.mli", unix / "unix.ml", unix / "unix_stubs.c"])
+    args.extend([ARC_UNIX / "unix.mli", ARC_UNIX / "unix.ml", ARC_UNIX / "unix_stubs.c"])
     args.extend(sorted((ROOT / "lib").glob("*.mli")))
     args.extend(sorted((ROOT / "lib").glob("*.ml")))
     args.extend([

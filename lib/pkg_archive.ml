@@ -11,8 +11,7 @@ let check_io f =
   try Ok (f ()) with
   | End_of_file -> Error "truncated tar archive"
   | Sys_error msg | Invalid msg -> Error msg
-  | Unix.Unix_error (code, op, path) ->
-      Error (Printf.sprintf "%s %s: %s" op path (Unix.error_message code))
+  | Unix.Unix_error (code, op, path) -> Error (Sys_util.unix_error code op path)
 
 let with_tar path read =
   let* compression = check_io (fun () ->

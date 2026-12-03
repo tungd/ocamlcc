@@ -35,7 +35,16 @@ let emit_group_wrapper b ~wrapper_name ~pass_clos ~target_global ~arity
   in
   add_function b func
 
-let rec closure_value_of b id : t =
+let allocate_closure b ~code_sym ~arity ~captures =
+  let byte_size = 16 + (8 * captures) in
+  let obj =
+    allocate_block b "clos" ~tag:arc_tag_closure ~scan:captures ~bytes:byte_size in
+  emit b (Store (Storel, Global code_sym, obj));
+  let arity_addr = ptr_offset b obj 8 "arityp" in
+  emit b (Store (Storel, Int (Int64.of_int arity), arity_addr));
+  obj
+
+let closure_value_of b id : t =
   let data_sym =
     closure_wrapper b id (fun () ->
         let info = function_info b id in
@@ -44,54 +53,35 @@ let rec closure_value_of b id : t =
           ~target_global:info.global ~arity:info.arity ~tag_opt:info.tag
           ~group_arity:info.group_arity;
         let sym = next_data_name b "clos" in
-        let items =
-          [ D_word (-1l);
-            D_half arc_tag_closure;
-            D_half 0;
-            D_word 16l;
-            D_word 0l;
-            D_ref (wrapper_name, 0L);
-            D_long (Int64.of_int info.arity) ]
-        in
-        add_data b { name = sym; export = false; align = Some 16; items };
-        sym)
+        add_immortal_data b sym ~tag:arc_tag_closure ~scan:0 ~byte_size:16l ~reserved:0l
+          [D_ref (wrapper_name, 0L); D_long (Int64.of_int info.arity)])
   in
-  let dst = fresh_temp b "pclos" in
-  emit b (Binop (Add, Long, dst, Global data_sym, Int 16L));
-  mark_heap b dst
+  static_payload_ptr b "pclos" data_sym
 
-and alloc_closure b code_sym arity (env : Ident.t list) : t =
+let capture_address b closure i = ptr_offset b closure (16 + 8 * i) "envp"
+
+let store_captures b closure captures resolve =
+  List.iteri (fun i id ->
+    let value = resolve id in
+    emit b (Store (Storel, value, capture_address b closure i))) captures
+
+let bind_closure b id owner captures param =
+  let closure = mark_heap b (Temp param) in
+  bind_value b id closure;
+  Option.iter (fun owner -> bind_value b owner closure) owner;
+  List.iteri (fun i capture ->
+    let address = capture_address b (Temp param) i in
+    bind_value b capture (emit_load b "env" Loadl Long address)) captures
+
+let alloc_closure b code_sym arity (env : Ident.t list) : t =
   let n_env = List.length env in
-  let byte_size = 16 + (8 * n_env) in
-  let obj = fresh_temp b "clos" in
-  emit b
-    (Call
-       ( Long,
-         obj,
-         { fn = Global "arc_alloc";
-           args =
-             [ (Long, Int (Int64.of_int arc_tag_closure));
-               (Long, Int (Int64.of_int n_env));
-               (Long, Int (Int64.of_int byte_size)) ] } ));
-  emit b (Store (Storel, Global code_sym, obj));
-  let arity_addr = ptr_offset b obj 8 "arityp" in
-  emit b (Store (Storel, Int (Int64.of_int arity), arity_addr));
-  List.iteri
-    (fun i ev ->
-      let v =
-        match find_ocaml_value b ev with
-        | Some v -> v
-        | None -> (
-            match function_info_opt b ev with
-            | Some info when not info.has_closure -> closure_value_of b ev
-            | _ ->
-                failwith
-                  (Printf.sprintf "codegen: unbound captured variable %s"
-                     (sanitize (Ident.name ev))))
-      in
-      let addr = ptr_offset b obj (16 + (8 * i)) "envp" in
-      emit b (Store (Storel, v, addr)))
-    env;
+  let obj = allocate_closure b ~code_sym ~arity ~captures:n_env in
+  store_captures b obj env (fun id ->
+    match find_ocaml_value b id, function_info_opt b id with
+    | Some value, _ -> value
+    | None, Some info when not info.has_closure -> closure_value_of b id
+    | None, _ ->
+        failwith (Printf.sprintf "codegen: unbound captured variable %s" (sanitize (Ident.name id))));
   mark_heap b obj
 
 let emit_entry_dispatch b selector entries =
@@ -99,8 +89,7 @@ let emit_entry_dispatch b selector entries =
     | [] -> close_block b Hlt
     | [_, entry, args] -> jump_to_tail_entry b entry args
     | (tag, entry, args) :: rest ->
-        let equal = fresh_temp b "dspsel" in
-        emit b (Cmp (Eq, Long, equal, selector, Int tag));
+        let equal = emit_cmp b "dspsel" Eq Long selector (Int tag) in
         let next = fresh_label b "dspnext" in
         add_entry_predecessor b entry args;
         close_block b (Br (equal, tail_entry_label entry, next));
@@ -171,20 +160,7 @@ let compile_function compile_aexpr b id (lf : Anf.lfunction) ~has_closure
   with_fn_state ?tagged_entries b ~self:(Some id) ~entry_label:"loop"
     ~in_init:false ~incoming_arity:(List.length params) (fun () ->
       with_shadowed_vars b shadowed_ids (fun () ->
-          if has_closure then begin
-            let closure = mark_heap b (Temp clos_param) in
-            bind_value b id closure;
-            Option.iter (fun owner -> bind_value b owner closure) lf.closure_owner;
-            List.iteri
-              (fun i ev ->
-                let addr =
-                  ptr_offset b (Temp clos_param) (16 + (8 * i)) "envp"
-                in
-                let dst = fresh_temp b "env" in
-                emit b (Load (Loadl, Long, dst, addr));
-                bind_value b ev dst)
-              env
-          end;
+          if has_closure then bind_closure b id lf.closure_owner env clos_param;
           let start_values =
             List.map (fun (id, formal) ->
               let boxed = Temp formal in
@@ -288,21 +264,7 @@ let compile_scc_group compile_aexpr b gname ~export ~with_closure members =
             (if with_closure then id :: (Option.to_list def.closure_owner @ captures) else []) @ List.map fst def.params
           in
           with_shadowed_vars b shadowed (fun () ->
-              (match closure_phi with
-              | Some cphi ->
-                  let closure = mark_heap b (Temp cphi) in
-                  bind_value b id closure;
-                  Option.iter (fun owner -> bind_value b owner closure) def.closure_owner;
-                  List.iteri
-                    (fun i ev ->
-                      let addr =
-                        ptr_offset b (Temp cphi) (16 + (8 * i)) "envp"
-                      in
-                      let dst = fresh_temp b "env" in
-                      emit b (Load (Loadl, Long, dst, addr));
-                      bind_value b ev dst)
-                    captures
-              | None -> ());
+              Option.iter (bind_closure b id def.closure_owner captures) closure_phi;
               List.iter2
                 (fun (pid, _) phi -> bind_value b pid (Temp phi))
                 def.params argument_phis;
@@ -318,8 +280,7 @@ let compile_scc_group compile_aexpr b gname ~export ~with_closure members =
           close_block b Hlt
       | _ ->
           start_block b "ret";
-          let res = fresh_temp b "grpres" in
-          emit b (Phi (Long, res, List.rev !ret_preds));
+          let res = emit_phi b "grpres" Long (List.rev !ret_preds) in
           close_block b (Ret (Some res)));
       List.iter (fun member ->
         let names = Option.to_list member.closure_phi @ member.argument_phis in
@@ -351,36 +312,24 @@ let define_pure_function compile_aexpr b id (lf : Anf.lfunction)
       if Option.is_none (emitted_function b id) then
         ignore (compile_function compile_aexpr b id lf ~has_closure:false ~env:[])
 
+let compile_local_function ?self_id compile_aexpr b tail id (fn : Anf.lfunction) body =
+  let env = Codegen_analysis.free_vars_of b ?self_id fn in
+  let has_closure = Option.is_some fn.closure_owner || env <> [] in
+  let arity = List.length fn.params in
+  let code_sym = declare_local b id ~arity ~has_closure in
+  ignore (compile_function compile_aexpr b id fn ~has_closure ~env);
+  if has_closure then bind_value b id (alloc_closure b code_sym arity env);
+  let result = compile_aexpr b tail body in
+  if has_closure then forget_value b id;
+  forget_function b id;
+  result
+
 let compile_fun_binding compile_aexpr b tail id (lf : Anf.lfunction) body =
   match function_info_opt b id with
   | Some info when not info.has_closure ->
       define_pure_function compile_aexpr b id lf info;
       compile_aexpr b tail body
-  | _ ->
-      let env = Codegen_analysis.free_vars_of b lf in
-      let g = alloc_global_name b id in
-      let has_closure = Option.is_some lf.closure_owner || env <> [] in
-      declare_function b id
-        { global = g;
-          arity = List.length lf.params;
-          tag = None;
-          group_arity = List.length lf.params;
-          group_name = None;
-          has_closure };
-      ignore (compile_function compile_aexpr b id lf ~has_closure ~env);
-      if has_closure then begin
-        let clos = alloc_closure b g (List.length lf.params) env in
-        bind_value b id clos;
-        let res = compile_aexpr b tail body in
-        forget_value b id;
-        forget_function b id;
-        res
-      end
-      else begin
-        let res = compile_aexpr b tail body in
-        forget_function b id;
-        res
-      end
+  | _ -> compile_local_function compile_aexpr b tail id lf body
 
 let compile_letrec compile_aexpr b tail (bindings : Anf.rec_binding list) body =
   match bindings with
@@ -396,135 +345,53 @@ let compile_letrec compile_aexpr b tail (bindings : Anf.rec_binding list) body =
           define_pure_function compile_aexpr b rb.id rb.def info)
         bindings;
       compile_aexpr b tail body
-  | [ rb ] ->
-      let env = Codegen_analysis.free_vars_of b ~self_id:rb.id rb.def in
-      let g = alloc_global_name b rb.id in
-      let has_closure = Option.is_some rb.def.closure_owner || env <> [] in
-      declare_function b rb.id
-        { global = g;
-          arity = List.length rb.def.params;
-          tag = None;
-          group_arity = List.length rb.def.params;
-          group_name = None;
-          has_closure };
-      ignore (compile_function compile_aexpr b rb.id rb.def ~has_closure ~env);
-      if has_closure then begin
-        let clos = alloc_closure b g (List.length rb.def.params) env in
-        bind_value b rb.id clos;
-        let res = compile_aexpr b tail body in
-        forget_value b rb.id;
-        forget_function b rb.id;
-        res
-      end
-      else begin
-        let res = compile_aexpr b tail body in
-        forget_function b rb.id;
-        res
-      end
+  | [rb] -> compile_local_function ~self_id:rb.id compile_aexpr b tail rb.id rb.def body
   | _ ->
       let infos =
         List.map
           (fun (rb : Anf.rec_binding) ->
-            let g = alloc_global_name b rb.id in
             let arity = List.length rb.def.params in
-            declare_function b rb.id
-              { global = g;
-                arity;
-                tag = None;
-                group_arity = arity;
-                group_name = None;
-                has_closure = true };
+            let g = declare_local b rb.id ~arity ~has_closure:true in
             let env = Codegen_analysis.free_vars_of b ~self_id:rb.id rb.def in
-            let obj = fresh_temp b "clos" in
-            let n_env = List.length env in
-            emit b
-              (Call
-                 ( Long,
-                   obj,
-                   { fn = Global "arc_alloc";
-                     args =
-                       [ (Long, Int (Int64.of_int arc_tag_closure));
-                         (Long, Int (Int64.of_int n_env));
-                         (Long, Int (Int64.of_int (16 + (8 * n_env)))) ] } ));
-            emit b (Store (Storel, Global g, obj));
-            let arity_addr = ptr_offset b obj 8 "arityp" in
-            emit b (Store (Storel, Int (Int64.of_int arity), arity_addr));
+            let obj = allocate_closure b ~code_sym:g ~arity ~captures:(List.length env) in
             bind_value b rb.id (mark_heap b obj);
             (rb, g, env, obj))
           bindings
       in
-      let cyclic_ids =
-        let ids =
-          List.map (fun ((rb : Anf.rec_binding), _, _, _) -> rb.id) infos
-        in
-        let edges_of id =
-          match
-            List.find_opt
-              (fun ((rb : Anf.rec_binding), _, _, _) -> Ident.same rb.id id)
-              infos
-          with
-          | Some (_, _, env, _) ->
-              List.filter (fun ev -> List.exists (Ident.same ev) ids) env
-          | None -> []
-        in
-        let can_reach src dst =
-          let rec dfs visited = function
-            | [] -> false
-            | x :: rest ->
-                if Ident.same x dst then true
-                else if List.exists (Ident.same x) visited then dfs visited rest
-                else dfs (x :: visited) (edges_of x @ rest)
-          in
-          dfs [] (edges_of src)
-        in
-        List.filter (fun id -> can_reach id id) ids
+      let binding_ids = List.map (fun (rb : Anf.rec_binding) -> rb.id) bindings in
+      let by_id = List.fold_left (fun map (((rb : Anf.rec_binding), _, _, _) as info) ->
+        Ident.Map.add rb.id info map) Ident.Map.empty infos in
+      let find_info id = Ident.Map.find id by_id in
+      let capture_edges id =
+        let _, _, captures, _ = find_info id in
+        List.filter (fun capture -> Ident.Map.mem capture by_id) captures |> Ident.Set.of_list
       in
+      let cyclic = List.fold_left (fun cyclic -> function
+        | [id] when not (Ident.Set.mem id (capture_edges id)) -> cyclic
+        | group -> List.fold_left (fun set id -> Ident.Set.add id set) cyclic group)
+        Ident.Set.empty (Codegen_analysis.strongly_connected_components binding_ids capture_edges)
+      in
+      let cyclic_ids = List.filter (fun id -> Ident.Set.mem id cyclic) binding_ids in
       if cyclic_ids <> [] then
         Printf.eprintf
           "ocamlcc: warning: cyclic non-pure mutual let rec closures (%s) form an \
            ARC reference cycle; lift to top-level or call arc_collect ()\n%!"
           (String.concat ", " (List.map Ident.name cyclic_ids));
-      List.iter
-        (fun (_, _, env, obj) ->
-          List.iteri
-            (fun i ev ->
-              let v = Option.get (find_ocaml_value b ev) in
-              if
-                List.exists
-                  (fun (rb : Anf.rec_binding) -> Ident.same rb.id ev)
-                  bindings
-              then
-                emit b
-                  (Call_void
-                     { fn = Global "arc_retain_val"; args = [ (Long, v) ] });
-              let addr = ptr_offset b obj (16 + (8 * i)) "envp" in
-              emit b (Store (Storel, v, addr)))
-            env)
-        infos;
+      List.iter (fun (_, _, captures, closure) ->
+        store_captures b closure captures (fun id ->
+          let value = Option.get (find_ocaml_value b id) in
+          if Ident.Map.mem id by_id then
+            emit b (Call_void { fn = Global "arc_retain_val"; args = [Long, value] });
+          value)) infos;
       let arities =
-        List.map
-          (fun ((rb : Anf.rec_binding), _, _, _) ->
-            (rb.id, List.length rb.def.params))
-          infos
-      in
-      let find_info id =
-        match
-          List.find_opt
-            (fun ((rb : Anf.rec_binding), _, _, _) -> Ident.same rb.id id)
-            infos
-        with
-        | Some x -> x
-        | None -> assert false
-      in
-      let binding_ids =
-        List.map (fun ((rb : Anf.rec_binding), _, _, _) -> rb.id) infos
+        List.map (fun (rb : Anf.rec_binding) -> rb.id, List.length rb.def.params) bindings
       in
       let callee_edges id =
         let rb, _, _, _ = find_info id in
         Codegen_analysis.tail_callees ~arities rb.def.body
         |> Ident.Set.filter (fun callee ->
                not (Ident.same callee id)
-               && List.exists (Ident.same callee) binding_ids)
+               && Ident.Map.mem callee by_id)
       in
       let sccs =
         Codegen_analysis.strongly_connected_components binding_ids callee_edges
@@ -536,26 +403,10 @@ let compile_letrec compile_aexpr b tail (bindings : Anf.rec_binding list) body =
             else
               let gname = fresh_group_name b in
               let comp_infos = List.map find_info comp in
-              let group_arity =
-                List.fold_left
-                  (fun acc ((rb : Anf.rec_binding), _, _, _) ->
-                    max acc (List.length rb.def.params))
-                  0 comp_infos
-              in
-              List.iteri
-                (fun i ((rb : Anf.rec_binding), wrapper_g, _, _) ->
-                  let info = function_info b rb.id in
-                  let tag = Int64.of_int (i + 1) in
-                  declare_function b rb.id
-                    { info with
-                      global = gname;
-                      tag = Some tag;
-                      group_arity;
-                      group_name = Some gname };
-                  emit_group_wrapper b ~wrapper_name:wrapper_g ~pass_clos:true
-                    ~target_global:gname ~arity:info.arity ~tag_opt:(Some tag)
-                    ~group_arity)
-                comp_infos;
+              assign_group b gname comp (fun previous entry ->
+                emit_group_wrapper b ~wrapper_name:previous.global ~pass_clos:true
+                  ~target_global:entry.global ~arity:entry.arity ~tag_opt:entry.tag
+                  ~group_arity:entry.group_arity);
               Some (gname, comp_infos))
           sccs
       in

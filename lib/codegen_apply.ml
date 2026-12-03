@@ -14,38 +14,22 @@ let application_vector b values =
   args
 
 let emit_closure_jump b clos args =
-  let code = fresh_temp b "clos_code" in
-  emit b (Load (Loadl, Long, code, clos));
+  let code = emit_load b "clos_code" Loadl Long clos in
   close_block b (Tail_call { fn = code; args = long_args (clos :: args) })
 
 let call_closure b clos_val (arg_vals : t list) : t =
   let n = List.length arg_vals in
   let dst = fresh_temp b "capp" in
   let call_helper sym args =
-    emit b
-      (Call
-         ( Long,
-           dst,
-           { fn = Global sym;
-             args = long_args (clos_val :: args) } ));
+    emit b (Call (Long, dst, { fn = Global sym; args = long_args (clos_val :: args) }));
     dst
   in
   match n with
   | 0 -> clos_val
-  | 1 -> call_helper "ocamlcc_apply1_raw" arg_vals
-  | 2 -> call_helper "ocamlcc_apply2_raw" arg_vals
-  | 3 -> call_helper "ocamlcc_apply3_raw" arg_vals
-  | 4 -> call_helper "ocamlcc_apply4_raw" arg_vals
+  | 1 | 2 | 3 | 4 -> call_helper (Printf.sprintf "ocamlcc_apply%d_raw" n) arg_vals
   | _ ->
       let arr = application_vector b arg_vals in
-      emit b
-        (Call
-           ( Long,
-             dst,
-             { fn = Global "ocamlcc_apply_n_raw";
-               args =
-                 [ (Long, clos_val); (Long, Int (Int64.of_int n)); (Long, arr) ] } ));
-      dst
+      call_helper "ocamlcc_apply_n_raw" [Int (Int64.of_int n); arr]
 
 (* Runtime slow application can finish immediately or prepare a saturated
    call. Load its outgoing values while the scratch buffers are still live. *)
@@ -60,14 +44,13 @@ let tail_apply_entry b arity =
       let max_arity = max_tailcall_args b - 1 in
       let pending = fresh_temp b "pending_call" in
       emit_start_alloc b pending (8 * (max_arity + 2));
-      let result = fresh_temp b "apply_result" in
-      emit b (Call (Long, result, {
+      let result =
+        define_temp b "apply_result" (fun dst -> Call (Long, dst, {
         fn = Global "ocamlcc_prepare_tail_call";
         args = long_args [Temp clos; Int (Int64.of_int arity); argv; pending;
                           Int (Int64.of_int max_arity)];
-      }));
-      let count = fresh_temp b "apply_arity" in
-      emit b (Load (Loadl, Long, count, pending));
+      })) in
+      let count = emit_load b "apply_arity" Loadl Long pending in
       let done_ = fresh_label b "apply_done" in
       let dispatch = fresh_label b "apply_dispatch" in
       close_block b (Br (count, dispatch, done_));
@@ -76,16 +59,14 @@ let tail_apply_entry b arity =
       start_block b dispatch;
       let load index =
         let address = ptr_offset b pending (8 * index) "pending_slot" in
-        let value = fresh_temp b "pending_arg" in
-        emit b (Load (Loadl, Long, value, address));
-        value
+        emit_load b "pending_arg" Loadl Long address
       in
       let closure = load 1 in
       for n = 1 to max_arity do
         let jump = fresh_label b "apply_jump" in
         let next = fresh_label b "apply_next" in
-        let matches = fresh_temp b "apply_matches" in
-        emit b (Cmp (Eq, Long, matches, count, Int (Int64.of_int n)));
+        let matches =
+          emit_cmp b "apply_matches" Eq Long count (Int (Int64.of_int n)) in
         close_block b (Br (matches, jump, next));
         start_block b jump;
         emit_closure_jump b closure (List.init n (fun index -> load (2 + index)));
@@ -106,28 +87,20 @@ let closure b ~tail clos args =
     let check_arity = fresh_label b "apply_arity" in
     let exact = fresh_label b "apply_exact" in
     let slow = fresh_label b "apply_slow" in
-    let lo = fresh_temp b "clos_tag_bit" in
-    let tagged = fresh_temp b "clos_is_int" in
-    let null = fresh_temp b "clos_is_null" in
-    let invalid = fresh_temp b "clos_invalid" in
-    emit b (Binop (And, Long, lo, clos, Int 1L));
-    emit b (Cmp (Ne, Long, tagged, lo, Int 0L));
-    emit b (Cmp (Eq, Long, null, clos, Int 0L));
-    emit b (Binop (Or, Word, invalid, tagged, null));
+    let lo = emit_binop b "clos_tag_bit" And Long clos (Int 1L) in
+    let tagged = emit_cmp b "clos_is_int" Ne Long lo (Int 0L) in
+    let null = emit_cmp b "clos_is_null" Eq Long clos (Int 0L) in
+    let invalid = emit_binop b "clos_invalid" Or Word tagged null in
     close_block b (Br (invalid, slow, header));
     start_block b header;
     let tag_addr = ptr_offset b clos (-12) "clos_tag_addr" in
-    let tag = fresh_temp b "clos_tag" in
-    let is_closure = fresh_temp b "is_closure" in
-    emit b (Load (Loaduh, Word, tag, tag_addr));
-    emit b (Cmp (Eq, Word, is_closure, tag, Int (Int64.of_int arc_tag_closure)));
+    let tag = emit_load b "clos_tag" Loaduh Word tag_addr in
+    let is_closure = emit_cmp b "is_closure" Eq Word tag (Int (Int64.of_int arc_tag_closure)) in
     close_block b (Br (is_closure, check_arity, slow));
     start_block b check_arity;
     let arity_addr = ptr_offset b clos 8 "clos_arity_addr" in
-    let expected = fresh_temp b "clos_arity" in
-    let matches = fresh_temp b "clos_exact" in
-    emit b (Load (Loadl, Long, expected, arity_addr));
-    emit b (Cmp (Eq, Long, matches, expected, Int (Int64.of_int arity)));
+    let expected = emit_load b "clos_arity" Loadl Long arity_addr in
+    let matches = emit_cmp b "clos_exact" Eq Long expected (Int (Int64.of_int arity)) in
     close_block b (Br (matches, exact, slow));
     start_block b exact;
     emit_closure_jump b clos args;

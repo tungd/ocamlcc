@@ -7,6 +7,27 @@
 
 type error = { msg : string }
 
+let rec split_function_type env ty =
+  let ty = Ctype.expand_head env ty in
+  match Types.get_desc ty with
+  | Types.Tpoly (inner, _) -> split_function_type env inner
+  | Types.Tarrow (_, arg, ret, _) ->
+      let params, result = split_function_type env ret in
+      arg :: params, result
+  | _ -> [], ty
+
+let iter_signature_slots visit signature =
+  let rec iter slot = function
+    | [] -> ()
+    | item :: rest when Includemod.is_runtime_component item ->
+        visit item (Some slot);
+        iter (slot + 1) rest
+    | item :: rest ->
+        visit item None;
+        iter slot rest
+  in
+  iter 0 signature
+
 let error_msg exn =
   let format_report err =
     let buf = Buffer.create 256 in
@@ -42,39 +63,22 @@ let error_msg exn =
 let with_flags ~include_dirs ~emit_cmi ~nopervasives ~nostdlib
     ?(hidden_include_dirs = []) ?(no_alias_deps = false) ?(nolabels = false)
     ?(open_modules = []) f =
-  let saved_inc = !Clflags.include_dirs in
-  let saved_hidden = !Clflags.hidden_include_dirs in
-  let saved_dont = !Clflags.dont_write_files in
-  let saved_nop = !Clflags.nopervasives in
-  let saved_nostd = !Clflags.no_std_include in
-  let saved_noad = !Clflags.no_alias_deps in
-  let saved_classic = !Clflags.classic in
-  let saved_open = !Clflags.open_modules in
-  Fun.protect
-    ~finally:(fun () ->
-      Clflags.include_dirs := saved_inc;
-      Clflags.hidden_include_dirs := saved_hidden;
-      Clflags.dont_write_files := saved_dont;
-      Clflags.nopervasives := saved_nop;
-      Clflags.no_std_include := saved_nostd;
-      Clflags.no_alias_deps := saved_noad;
-      Clflags.classic := saved_classic;
-      Clflags.open_modules := saved_open;
-      Compmisc.init_path ())
-    (fun () ->
-      Clflags.include_dirs := include_dirs;
-      Clflags.hidden_include_dirs := hidden_include_dirs;
-      Clflags.dont_write_files := not emit_cmi;
-      Clflags.nopervasives := nopervasives;
-      Clflags.no_std_include := nostdlib;
-      Clflags.no_alias_deps := no_alias_deps;
-      Clflags.classic := nolabels;
-      (* Clflags.open_modules stores modules in reverse CLI order (later -open
-         at the head so it shadows earlier ones). *)
-      Clflags.open_modules := List.rev open_modules;
+  let flags = Misc.[
+    R (Clflags.include_dirs, include_dirs);
+    R (Clflags.hidden_include_dirs, hidden_include_dirs);
+    R (Clflags.dont_write_files, not emit_cmi);
+    R (Clflags.nopervasives, nopervasives);
+    R (Clflags.no_std_include, nostdlib);
+    R (Clflags.no_alias_deps, no_alias_deps);
+    R (Clflags.classic, nolabels);
+    (* Later -open flags shadow earlier ones. *)
+    R (Clflags.open_modules, List.rev open_modules);
+  ] in
+  Fun.protect ~finally:(fun () -> Compmisc.init_path ()) (fun () ->
+    Misc.protect_refs flags (fun () ->
       ignore (Warnings.parse_options false "-a");
       Compmisc.init_path ();
-      f ())
+      f ()))
 
 module Implementation = struct
   type t = {
@@ -113,6 +117,21 @@ let nonsuspending_externals structure =
   iterator.structure iterator structure;
   List.sort_uniq String.compare !symbols
 
+let parse_source parse ~filename ~source = function
+  | Some ast -> ast
+  | None ->
+      let lexbuf = Lexing.from_string source in
+      Lexing.set_filename lexbuf filename;
+      parse lexbuf
+
+let parse_file parse ~filename path =
+  parse_source parse ~filename ~source:(Sys_util.read_file path) None
+
+let with_parsed_env parse ~filename ~source ast f () =
+  Location.input_name := filename;
+  let parsetree = parse_source parse ~filename ~source ast in
+  f parsetree (Compmisc.initial_env ())
+
 let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?(emit_cmi = false)
     ?(nopervasives = false) ?(nostdlib = false) ?(no_alias_deps = false)
     ?(nolabels = false) ?(open_modules = []) ~resolve_imports
@@ -120,17 +139,8 @@ let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?
   let source_file = Option.value ~default:filename source_file in
   try
     with_flags ~include_dirs ?hidden_include_dirs ~emit_cmi ~nopervasives ~nostdlib ~no_alias_deps
-      ~nolabels ~open_modules (fun () ->
-        Location.input_name := filename;
-        let parsetree =
-          match ast with
-          | Some ast -> ast
-          | None ->
-              let lexbuf = Lexing.from_string source in
-              Lexing.set_filename lexbuf filename;
-              Parse.implementation lexbuf
-        in
-        let env = Compmisc.initial_env () in
+      ~nolabels ~open_modules
+      (with_parsed_env Parse.implementation ~filename ~source ast (fun parsetree env ->
         let prefix =
           Option.value ~default:(Filename.remove_extension filename)
             output_prefix
@@ -162,7 +172,7 @@ let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?
           else []
         in
         Ok { Implementation.lambda = program; cmis; interface;
-             nonsuspending_externals = nonsuspending_externals impl.structure })
+             nonsuspending_externals = nonsuspending_externals impl.structure }))
   with exn -> Error { msg = error_msg exn }
 
 let compile_implementation ?ast ?include_dirs ?hidden_include_dirs ?output_prefix ?emit_cmi ?nopervasives
@@ -179,17 +189,8 @@ let compile_interface ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_pre
   ignore modname;
   try
     with_flags ~include_dirs ?hidden_include_dirs ~emit_cmi:true ~nopervasives ~nostdlib
-      ~no_alias_deps ~nolabels ~open_modules (fun () ->
-        Location.input_name := filename;
-        let parsetree =
-          match ast with
-          | Some ast -> ast
-          | None ->
-              let lexbuf = Lexing.from_string source in
-              Lexing.set_filename lexbuf filename;
-              Parse.interface lexbuf
-        in
-        let env = Compmisc.initial_env () in
+      ~no_alias_deps ~nolabels ~open_modules
+      (with_parsed_env Parse.interface ~filename ~source ast (fun parsetree env ->
         let prefix =
           Option.value ~default:(Filename.remove_extension filename)
             output_prefix
@@ -202,23 +203,14 @@ let compile_interface ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_pre
             sg.Typedtree.sig_type cmi_art
         in
         Typemod.save_signature unit_info sg env cmi;
-        Ok (Unit_info.Artifact.filename cmi_art))
+        Ok (Unit_info.Artifact.filename cmi_art)))
   with exn -> Error { msg = error_msg exn }
 
 let with_typed_interface ?ast ?(include_dirs = []) ?(nopervasives = false)
     ?(nostdlib = false) ~filename source f : ('a, error) result =
   try
-    with_flags ~include_dirs ~emit_cmi:false ~nopervasives ~nostdlib (fun () ->
-        Location.input_name := filename;
-        let parsetree =
-          match ast with
-          | Some ast -> ast
-          | None ->
-              let lexbuf = Lexing.from_string source in
-              Lexing.set_filename lexbuf filename;
-              Parse.interface lexbuf
-        in
-        let env = Compmisc.initial_env () in
+    with_flags ~include_dirs ~emit_cmi:false ~nopervasives ~nostdlib
+      (with_parsed_env Parse.interface ~filename ~source ast (fun parsetree env ->
         let sg = Typemod.type_interface env parsetree in
-        Ok (f sg sg.Typedtree.sig_final_env))
+        Ok (f sg sg.Typedtree.sig_final_env)))
   with exn -> Error { msg = error_msg exn }

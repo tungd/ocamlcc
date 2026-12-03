@@ -285,12 +285,7 @@ void *alloc_object(uint16_t tag, uint16_t scan_fields, uint32_t byte_size)
     if ((uint64_t)sizeof(ArcHeader) + (uint64_t)byte_size > (uint64_t)UINT32_MAX)
         pal_abort();
     ArcHeader *hdr = slab_alloc((uint32_t)sizeof(ArcHeader) + byte_size);
-    atomic_init(&hdr->refcount, 1u);
-    hdr->tag = tag;
-    atomic_init(&hdr->scan_fields, scan_fields);
-    hdr->byte_size = byte_size;
-    hdr->reserved = 0;
-    account_objects(&g_live_objects, 1);
+    init_live_header(hdr, tag, scan_fields, byte_size);
     account_words((uint64_t)(byte_size / 8u) + 2u);
     return hdr + 1;
 }

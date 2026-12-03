@@ -159,6 +159,12 @@ let bound_value b id = Hashtbl.find b.vars id
 let bound_value_opt b id = Hashtbl.find_opt b.vars id
 let forget_value b id = Hashtbl.remove b.vars id
 
+let with_value b id value f =
+  bind_value b id value;
+  let result = f () in
+  forget_value b id;
+  result
+
 let bind_slot b id slot = Hashtbl.replace b.mut_vars id slot
 let mutable_slot b id = Hashtbl.find b.mut_vars id
 let mutable_slot_opt b id = Hashtbl.find_opt b.mut_vars id
@@ -171,13 +177,7 @@ let forget_function b id = Hashtbl.remove b.funs id
 let record_function b id info = Hashtbl.replace b.emitted_funs id info
 let emitted_function b id = Hashtbl.find_opt b.emitted_funs id
 
-let closure_wrapper b id make =
-  match Hashtbl.find_opt b.clos_wrappers id with
-  | Some symbol -> symbol
-  | None ->
-      let symbol = make () in
-      Hashtbl.replace b.clos_wrappers id symbol;
-      symbol
+let closure_wrapper b = Sys_util.memoized b.clos_wrappers
 
 let fresh_group_name b =
   let name = Printf.sprintf "ocamlcc_%s_group%d" b.prefix b.group_counter in
@@ -261,6 +261,21 @@ let alloc_global_name b id =
   in
   pick 0
 
+let declare_local b id ~arity ~has_closure =
+  let global = alloc_global_name b id in
+  declare_function b id
+    { global; arity; tag = None; group_arity = arity; group_name = None; has_closure };
+  global
+
+let assign_group b name ids on_entry =
+  let members = List.map (fun id -> id, function_info b id) ids in
+  let group_arity = List.fold_left (fun arity (_, info) -> max arity info.arity) 0 members in
+  List.iteri (fun i (id, previous) ->
+    let updated = { previous with global = name; group_arity; group_name = Some name;
+                                  tag = Some (Int64.of_int (i + 1)) } in
+    declare_function b id updated;
+    on_entry previous updated) members
+
 let fresh_name b base =
   let n = Printf.sprintf "%s.%d" base b.temp_counter in
   b.temp_counter <- b.temp_counter + 1;
@@ -315,6 +330,17 @@ let emit b inst =
       ignore (mark_heap b dst)
   | _ -> ());
   b.cur_fn.insts <- inst :: b.cur_fn.insts
+
+let define_temp b hint make =
+  let dst = fresh_temp b hint in
+  emit b (make dst);
+  dst
+
+let emit_binop b hint op ty lhs rhs = define_temp b hint (fun dst -> Binop (op, ty, dst, lhs, rhs))
+let emit_cmp b hint op ty lhs rhs = define_temp b hint (fun dst -> Cmp (op, ty, dst, lhs, rhs))
+let emit_load b hint op ty address = define_temp b hint (fun dst -> Load (op, ty, dst, address))
+let emit_call b hint ty call = define_temp b hint (fun dst -> Call (ty, dst, call))
+let emit_phi b hint ty incoming = define_temp b hint (fun dst -> Phi (ty, dst, incoming))
 
 let emit_loc b id =
   if not (Ident.Map.is_empty b.locs) && b.cur_fn.term = None then
@@ -471,13 +497,10 @@ let fits_tailcall b ?(incoming_arity = b.cur_fn.incoming_arity) argc =
   argc <= Target.max_tailcall_args b.target ~incoming_arity
 
 let tail_apply_helper b arity emit =
-  match Hashtbl.find_opt b.tail_apply_helpers arity with
-  | Some name -> name
-  | None ->
-      let name = Printf.sprintf "ocamlcc_tail_apply_%s_%d" b.prefix arity in
-      emit name;
-      Hashtbl.add b.tail_apply_helpers arity name;
-      name
+  Sys_util.memoized b.tail_apply_helpers arity (fun () ->
+    let name = Printf.sprintf "ocamlcc_tail_apply_%s_%d" b.prefix arity in
+    emit name;
+    name)
 
 let return_call b ~tail call =
   if tail && try_handler b = None && fits_tailcall b (List.length call.args) then begin
@@ -494,34 +517,36 @@ let tag_int n = Int64.logor (Int64.mul (Int64.of_int n) 2L) 1L
 let ptr_offset b base off_bytes base_name =
   if off_bytes = 0 then base
   else
-    let dst = fresh_temp b base_name in
-    emit b (Binop (Add, Long, dst, base, Int (Int64.of_int off_bytes)));
-    dst
+    define_temp b base_name (fun dst -> Binop (Add, Long, dst, base, Int (Int64.of_int off_bytes)))
 
 let untag b = function
   | Int value -> Int (Int64.shift_right value 1)
   | value ->
-      let raw = fresh_temp b "untag" in
-      emit b (Binop (Sar, Long, raw, value, Int 1L));
-      raw
+      emit_binop b "untag" Sar Long value (Int 1L)
 
 let retag b v =
-  let t = fresh_temp b "retag" in
-  emit b (Binop (Shl, Long, t, v, Int 1L));
-  let t' = fresh_temp b "tag" in
-  emit b (Binop (Add, Long, t', t, Int 1L));
-  t'
+  let t = emit_binop b "retag" Shl Long v (Int 1L) in
+  emit_binop b "tag" Add Long t (Int 1L)
 
 let find_ocaml_value b id =
   match Hashtbl.find_opt b.vars id with
   | Some _ as value -> value
   | None -> Option.map (retag b) (Hashtbl.find_opt b.cur_fn.untagged_indices id)
 
+let reserve_data_name b prefix =
+  let name = Printf.sprintf "%s.%d" prefix b.data_counter in
+  b.data_counter <- b.data_counter + 1;
+  name
+
+let add_immortal_data b name ~tag ~scan ~byte_size ~reserved fields =
+  let header = [D_word (-1l); D_half tag; D_half scan; D_word byte_size; D_word reserved] in
+  add_data b { name; export = false; align = Some 16; items = header @ fields };
+  name
+
 (* Emits an immortal ArcHeader + NUL-terminated bytes for a string literal
    and returns the data symbol (payload starts at offset 16). *)
 let string_data b s =
-  let name = Printf.sprintf "str.%d" b.data_counter in
-  b.data_counter <- b.data_counter + 1;
+  let name = reserve_data_name b "str" in
   let len = String.length s in
   let plain c =
     let c = Char.code c in
@@ -540,32 +565,12 @@ let string_data b s =
     in
     go "" [] 0
   in
-  let hdr_items =
-    [ D_word (-1l);
-      D_half arc_tag_string;
-      D_half 0;
-      D_word (Int32.of_int (len + 1));
-      D_word (Int32.of_int len) ]
-  in
-  b.datas <-
-    { name; export = false; align = Some 16; items = hdr_items @ byte_items }
-    :: b.datas;
-  name
+  add_immortal_data b name ~tag:arc_tag_string ~scan:0
+    ~byte_size:(Int32.of_int (len + 1)) ~reserved:(Int32.of_int len) byte_items
 
 let immortal_box_data b ~prefix ~tag ~byte_size ?(reserved = 0l) items =
-  let name = Printf.sprintf "%s.%d" prefix b.data_counter in
-  b.data_counter <- b.data_counter + 1;
-  let hdr_items =
-    [ D_word (-1l);
-      D_half tag;
-      D_half 0;
-      D_word byte_size;
-      D_word reserved ]
-  in
-  b.datas <-
-    { name; export = false; align = Some 16; items = hdr_items @ items }
-    :: b.datas;
-  name
+  let name = reserve_data_name b prefix in
+  add_immortal_data b name ~tag ~scan:0 ~byte_size ~reserved items
 
 let float_data b f =
   immortal_box_data b ~prefix:"flt" ~tag:arc_tag_float ~byte_size:8l
@@ -580,37 +585,36 @@ let float_array_data b fs =
   immortal_box_data b ~prefix:"fa" ~tag:arc_tag_float_array
     ~byte_size:(Int32.of_int (8 * List.length fs)) items
 
-let rec const_data_item b (c : Anf.const_item) : data_item =
-  match c with
-  | C_int n -> D_long (tag_int n)
-  | C_char ch -> D_long (tag_int (Char.code ch))
-  | C_string s -> D_ref (string_data b s, 16L)
-  | C_float f -> D_ref (float_data b f, 16L)
-  | C_int32 n -> D_ref (custom_data b custom_kind_int32 (Int64.of_int32 n), 16L)
-  | C_int64 n -> D_ref (custom_data b custom_kind_int64 n, 16L)
-  | C_nativeint n ->
-      D_ref (custom_data b custom_kind_nativeint (Int64.of_nativeint n), 16L)
-  | C_float_array fs -> D_ref (float_array_data b fs, 16L)
-  | C_block (tag, items) ->
-      let sym = emit_const_block b tag items in
-      D_ref (sym, 16L)
+let static_payload_ptr b hint symbol =
+  mark_heap b (emit_binop b hint Add Long (Global symbol) (Int 16L))
+
+type constant_placement = Immediate of int64 | Static of string * string
+
+let rec place_constant b : Anf.const_item -> constant_placement = function
+  | C_int n -> Immediate (tag_int n)
+  | C_char ch -> Immediate (tag_int (Char.code ch))
+  | C_string s -> Static ("str", string_data b s)
+  | C_float f -> Static ("flt", float_data b f)
+  | C_int32 n -> Static ("i32", custom_data b custom_kind_int32 (Int64.of_int32 n))
+  | C_int64 n -> Static ("i64", custom_data b custom_kind_int64 n)
+  | C_nativeint n -> Static ("nat", custom_data b custom_kind_nativeint (Int64.of_nativeint n))
+  | C_float_array fs -> Static ("farr", float_array_data b fs)
+  | C_block (tag, items) -> Static ("cblk", emit_const_block b tag items)
 
 and emit_const_block b tag items =
-  let name = Printf.sprintf "cblk.%d" b.data_counter in
-  b.data_counter <- b.data_counter + 1;
-  let nfields = List.length items in
-  let field_items = List.map (const_data_item b) items in
-  let hdr_items =
-    [ D_word (-1l);
-      D_half tag;
-      D_half nfields;
-      D_word (Int32.of_int (8 * nfields));
-      D_word 0l ]
-  in
-  b.datas <-
-    { name; export = false; align = Some 16; items = hdr_items @ field_items }
-    :: b.datas;
-  name
+  let name = reserve_data_name b "cblk" in
+  let scan = List.length items in
+  let fields = List.map (fun item ->
+    match place_constant b item with
+    | Immediate n -> D_long n
+    | Static (_, symbol) -> D_ref (symbol, 16L)) items in
+  add_immortal_data b name ~tag ~scan
+    ~byte_size:(Int32.of_int (8 * scan)) ~reserved:0l fields
+
+let emit_constant b constant =
+  match place_constant b constant with
+  | Immediate n -> Int n
+  | Static (hint, symbol) -> static_payload_ptr b hint symbol
 
 (* ------------------------------------------------------------------ *)
 (* Shared runtime/lowering helpers                                     *)
@@ -648,8 +652,7 @@ let emit_single_thread_rc b operation value done_ =
   close_block b (Br (immortal, done_, mortal));
   start_block b mortal;
   let update op =
-    let next = fresh_temp b "rc_next" in
-    emit b (Binop (op, Word, next, count, Int 1L));
+    let next = emit_binop b "rc_next" op Word count (Int 1L) in
     emit b (Store (Storew, next, header));
     close_block b (Jmp done_)
   in
@@ -659,8 +662,7 @@ let emit_single_thread_rc b operation value done_ =
       let shared = fresh_label b "rc_shared" in
       let decrement = fresh_label b "rc_decrement" in
       let slow = fresh_label b "rc_release_slow" in
-      let has_other_owner = fresh_temp b "rc_shared" in
-      emit b (Cmp (Ult, Word, has_other_owner, Int 1L, count));
+      let has_other_owner = emit_cmp b "rc_shared" Ult Word (Int 1L) count in
       close_block b (Br (has_other_owner, shared, slow));
       start_block b shared;
       let flags_addr = ptr_offset b header 12 "rc_flags_ptr" in
@@ -676,8 +678,7 @@ let emit_single_thread_rc b operation value done_ =
       emit b (Binop (Sub, Word, leaf_index, tag, Int (Int64.of_int arc_tag_string)));
       emit b (Cmp (Ult, Word, leaf, leaf_index,
                   Int (Int64.of_int (arc_tag_custom - arc_tag_string + 1))));
-      let can_decrement = fresh_temp b "rc_can_decrement" in
-      emit b (Binop (Or, Word, can_decrement, buffered, leaf));
+      let can_decrement = emit_binop b "rc_can_decrement" Or Word buffered leaf in
       close_block b (Br (can_decrement, decrement, slow));
       start_block b decrement;
       update Sub;
@@ -759,14 +760,11 @@ let finish_bounds_guard b ?drop_on_oob ?on_oob ~result_type prefix lok loob on_o
       let loob_end = b.cur_fn.open_label in
       close_block b (Jmp ldone);
       start_block b ldone;
-      let dst = fresh_temp b (prefix ^ "v") in
-      emit b (Phi (result_type, dst, [ (lok_end, ok_res); (loob_end, failure) ]));
-      dst
+      emit_phi b (prefix ^ "v") result_type [ (lok_end, ok_res); (loob_end, failure) ]
 
 let compile_bounds_guarded b ?drop_on_oob ?on_oob ?(result_type = Long)
     idx_untagged len_val on_ok =
-  let ok = fresh_temp b "bnd" in
-  emit b (Cmp (Ult, Long, ok, idx_untagged, len_val));
+  let ok = emit_cmp b "bnd" Ult Long idx_untagged len_val in
   let lok = fresh_label b "bnd_ok" in
   let loob = fresh_label b "bnd_oob" in
   close_block b (Br (ok, lok, loob));
@@ -777,36 +775,39 @@ let compile_bytes_slice_bounds_guarded b ?on_oob ?(result_type = Long)
   if width <= 1 then
     compile_bounds_guarded b ?on_oob ~result_type idx_untagged len_val on_ok
   else
-    let has_room = fresh_temp b "sroom" in
-    emit b (Cmp (Sge, Long, has_room, len_val, Int (Int64.of_int width)));
+    let has_room =
+      define_temp b "sroom" (fun dst -> Cmp (Sge, Long, dst, len_val, Int (Int64.of_int width))) in
     let lroom = fresh_label b "sroom_ok" in
     let lok = fresh_label b "sbnd_ok" in
     let loob = fresh_label b "sbnd_oob" in
     close_block b (Br (has_room, lroom, loob));
     start_block b lroom;
-    let limit = fresh_temp b "slim" in
-    emit b
-      (Binop (Sub, Long, limit, len_val, Int (Int64.of_int (width - 1))));
-    let ok = fresh_temp b "sbnd" in
-    emit b (Cmp (Ult, Long, ok, idx_untagged, limit));
+    let limit =
+      define_temp b "slim" (fun dst -> Binop (Sub, Long, dst, len_val, Int (Int64.of_int (width - 1)))) in
+    let ok = emit_cmp b "sbnd" Ult Long idx_untagged limit in
     close_block b (Br (ok, lok, loob));
     finish_bounds_guard b ?on_oob ~result_type "sbnd" lok loob on_ok
 
 let string_len_raw b sv =
-  let addr = fresh_temp b "slenp" in
-  emit b (Binop (Sub, Long, addr, sv, Int 4L));
-  let len = fresh_temp b "slen" in
-  emit b (Load (Loaduw, Long, len, addr));
-  len
+  let addr = emit_binop b "slenp" Sub Long sv (Int 4L) in
+  emit_load b "slen" Loaduw Long addr
 
 let array_len_raw b av =
-  let addr = fresh_temp b "alenp" in
-  emit b (Binop (Sub, Long, addr, av, Int 8L));
-  let bsz = fresh_temp b "absz" in
-  emit b (Load (Loaduw, Long, bsz, addr));
-  let len = fresh_temp b "alen" in
-  emit b (Binop (Shr, Long, len, bsz, Int 3L));
-  len
+  let addr = emit_binop b "alenp" Sub Long av (Int 8L) in
+  let bsz = emit_load b "absz" Loaduw Long addr in
+  emit_binop b "alen" Shr Long bsz (Int 3L)
+
+let allocate_block b ?reuse hint ~tag ~scan ~bytes =
+  let layout =
+    [Long, Int (Int64.of_int tag); Long, Int (Int64.of_int scan); Long, Int (Int64.of_int bytes)]
+  in
+  let symbol, args =
+    match reuse with
+    | Some (primary, Some fallback) -> "arc_alloc_reuse_or", (Long, primary) :: (Long, fallback) :: layout
+    | Some (primary, None) -> "arc_alloc_reuse", (Long, primary) :: layout
+    | None -> "arc_alloc", layout
+  in
+  emit_call b hint Long { fn = Global symbol; args }
 
 let emit_block_alloc b ?reuse (scan : Anf.block_scan) (tag : int) (vs : Qbe_il.t list) : Qbe_il.t =
   match vs with
@@ -814,22 +815,7 @@ let emit_block_alloc b ?reuse (scan : Anf.block_scan) (tag : int) (vs : Qbe_il.t
   | _ ->
       let n = List.length vs in
       let scan_count = if scan = Anf.Scan_none then 0 else n in
-      let obj = fresh_temp b "blk" in
-      let layout =
-        [ (Long, Int (Int64.of_int tag));
-          (Long, Int (Int64.of_int scan_count));
-          (Long, Int (Int64.of_int (8 * n))) ]
-      in
-      let call =
-        match reuse with
-        | Some (primary, Some fallback) ->
-            { fn = Global "arc_alloc_reuse_or";
-              args = (Long, primary) :: (Long, fallback) :: layout }
-        | Some (primary, None) ->
-            { fn = Global "arc_alloc_reuse"; args = (Long, primary) :: layout }
-        | None -> { fn = Global "arc_alloc"; args = layout }
-      in
-      emit b (Call (Long, obj, call));
+      let obj = allocate_block b ?reuse "blk" ~tag ~scan:scan_count ~bytes:(8 * n) in
       List.iteri
         (fun i v ->
           let addr = ptr_offset b obj (8 * i) "fldp" in

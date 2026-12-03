@@ -1,19 +1,4 @@
-type t = {
-  target : Target.t;
-  commands : Target.Toolchain.t;
-  qbe : string;
-  stdlib : string;
-  fingerprint : Sha256.t;
-  single_thread : bool;
-  mode : Build_mode.t;
-  debug_info : bool;
-  cflags : string list;
-  verbose : bool;
-  cache : string;
-  index : Digest_index.t;
-  pool : Pkg_parallel.Pool.t;
-  progress : Pkg_progress.t;
-}
+include module type of struct include Pkg_build_types.Toolchain end
 
 val compiler_binary : unit -> string option
 val prepare :

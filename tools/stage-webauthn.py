@@ -3,15 +3,15 @@
 
 import argparse
 from pathlib import Path
-import runpy
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from package_source import render_recipe, tree_hash
+
 
 TOOLCHAIN = Path(__file__).resolve().parent.parent
-tree_hash = runpy.run_path(str(TOOLCHAIN / "tools/stage-package.py"))["tree_hash"]
 
 
 def copy(source, target):
@@ -24,14 +24,12 @@ def host_tool(*args, cwd: Path | None = None, **options):
 
 
 def recipe(project, directory, package, version, *, exports, dependencies=(), wrap="false"):
-    lines = [f"pkg {package} {version}", f"  local {directory.relative_to(project)}",
-             f"  tree {tree_hash(directory)}", f"  wrapped {wrap}"]
-    lines.extend(f"  export {module}" for module in exports)
-    lines.extend(f"  dep {dep}" for dep in dependencies)
-    for path in sorted(directory.iterdir()):
-        if path.suffix in (".ml", ".mli", ".c", ".h"):
-            lines.append(f"  file {path.name} <= {path.name}")
-    return "\n".join(lines) + "\n"
+    fields = [("local", directory.relative_to(project)), ("tree", tree_hash(directory)), ("wrapped", wrap)]
+    fields.extend(("export", name) for name in exports)
+    fields.extend(("dep", name) for name in dependencies)
+    files = ((path.name, path.name) for path in sorted(directory.iterdir())
+             if path.suffix in (".ml", ".mli", ".c", ".h"))
+    return render_recipe(package, version, fields, files)
 
 
 def yojson(project: Path, raw: Path) -> str:
@@ -96,7 +94,6 @@ def webauthn(project: Path, raw: Path) -> str:
     return recipe(project, output, "webauthn", "0.2.0", exports=("Webauthn",),
                   dependencies=("mirage-crypto-rng", "mirage-crypto-ec", "base64", "cbor",
                                 "x509", "yojson", "ppx_deriving_yojson"))
-
 
 
 def stage_zarith(project, raw):

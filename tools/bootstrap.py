@@ -25,21 +25,16 @@ BUILD = ROOT / "build"
 BOOT = BUILD / "bootstrap"
 VENDOR_STDLIB = ROOT / "vendor/ocaml-stdlib/src"
 OVERLAY = ROOT / "stdlib/overlay"
+ARC_UNIX = ROOT / "packages/ports/arc-unix"
 EXAMPLES = ("hello", "fib", "closures", "exn", "fiber_test", "fiber_io", "primitives_test")
 MULTI_MODULE = ("mod_lib.mli", "mod_lib.ml", "mod_main.ml")
 
 
 @dataclasses.dataclass
-class UnitStatus:
+class UnitStatus(stdlib_compat.CompileResult):
     layer: str
     module: str
-    mli_ok: bool
-    ml_ok: bool
-    qbe_ok: bool
-    as_ok: bool
-    stage_failed: str
-    error: str
-    seconds: float
+    seconds: float = 0.0
 
 
 def detect_zstd_flags() -> tuple[list[str], list[str]]:
@@ -66,56 +61,7 @@ def detect_zstd_flags() -> tuple[list[str], list[str]]:
     return [], ["-lzstd"]
 
 
-class CommandRunner:
-    def __init__(self, log_dir: Path, timeout: int) -> None:
-        self.log_dir = log_dir
-        self.timeout = timeout
-        self.counter = 0
-        self.log_dir.mkdir(parents=True, exist_ok=True)
-
-    def run(
-        self, cmd: list[str], cwd: Path | None = None, timeout: int | None = None
-    ) -> subprocess.CompletedProcess[str]:
-        self.counter += 1
-        t_lim = timeout if timeout is not None else self.timeout
-        started = time.monotonic()
-        try:
-            res = subprocess.run(
-                cmd,
-                cwd=str(cwd) if cwd else None,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                timeout=t_lim,
-            )
-        except subprocess.TimeoutExpired as exc:
-            def dec(v: object) -> str:
-                if isinstance(v, bytes):
-                    return v.decode(errors="replace")
-                return str(v or "")
-
-            res = subprocess.CompletedProcess(
-                cmd, 124, dec(exc.stdout), dec(exc.stderr) + f"\ntimeout ({t_lim}s)"
-            )
-        elapsed = time.monotonic() - started
-        log_path = self.log_dir / f"{self.counter:05d}.log"
-        log_path.write_text(
-            "$ " + shlex.join(cmd) + "\n" + (res.stdout or "") + (res.stderr or ""),
-            encoding="utf-8",
-        )
-        with (self.log_dir / "commands.jsonl").open("a", encoding="utf-8") as f:
-            f.write(
-                json.dumps(
-                    {
-                        "command": cmd,
-                        "exit_code": res.returncode,
-                        "seconds": round(elapsed, 4),
-                        "log": str(log_path),
-                    }
-                )
-                + "\n"
-            )
-        return res
+CommandRunner = stdlib_compat.CommandRunner
 
 
 def first_err(res: subprocess.CompletedProcess[str]) -> str:
@@ -127,64 +73,6 @@ def first_err(res: subprocess.CompletedProcess[str]) -> str:
 def generate_bigarray_header_ml(out_path: Path) -> None:
     hdr = (ROOT / "runtime" / "ocamlcc_bigarray_types.h").read_text(encoding="utf-8")
     out_path.write_text(f"let contents = {{|{hdr}|}}\n", encoding="utf-8")
-
-
-def compile_ocaml_unit(
-    runner: CommandRunner,
-    compiler: Path,
-    qbe: Path,
-    qbe_target: str,
-    layer: str,
-    modname: str,
-    ml_path: Path,
-    out_dir: Path,
-    include_dirs: list[Path],
-    is_mod: bool,
-    emit_cmi: bool,
-    reuse_objects: Path | None = None,
-) -> tuple[UnitStatus, Path | None]:
-    t0 = time.monotonic()
-    base = ml_path.stem
-    ssa_path = out_dir / f"{base}.ssa"
-    obj_path = out_dir / f"{base}.o"
-
-    cmd = [str(compiler), "compile", "--nostdlib"]
-    for inc in include_dirs:
-        cmd += ["-I", str(inc)]
-    if is_mod:
-        cmd.append("--mod")
-    if emit_cmi:
-        cmd += ["--cmi-prefix", str(out_dir / base)]
-    cmd += [str(ml_path), "-o", str(ssa_path)]
-
-    p_ml = runner.run(cmd)
-    if p_ml.returncode != 0:
-        return (
-            UnitStatus(
-                layer, modname, True, False, False, False, "compile-ml",
-                first_err(p_ml), time.monotonic() - t0,
-            ),
-            None,
-        )
-
-    phase, failure = stdlib_compat.assemble_unit(
-        runner.run, qbe, qbe_target, ssa_path, reuse_objects
-    )
-    if failure is not None:
-        return (
-            UnitStatus(
-                layer, modname, True, True, phase != "qbe", False, phase,
-                first_err(failure), time.monotonic() - t0,
-            ),
-            None,
-        )
-
-    return (
-        UnitStatus(
-            layer, modname, True, True, True, True, "", "", time.monotonic() - t0
-        ),
-        obj_path,
-    )
 
 
 def ensure_fetched(src_dir: Path, tarball: Path | None) -> dict:
@@ -224,6 +112,34 @@ def build_stage(
     def reuse(subdir: str) -> Path | None:
         return previous_stage / subdir if previous_stage is not None else None
 
+    def fail() -> tuple[bool, list[UnitStatus], None]:
+        write_stage_report(stage_dir, stage_name, statuses, None)
+        return False, statuses, None
+
+    def compile_interface(source: Path, out_dir: Path, includes: list[Path]) -> str | None:
+        result = stdlib_compat.compile_interface(
+            runner.run, compiler, source, out_dir / source.stem, includes
+        )
+        return first_err(result) if result.returncode else None
+
+    def interface_failure(layer: str, modname: str, error: str) -> None:
+        statuses.append(UnitStatus(layer, modname, **dataclasses.asdict(stdlib_compat.CompileResult.skipped(error))))
+
+    def compile_module(layer, modname, source, out_dir, includes, *, entry=False, emit_cmi=False):
+        started = time.monotonic()
+        prefix = out_dir / source.stem
+        ssa = out_dir / f"{source.stem}.ssa"
+        flags = ["--nostdlib", *stdlib_compat.include_flags(includes)]
+        if not entry:
+            flags.append("--mod")
+        if emit_cmi:
+            flags += ["--cmi-prefix", str(prefix)]
+        result = stdlib_compat.compile_implementation(
+            runner.run, compiler, qbe, qbe_target, source, ssa, flags, reuse(out_dir.name), first_err)
+        status = UnitStatus(layer, modname, time.monotonic() - started, **dataclasses.asdict(result))
+        statuses.append(status)
+        return status, ssa.with_suffix(".o") if status.as_ok else None
+
     # 1. Canonical stdlib with the ARC overlay.
     # Use a stage-invariant prepared-source directory so embedded [assert]
     # [__FILE__] paths match bit-for-bit across stages.
@@ -238,7 +154,6 @@ def build_stage(
         stdlib_runner = CommandRunner(stage_dir / "logs" / "stdlib", timeout=timeout)
         t0 = time.monotonic()
         mod_results, _objs = stdlib_compat.compile_stdlib(
-            root=ROOT,
             ocamlcc=compiler,
             qbe=qbe,
             qbe_target=qbe_target,
@@ -256,21 +171,17 @@ def build_stage(
             flush=True,
         )
         for r in mod_results:
-            statuses.append(
-                UnitStatus(
-                    "stdlib", r.prefix, r.mli_ok, r.ml_ok, r.qbe_ok, r.as_ok,
-                    r.stage_failed, r.error, 0.0,
-                )
-            )
+            fields = dataclasses.asdict(r)
+            for key in ("base", "prefix", "source_layer"):
+                del fields[key]
+            statuses.append(UnitStatus("stdlib", r.prefix, **fields))
             if not r.as_ok:
                 print(f"  FAIL stdlib/{r.prefix} ({r.stage_failed}): {r.error}", flush=True)
                 if stop_on_error:
-                    write_stage_report(stage_dir, stage_name, statuses, None)
-                    return False, statuses, None
+                    return fail()
         stdlib_archive = stdlib_dir / "libocamlstdlib.a"
         if stdlib_ok != len(mod_results):
-            write_stage_report(stage_dir, stage_name, statuses, None)
-            return False, statuses, None
+            return fail()
 
     # 2. compiler-libs.common (108 .mli + 104 .ml)
     comp_src = src_dir / "compiler-libs"
@@ -288,30 +199,13 @@ def build_stage(
     for mod in mli_order:
         base = mod[0].lower() + mod[1:]
         mli_path = comp_src / f"{base}.mli"
-        p = runner.run(
-            [
-                str(compiler),
-                "compile-mli",
-                "--nostdlib",
-                "-I",
-                str(stdlib_dir),
-                "-I",
-                str(comp_out),
-                "--cmi-prefix",
-                str(comp_out / base),
-                str(mli_path),
-            ]
-        )
-        if p.returncode != 0:
-            err = first_err(p)
+        err = compile_interface(mli_path, comp_out, [stdlib_dir, comp_out])
+        if err is not None:
             mli_failed[mod] = err
             print(f"  FAIL mli {mod}: {err}", flush=True)
             if stop_on_error:
-                statuses.append(
-                    UnitStatus("compiler-libs", mod, False, False, False, False, "compile-mli", err, 0.0)
-                )
-                write_stage_report(stage_dir, stage_name, statuses, None)
-                return False, statuses, None
+                interface_failure("compiler-libs", mod, err)
+                return fail()
     print(
         f"[{stage_name}] compiler-libs .mli: {len(mli_order) - len(mli_failed)}/{len(mli_order)} passed ({time.monotonic() - t_mli:.1f}s)",
         flush=True,
@@ -322,37 +216,16 @@ def build_stage(
         flush=True,
     )
     comp_objs: list[Path] = []
-    comp_pass = 0
     t_ml = time.monotonic()
     for idx, mod in enumerate(comp_modules, 1):
         base = mod[0].lower() + mod[1:]
         if mod in mli_failed:
-            statuses.append(
-                UnitStatus(
-                    "compiler-libs", mod, False, False, False, False,
-                    "compile-mli", mli_failed[mod], 0.0,
-                )
-            )
+            interface_failure("compiler-libs", mod, mli_failed[mod])
             continue
-        ml_path = comp_src / f"{base}.ml"
-        st, obj = compile_ocaml_unit(
-            runner=runner,
-            compiler=compiler,
-            qbe=qbe,
-            qbe_target=qbe_target,
-            layer="compiler-libs",
-            modname=mod,
-            ml_path=ml_path,
-            out_dir=comp_out,
-            include_dirs=[stdlib_dir, comp_out],
-            is_mod=True,
-            emit_cmi=False,
-            reuse_objects=reuse("compiler-libs"),
-        )
-        statuses.append(st)
+        st, obj = compile_module("compiler-libs", mod, comp_src / f"{base}.ml",
+                                 comp_out, [stdlib_dir, comp_out])
         if st.as_ok and obj is not None:
             comp_objs.append(obj)
-            comp_pass += 1
             if idx % 20 == 0 or idx == len(comp_modules) or st.seconds >= 2.0:
                 print(
                     f"  [{idx:3d}/{len(comp_modules)}] PASS {mod} ({st.seconds:.2f}s)",
@@ -364,9 +237,9 @@ def build_stage(
                 flush=True,
             )
             if stop_on_error:
-                write_stage_report(stage_dir, stage_name, statuses, None)
-                return False, statuses, None
+                return fail()
 
+    comp_pass = len(comp_objs)
     print(
         f"[{stage_name}] compiler-libs .ml: {comp_pass}/{len(comp_modules)} passed ({time.monotonic() - t_ml:.1f}s)",
         flush=True,
@@ -380,88 +253,37 @@ def build_stage(
         write_stage_report(stage_dir, stage_name, statuses, None)
         return ok, statuses, None
 
-    # 3. bootstrap/unix + bootstrap/stubs/compiler_stubs.c
+    # 3. ARC Unix and compiler-only C stubs
     unix_out = stage_dir / "unix"
     unix_out.mkdir(parents=True, exist_ok=True)
-    p_umli = runner.run(
-        [
-            str(compiler),
-            "compile-mli",
-            "--nostdlib",
-            "-I",
-            str(stdlib_dir),
-            "--cmi-prefix",
-            str(unix_out / "unix"),
-            str(ROOT / "bootstrap" / "unix" / "unix.mli"),
-        ]
-    )
-    if p_umli.returncode != 0:
-        err = first_err(p_umli)
-        statuses.append(UnitStatus("unix", "Unix", False, False, False, False, "compile-mli", err, 0.0))
-        write_stage_report(stage_dir, stage_name, statuses, None)
-        return False, statuses, None
-    st_unix, unix_obj = compile_ocaml_unit(
-        runner=runner,
-        compiler=compiler,
-        qbe=qbe,
-        qbe_target=qbe_target,
-        layer="unix",
-        modname="Unix",
-        ml_path=ROOT / "bootstrap" / "unix" / "unix.ml",
-        out_dir=unix_out,
-        include_dirs=[stdlib_dir, unix_out],
-        is_mod=True,
-        emit_cmi=False,
-        reuse_objects=reuse("unix"),
-    )
-    statuses.append(st_unix)
+    err = compile_interface(ARC_UNIX / "unix.mli", unix_out, [stdlib_dir])
+    if err is not None:
+        interface_failure("unix", "Unix", err)
+        return fail()
+    st_unix, unix_obj = compile_module("unix", "Unix", ARC_UNIX / "unix.ml", unix_out,
+                                        [stdlib_dir, unix_out])
     if not st_unix.as_ok or unix_obj is None:
         print(f"  FAIL unix/Unix ({st_unix.stage_failed}): {st_unix.error}", flush=True)
-        write_stage_report(stage_dir, stage_name, statuses, None)
-        return False, statuses, None
+        return fail()
 
     zstd_cflags, zstd_libs = detect_zstd_flags()
     unix_stubs_obj = unix_out / "unix_stubs.o"
-    p_us = runner.run(
-        [
-            "cc", "-std=c11", "-O2", "-g", "-fPIC", "-Wall", "-Wextra", "-Werror",
-            f"-I{ROOT / 'runtime'}", "-c",
-            str(ROOT / "bootstrap" / "unix" / "unix_stubs.c"),
-            "-o", str(unix_stubs_obj),
-        ]
-    )
-    if p_us.returncode != 0:
-        print(f"  FAIL unix_stubs.c: {first_err(p_us)}", flush=True)
-        write_stage_report(stage_dir, stage_name, statuses, None)
-        return False, statuses, None
-
     stubs_obj = stage_dir / "compiler_stubs.o"
-    p_cs = runner.run(
-        [
-            "cc", "-std=c11", "-O2", "-g", "-fPIC", "-Wall", "-Wextra", "-Werror",
-            f"-I{ROOT / 'runtime'}", *zstd_cflags, "-c",
-            str(ROOT / "bootstrap" / "stubs" / "compiler_stubs.c"),
-            "-o", str(stubs_obj),
-        ]
-    )
-    if p_cs.returncode != 0:
-        print(f"  FAIL compiler_stubs.c: {first_err(p_cs)}", flush=True)
-        write_stage_report(stage_dir, stage_name, statuses, None)
-        return False, statuses, None
-
     qbe_stub_obj = stage_dir / "qbe_embed_stub.o"
-    p_qs = runner.run(
-        [
-            "cc", "-std=c11", "-O2", "-g", "-fPIC", "-Wall", "-Wextra", "-Werror",
-            "-DOCAMLCC_CAML_ALLOC", f"-I{ROOT / 'runtime'}", f"-I{ROOT / 'vendor' / 'qbe'}", "-c",
-            str(ROOT / "lib" / "qbe_embed_stub.c"),
-            "-o", str(qbe_stub_obj),
-        ]
+    stubs = (
+        (ARC_UNIX / "unix_stubs.c", unix_stubs_obj, []),
+        (ROOT / "bootstrap/stubs/compiler_stubs.c", stubs_obj, zstd_cflags),
+        (ROOT / "lib/qbe_embed_stub.c", qbe_stub_obj,
+         ["-DOCAMLCC_CAML_ALLOC", f"-I{ROOT / 'vendor' / 'qbe'}"]),
     )
-    if p_qs.returncode != 0:
-        print(f"  FAIL qbe_embed_stub.c: {first_err(p_qs)}", flush=True)
-        write_stage_report(stage_dir, stage_name, statuses, None)
-        return False, statuses, None
+    for source, obj, flags in stubs:
+        result = runner.run([
+            "cc", "-std=c11", "-O2", "-g", "-fPIC", "-Wall", "-Wextra", "-Werror",
+            f"-I{ROOT / 'runtime'}", *flags, "-c", str(source), "-o", str(obj),
+        ])
+        if result.returncode:
+            print(f"  FAIL {source.name}: {first_err(result)}", flush=True)
+            return fail()
 
     # 4. ocamlcc itself
     occ_out = stage_dir / "ocamlcc_objs"
@@ -477,55 +299,34 @@ def build_stage(
     occ_objs: list[Path] = []
     failed_interfaces = set()
     include_dirs = [stdlib_dir, comp_out, unix_out, occ_out]
-    include_flags = [flag for inc in include_dirs for flag in ("-I", str(inc))]
     for source in sources:
         base = source.stem
         mod = base[0].upper() + base[1:]
         if source.suffix == ".mli":
-            result = runner.run([
-                str(compiler), "compile-mli", "--nostdlib", *include_flags,
-                "--cmi-prefix", str(occ_out / base), str(source),
-            ])
-            if result.returncode != 0:
-                err = first_err(result)
+            err = compile_interface(source, occ_out, include_dirs)
+            if err is not None:
                 failed_interfaces.add(base)
-                statuses.append(UnitStatus("ocamlcc", mod, False, False, False, False, "compile-mli", err, 0.0))
+                interface_failure("ocamlcc", mod, err)
                 print(f"  FAIL ocamlcc mli {mod}: {err}", flush=True)
                 if stop_on_error:
-                    write_stage_report(stage_dir, stage_name, statuses, None)
-                    return False, statuses, None
+                    return fail()
             continue
         if base in failed_interfaces:
             continue
 
-        is_mod = source != ROOT / "bin/main.ml"
-        st, obj = compile_ocaml_unit(
-            runner=runner,
-            compiler=compiler,
-            qbe=qbe,
-            qbe_target=qbe_target,
-            layer="ocamlcc",
-            modname=mod,
-            ml_path=source,
-            out_dir=occ_out,
-            include_dirs=include_dirs,
-            is_mod=is_mod,
-            emit_cmi=(base not in interfaces and is_mod),
-            reuse_objects=reuse("ocamlcc_objs"),
-        )
-        statuses.append(st)
+        entry = source == ROOT / "bin/main.ml"
+        st, obj = compile_module("ocamlcc", mod, source, occ_out, include_dirs,
+                                 entry=entry, emit_cmi=base not in interfaces and not entry)
         if obj is not None:
             occ_objs.append(obj)
             print(f"  PASS ocamlcc/{mod} ({st.seconds:.2f}s)", flush=True)
         else:
             print(f"  FAIL ocamlcc/{mod} ({st.stage_failed}): {st.error}", flush=True)
             if stop_on_error:
-                write_stage_report(stage_dir, stage_name, statuses, None)
-                return False, statuses, None
+                return fail()
 
     if len(occ_objs) != units or failed_interfaces:
-        write_stage_report(stage_dir, stage_name, statuses, None)
-        return False, statuses, None
+        return fail()
 
     # 5. Link the compiler executable
     bin_path = stage_dir / "occ"
@@ -553,8 +354,7 @@ def build_stage(
     p_link = runner.run(link_cmd)
     if p_link.returncode != 0:
         print(f"  FAIL link {bin_path}: {first_err(p_link)}", flush=True)
-        write_stage_report(stage_dir, stage_name, statuses, None)
-        return False, statuses, None
+        return fail()
 
     size_kb = bin_path.stat().st_size / 1024.0
     print(f"[{stage_name}] Linked {bin_path} ({size_kb:.1f} KiB)", flush=True)
@@ -593,7 +393,7 @@ def write_stage_report(
             )
     if passed == total:
         lines.append("| *all* | *all* | PASS | PASS | PASS | PASS | — | *(0 failures)* |")
-    (stage_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (stage_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8", errors="backslashreplace")
 
 
 def verify_fixed_point(stage1_dir: Path, stage2_dir: Path) -> tuple[bool, list[str]]:

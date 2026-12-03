@@ -2,25 +2,7 @@ open Ocpkg_format
 open Sys_util
 open Result_syntax
 
-module Product = struct
-  type t = Native of { target : string; kind : kind option } | Xcframework
-end
-
-type options = {
-  product : Product.t;
-  output : string option;
-  depfile : string option;
-  test_name : string option;
-  extra_ldflags : string list;
-  single_thread : bool;
-  verbose : bool;
-  verify_cache : bool;
-  emit_header : string option;
-  jobs : int;
-  progress : bool;
-  mode : Build_mode.t;
-  debug_info : bool option;
-}
+include Pkg_build_types.Workspace
 
 let defaults = {
   product = Native {target = "host"; kind = None}; output = None; depfile = None;
@@ -52,7 +34,8 @@ let dep_name = function
 let dep_name_str source = Package_name.to_string (dep_name source)
 
 module Packages = Map.Make (Package_name)
-module Package_set = Set.Make (Package_name)
+module Package_names = Set.Make (Package_name)
+module Reachable_packages = Digraph.Reachability (Package_names)
 
 let is_rewriter = function
   | Vendored recipe -> recipe.is_ppx
@@ -76,26 +59,17 @@ let dep_rewriters = function
   | Path_pkg pkg -> pkg.path_manifest.ppx
 
 let dependency_closure ~sources ~dependencies roots =
-  let rec visit active ((complete, _) as found) name =
-    if Package_set.mem name complete then Ok found
-    else if Package_set.mem name active then
-      Error ("package dependency cycle: " ^ Package_name.to_string name)
-    else
-      match Packages.find_opt name sources with
-      | None -> Error ("missing package: " ^ Package_name.to_string name)
-      | Some source ->
-          let+ complete, ordered =
-            walk (Package_set.add name active) found (dependencies source)
-          in
-          Package_set.add name complete, source :: ordered
-  and walk active found = function
-    | [] -> Ok found
-    | name :: rest ->
-        let* found = visit active found name in
-        walk active found rest
+  let resolve state name =
+    let show = Package_name.to_string in
+    match state with
+    | Digraph.Visiting -> Error ("package dependency cycle: " ^ show name)
+    | Visited _ -> Ok None
+    | Pending ->
+        match Packages.find_opt name sources with
+        | None -> Error ("missing package: " ^ show name)
+        | Some source -> Ok (Some (source, dependencies source))
   in
-  let+ _, ordered = walk Package_set.empty (Package_set.empty, []) roots in
-  List.rev ordered
+  Digraph.dependency_order ~key:Fun.id ~resolve roots
 
 let dep_wrapping = function
   | Vendored recipe -> recipe.wrapping
@@ -128,8 +102,10 @@ let package_scope packs =
       hidden; archives = pack.archive :: scope.archives;
       package_keys = pack.id :: scope.package_keys }) packs empty_scope
 
-let module_sources paths =
-  List.filter (fun file -> Filename.check_suffix file ".ml" || Filename.check_suffix file ".mli") paths
+let has_ocaml_suffix name =
+  Filename.check_suffix name ".ml" || Filename.check_suffix name ".mli"
+
+let module_sources = List.filter has_ocaml_suffix
 
 let has_native_source_suffix name =
   Filename.check_suffix name ".c" || Filename.check_suffix name ".m"
@@ -137,28 +113,22 @@ let has_native_source_suffix name =
 let native_sources paths = List.filter has_native_source_suffix paths
 let package_archive directory source = Filename.concat directory ("lib" ^ dep_name_str source ^ ".a")
 
-let resolve_ref ~root raw =
-  if Filename.is_relative raw then Filename.concat root raw else raw
-
-let has_ocaml_suffix name =
-  Filename.check_suffix name ".ml" || Filename.check_suffix name ".mli"
-
 let has_c_or_h_suffix name =
   has_native_source_suffix name || Filename.check_suffix name ".h"
 
-let walk_tree ~accept ~exclude_dirs ?(skip_dir = fun _ -> false) directory =
+let walk_sources ~accept ?(skip_dir = fun _ -> false) directory =
   let rec visit prefix acc dir =
     if skip_dir dir then acc
     else
       let names = Sys.readdir dir |> Array.to_list |> List.sort String.compare in
       List.fold_left (fun acc name ->
-        if name = "" || name.[0] = '.' || List.mem name exclude_dirs then acc
+        if name = "" || name.[0] = '.' || name = "vendor" then acc
         else
           let path = Filename.concat dir name in
           let rel = if prefix = "" then name else prefix ^ "/" ^ name in
           match (Unix.lstat path).st_kind with
           | Unix.S_DIR -> visit rel acc path
-          | Unix.S_REG when accept name rel -> (rel, path) :: acc
+          | Unix.S_REG when accept name -> (rel, path) :: acc
           | _ -> acc) acc names
   in
   List.rev (visit "" [] directory)
@@ -172,81 +142,56 @@ let is_excluded ~root excludes disk_path =
 
 let collect_manifest_inputs ~root (manifest : manifest) =
   let pkg_label = Package_name.to_string manifest.project in
-  let resolve_regular ~label raw =
-    let path = resolve_ref ~root raw in
+  let resolve ~label ~kind ~mismatch raw =
+    let path = resolve_relative ~root raw in
     match (Unix.lstat path).st_kind with
-    | Unix.S_REG -> Ok path
-    | _ -> Error (Printf.sprintf "%s requires a regular file: %s" label path)
+    | actual when actual = kind -> Ok path
+    | _ -> Error (Printf.sprintf "%s %s: %s" label mismatch path)
     | exception Unix.Unix_error (Unix.ENOENT, _, _) ->
         Error (Printf.sprintf "missing %s: %s" label path)
   in
-  let resolve_dir ~label raw =
-    let path = resolve_ref ~root raw in
-    match (Unix.lstat path).st_kind with
-    | Unix.S_DIR -> Ok path
-    | _ -> Error (Printf.sprintf "%s is not a directory: %s" label path)
-    | exception Unix.Unix_error (Unix.ENOENT, _, _) ->
-        Error (Printf.sprintf "missing %s: %s" label path)
-  in
-  let rec collect_regular_list ~label acc = function
-    | [] -> Ok (List.rev acc)
-    | raw :: rest ->
-        let* p = resolve_regular ~label raw in
-        collect_regular_list ~label (p :: acc) rest
-  in
-  let rec collect_dirs ~label acc = function
-    | [] -> Ok (List.rev acc)
-    | raw :: rest ->
-        let* d = resolve_dir ~label raw in
-        collect_dirs ~label (d :: acc) rest
-  in
+  let resolve_regular = resolve ~kind:Unix.S_REG ~mismatch:"requires a regular file" in
+  let resolve_dir = resolve ~kind:Unix.S_DIR ~mismatch:"is not a directory" in
   let ocaml_tbl = Hashtbl.create 32 in
   let c_tbl = Hashtbl.create 32 in
-  let add_ocaml ~allow_override disk_path =
-    let base = Filename.basename disk_path in
-    if Hashtbl.mem ocaml_tbl base && not allow_override then
-      Error (Printf.sprintf "duplicate OCaml source unit in %s: %s" pkg_label base)
+  let add table label ~allow_override key disk_path =
+    if Hashtbl.mem table key && not allow_override then
+      Error (Printf.sprintf "duplicate %s in %s: %s" label pkg_label key)
     else begin
-      Hashtbl.replace ocaml_tbl base disk_path;
+      Hashtbl.replace table key disk_path;
       Ok ()
     end
   in
-  let add_c ~allow_override rel_name disk_path =
-    if Hashtbl.mem c_tbl rel_name && not allow_override then
-      Error (Printf.sprintf "duplicate C source path in %s: %s" pkg_label rel_name)
-    else begin
-      Hashtbl.replace c_tbl rel_name disk_path;
-      Ok ()
-    end
+  let add_ocaml ~allow_override path =
+    add ocaml_tbl "OCaml source unit" ~allow_override (Filename.basename path) path
   in
+  let add_c = add c_tbl "C source path" in
   let excluded path = is_excluded ~root manifest.excludes path in
-  let* overlays = collect_dirs ~label:"overlay directory" [] manifest.overlays in
+  let* overlays = Result_list.map (resolve_dir ~label:"overlay directory") manifest.overlays in
   let overlay_realpaths = List.map Unix.realpath overlays in
   let skip_source_dir path = excluded path || List.mem (Unix.realpath path) overlay_realpaths in
-  let* source_dirs =
-    collect_dirs ~label:"source directory" [] (List.map Rel_path.to_string manifest.source_dirs)
+  let files_under ~accept dir =
+    walk_sources ~accept ~skip_dir:skip_source_dir dir
+    |> List.filter (fun (_, p) -> not (excluded p))
   in
-  let rec iter_result f = function
-    | [] -> Ok ()
-    | x :: xs -> let* () = f x in iter_result f xs
+  let* source_dirs =
+    Result_list.map (fun path -> resolve_dir ~label:"source directory" (Rel_path.to_string path)) manifest.source_dirs
   in
   let* () =
-    iter_result (fun dir ->
-      walk_tree ~accept:(fun name _ -> has_ocaml_suffix name) ~exclude_dirs:["vendor"]
-        ~skip_dir:skip_source_dir dir
-      |> List.filter (fun (_, p) -> not (excluded p))
-      |> iter_result (fun (_, p) -> add_ocaml ~allow_override:false p))
+    Result_list.iter (fun dir ->
+      files_under ~accept:has_ocaml_suffix dir
+      |> Result_list.iter (fun (_, p) -> add_ocaml ~allow_override:false p))
       source_dirs
   in
-  let* source_files = collect_regular_list ~label:"source_file" [] manifest.source_files in
-  let* () = iter_result (fun p -> add_ocaml ~allow_override:false p) source_files in
+  let* source_files = Result_list.map (resolve_regular ~label:"source_file") manifest.source_files in
+  let* () = Result_list.iter (fun p -> add_ocaml ~allow_override:false p) source_files in
   let seen_header_dirs = Hashtbl.create 8 in
   let collect_sibling_headers rel_prefix dir =
     if not (Hashtbl.mem seen_header_dirs dir) then begin
       Hashtbl.add seen_header_dirs dir ();
       Sys.readdir dir |> Array.to_list |> List.sort String.compare
       |> List.filter (fun name -> Filename.check_suffix name ".h")
-      |> iter_result (fun name ->
+      |> Result_list.iter (fun name ->
           let rel = if rel_prefix = "" then name else rel_prefix ^ "/" ^ name in
           let path = Filename.concat dir name in
           if not (excluded path) && not (Hashtbl.mem c_tbl rel) then
@@ -255,15 +200,13 @@ let collect_manifest_inputs ~root (manifest : manifest) =
     end else Ok ()
   in
   let* () =
-    iter_result (fun rel_c ->
+    Result_list.iter (fun rel_c ->
       let rel_str = Rel_path.to_string rel_c in
       let full = Rel_path.resolve ~root rel_c in
       match (Unix.lstat full).st_kind with
       | Unix.S_DIR ->
-          walk_tree ~accept:(fun name _ -> has_c_or_h_suffix name) ~exclude_dirs:["vendor"]
-            ~skip_dir:skip_source_dir full
-          |> List.filter (fun (_, p) -> not (excluded p))
-          |> iter_result (fun (inner_rel, p) ->
+          files_under ~accept:has_c_or_h_suffix full
+          |> Result_list.iter (fun (inner_rel, p) ->
               let staged_rel = if rel_str = "." then inner_rel else rel_str ^ "/" ^ inner_rel in
               add_c ~allow_override:false staged_rel p)
       | Unix.S_REG ->
@@ -278,18 +221,16 @@ let collect_manifest_inputs ~root (manifest : manifest) =
       manifest.c_sources
   in
   let* () =
-    iter_result (fun dir ->
-      let* () =
-        walk_tree ~accept:(fun name _ -> has_ocaml_suffix name) ~exclude_dirs:["vendor"] dir
-        |> iter_result (fun (_, p) -> add_ocaml ~allow_override:true p)
-      in
-      walk_tree ~accept:(fun name _ -> has_c_or_h_suffix name) ~exclude_dirs:["vendor"] dir
-      |> iter_result (fun (rel, p) -> add_c ~allow_override:true rel p))
+    Result_list.iter (fun dir ->
+      walk_sources ~accept:(fun name -> has_ocaml_suffix name || has_c_or_h_suffix name) dir
+      |> Result_list.iter (fun (rel, p) ->
+          if has_ocaml_suffix p then add_ocaml ~allow_override:true p
+          else add_c ~allow_override:true rel p))
       overlays
   in
-  let* link_objects = collect_regular_list ~label:"link_object" [] manifest.link_objects in
-  let ocaml_pairs = Hashtbl.fold (fun name path acc -> (name, path) :: acc) ocaml_tbl [] in
-  let c_pairs = Hashtbl.fold (fun rel path acc -> (rel, path) :: acc) c_tbl [] in
+  let* link_objects = Result_list.map (resolve_regular ~label:"link_object") manifest.link_objects in
+  let pairs = Hashtbl.fold (fun key path acc -> (key, path) :: acc) in
+  let ocaml_pairs = pairs ocaml_tbl [] and c_pairs = pairs c_tbl [] in
   let all_pairs = List.sort (fun (a, _) (b, _) -> String.compare a b) (ocaml_pairs @ c_pairs) in
   Ok (all_pairs, link_objects)
 
@@ -307,20 +248,11 @@ type prepared_pack = {
 let path_pkg_fingerprint_key ~tools ~scope ~rewriter (pkg : Pkg_project.path_package) files link_objects =
   let m = pkg.path_manifest in
   let hasher = Digest_index.file tools.Pkg_toolchain.index in
-  let rec digest_pairs acc = function
-    | [] -> Ok (List.rev acc)
-    | (rel_name, disk_path) :: rest ->
-        let* d = hasher disk_path in
-        digest_pairs (("file:" ^ rel_name, Sha256.to_hex d) :: ("source_path", disk_path) :: acc) rest
-  in
-  let rec digest_objs acc = function
-    | [] -> Ok (List.rev acc)
-    | obj :: rest ->
-        let* d = hasher obj in
-        digest_objs (("link_object", Sha256.to_hex d) :: acc) rest
-  in
-  let* file_fields = digest_pairs [] files in
-  let* obj_fields = digest_objs [] link_objects in
+  let* file_fields = Result_list.map (fun (rel_name, disk_path) ->
+    let+ d = hasher disk_path in
+    ["source_path", disk_path; "file:" ^ rel_name, Sha256.to_hex d]) files in
+  let* obj_fields = Result_list.map (fun obj ->
+    let+ d = hasher obj in "link_object", Sha256.to_hex d) link_objects in
   let fields =
     [ "toolchain", Sha256.to_hex tools.Pkg_toolchain.fingerprint;
       "path_pkg", Package_name.to_string pkg.path_pkg_name;
@@ -329,29 +261,24 @@ let path_pkg_fingerprint_key ~tools ~scope ~rewriter (pkg : Pkg_project.path_pac
     @ List.map (fun f -> "cflag", f) m.cflags
     @ List.map (fun f -> "ldflag", f) m.ldflags
     @ Option.fold ~none:[] ~some:Pkg_compile.Rewriter.cache_fields rewriter
-    @ file_fields
+    @ List.concat file_fields
     @ obj_fields
-    @ (List.map Sha256.to_hex scope.Pkg_compile.package_keys
-       |> List.sort String.compare
-       |> List.map (fun key -> "dependency", key))
+    @ Build_cache.digest_fields "dependency" scope.Pkg_compile.package_keys
   in
   Ok (Build_cache.key fields)
 
 let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter source =
-  let rec all_dependencies seen todo =
-    match todo with
-    | [] -> seen
-    | dep :: rest when List.mem dep seen -> all_dependencies seen rest
-    | dep :: rest ->
-        let next =
-          match List.find_opt (fun pack -> dep_name pack.source = dep) prior with
-          | Some pack -> dependencies pack.source
-          | None -> []
-        in
-        all_dependencies (dep :: seen) (next @ rest)
+  let prior_sources =
+    List.fold_right (fun pack sources -> Packages.add (dep_name pack.source) pack.source sources)
+      prior Packages.empty
   in
-  let needed = all_dependencies [] (dependencies source) in
-  let selected = List.filter (fun pack -> List.mem (dep_name pack.source) needed) prior in
+  let expand name rest =
+    match Packages.find_opt name prior_sources with
+    | Some source -> dependencies source @ rest
+    | None -> rest
+  in
+  let needed = Reachable_packages.collect ~expand (dependencies source) in
+  let selected = List.filter (fun pack -> Package_names.mem (dep_name pack.source) needed) prior in
   let scope = package_scope selected in
   let* key, extra_objects, stage_inputs =
     match source with
@@ -360,9 +287,7 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
           Build_cache.key (["toolchain", Sha256.to_hex tools.Pkg_toolchain.fingerprint;
                               "recipe", print_snapshot [recipe]]
               @ Option.fold ~none:[] ~some:Pkg_compile.Rewriter.cache_fields rewriter
-              @ (List.map Sha256.to_hex scope.package_keys
-                 |> List.sort String.compare
-                 |> List.map (fun key -> "dependency", key)))
+              @ Build_cache.digest_fields "dependency" scope.package_keys)
         in
         let stage_inputs () =
           let source_root = Filename.concat vendor (dep_name_str source) in
@@ -396,9 +321,7 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
         let compiled_count = ref 0 in
         let* entry = Build_cache.ensure ~hasher ~store ~key (fun directory ->
           let* staged_pairs = stage_inputs () in
-          let staging = Filename.temp_dir
-              (Printf.sprintf "ocpkg-package-%d-" (Unix.getpid ())) "" in
-          Fun.protect ~finally:(fun () -> rm_rf staging) (fun () ->
+          with_temp_dir (Printf.sprintf "ocpkg-package-%d-" (Unix.getpid ())) (fun staging ->
             let files = List.map (fun (staged_name, disk_source) ->
                 let target = Filename.concat staging staged_name in
                 mkdir_p (Filename.dirname target);
@@ -499,46 +422,35 @@ let prepare_dependencies tools ~vendor ~held ~dependencies ~rewriters sources =
     Result.map (fun arr -> Array.to_list arr |> List.map (fun p -> p.pack)) res
   end
 
-let files_with_suffix directory suffix =
-  if not (Sys.file_exists directory && Sys.is_directory directory) then []
-  else Sys.readdir directory |> Array.to_list |> List.sort String.compare
-       |> List.filter (fun name -> Filename.check_suffix name suffix)
-       |> List.map (Filename.concat directory)
-
 let package_objects pack =
-  files_with_suffix pack.directory ".o"
-  @ files_with_suffix (Filename.concat pack.directory "private") ".o"
+  files_with_extensions pack.directory [".o"]
+  @ files_with_extensions (Filename.concat pack.directory "private") [".o"]
 
 let resolve_root_inputs (workspace : Pkg_project.t) selected_test =
   let manifest = workspace.manifest in
   let root = workspace.root in
   let* pairs, link_objects = collect_manifest_inputs ~root manifest in
   let here = Rel_path.resolve ~root in
-  let ocaml_sources =
-    List.filter_map (fun (_, p) -> if has_ocaml_suffix p then Some p else None) pairs
-  in
-  let c_sources =
-    List.filter_map (fun (_, p) -> if has_native_source_suffix p then Some p else None) pairs
-  in
+  let paths = List.map snd pairs in
+  let ocaml_sources = module_sources paths and c_sources = native_sources paths in
   let interfaces = List.map here manifest.public_mli in
   let entry, project =
     match selected_test with
-    | None -> Option.map (resolve_ref ~root) manifest.entry, ocaml_sources
+    | None -> Option.map (resolve_relative ~root) manifest.entry, ocaml_sources
     | Some (test : test) ->
         let excluded path = is_excluded ~root manifest.excludes path in
         let only_library = match manifest.entry with
           | None -> ocaml_sources
-          | Some entry -> List.filter (fun source -> source <> resolve_ref ~root entry) ocaml_sources in
+          | Some entry -> List.filter (fun source -> source <> resolve_relative ~root entry) ocaml_sources in
         let test_files =
           match test.source_dir with
           | None -> []
           | Some source_dir ->
-              walk_tree ~accept:(fun name _ -> has_ocaml_suffix name) ~exclude_dirs:["vendor"]
-                (resolve_ref ~root source_dir)
+              walk_sources ~accept:has_ocaml_suffix (resolve_relative ~root source_dir)
               |> List.filter (fun (_, p) -> not (excluded p))
               |> List.map snd
         in
-        Some (resolve_ref ~root test.entry), only_library @ test_files
+        Some (resolve_relative ~root test.entry), only_library @ test_files
   in
   let seen = Hashtbl.create (List.length project) in
   let add path =
@@ -568,24 +480,21 @@ let output_name tools kind name =
 let entry_point tools store modules =
   let key = Build_cache.key (["toolchain", Sha256.to_hex tools.Pkg_toolchain.fingerprint; "entry", "1"]
       @ List.map (fun name -> "module", name) modules) in
-  let+ entry = Build_cache.ensure ~hasher:(Digest_index.hasher tools.Pkg_toolchain.index) ~store ~key (fun directory ->
-    let ssa = Filename.concat directory "entry.ssa" in
-    let obj = Filename.concat directory "entry.o" in
+  Build_cache.ensure_file ~hasher:(Digest_index.hasher tools.Pkg_toolchain.index) ~store ~key "entry.o" (fun obj ->
+    let ssa = Filename.remove_extension obj ^ ".ssa" in
     let entry = Codegen.entry_point modules in
     write_file ssa (Qbe_il.to_string {funcs = [entry]; datas = []});
     let+ () = Pkg_toolchain.assemble tools ssa obj in
-    Sys.remove ssa) in
-  Filename.concat entry.directory "entry.o"
+    Sys.remove ssa)
 
 let link_ppx_driver (tools : Pkg_toolchain.t) ~held packs =
   let store = Filename.concat tools.cache "ppx" in
   let key = Build_cache.key
       (["toolchain", Sha256.to_hex tools.fingerprint; "ppx_driver", "1"]
        @ List.map (fun pack -> "package", Sha256.to_hex pack.id) packs) in
-  let* entry =
-    Build_cache.ensure ~hasher:(Digest_index.hasher tools.index) ~store ~key (fun directory ->
-      let work_dir = Filename.temp_dir ~temp_dir:directory "build-" "" in
-      Fun.protect ~finally:(fun () -> rm_rf work_dir) (fun () ->
+  let* executable =
+    Build_cache.ensure_file ~hasher:(Digest_index.hasher tools.index) ~store ~key "ppx_driver" (fun output ->
+      with_temp_dir ~temp_dir:(Filename.dirname output) "build-" (fun work_dir ->
         let source = Filename.concat work_dir "ocpkg_ppx_main.ml" in
         write_file source "let () = Ppxlib.Driver.standalone ()\n";
         let* driver =
@@ -603,12 +512,11 @@ let link_ppx_driver (tools : Pkg_toolchain.t) ~held packs =
         let extra_ldflags = List.concat_map (fun pack -> dep_ldflags pack.source) (List.rev packs) in
         let+ _ = Linker.link
           { mode = Executable; target = tools.target; toolchain = tools.commands;
-            work_dir; output = Filename.concat directory "ppx_driver";
+            work_dir; output;
             user_objects = entry :: driver.objects @ objects @ extra_objects;
             internal_objects; extra_ldflags; verbose = tools.verbose } in
         ()))
   in
-  let executable = Filename.concat entry.directory "ppx_driver" in
   let+ digest = Digest_index.file tools.index executable in
   executable, digest
 
@@ -649,16 +557,11 @@ let prepare_rewriters ~vendor ~held ~host ~sources ~dependencies =
 
 let digest_objects index ~work_dir paths =
   let temporary = work_dir ^ Filename.dir_sep in
-  let rec collect fields = function
-    | [] -> Ok (List.rev fields)
-    | path :: rest ->
-        let file =
-          if String.starts_with ~prefix:temporary path then Sha256.file
-          else Digest_index.file index in
-        let* digest = file path in
-        collect (("object", Sha256.to_hex digest) :: fields) rest
-  in
-  collect [] paths
+  Result_list.map (fun path ->
+    let file =
+      if String.starts_with ~prefix:temporary path then Sha256.file
+      else Digest_index.file index in
+    let+ digest = file path in "object", Sha256.to_hex digest) paths
 
 let link tools ~workspace ~work_dir ~kind ~output ~user_objects ~internal_objects ~dependency_ldflags =
   let mode = match kind with
@@ -742,33 +645,26 @@ let app_shims tools ~held ~parsed scope (workspace : Pkg_project.t) options ~sou
       let header = Filename.basename header_output in
       let interfaces = List.map (fun path -> Pipeline.module_name_of_file path, path) files in
       let include_dirs = compiled_dir :: tools.Pkg_toolchain.stdlib :: scope.Pkg_compile.visible in
-      let* digests = Build_cache.fingerprints (files @ files_with_suffix compiled_dir ".cmi") in
+      let* digests = Build_cache.fingerprints (files @ files_with_extensions compiled_dir [".cmi"]) in
       let digests = List.map (fun (path, hash) -> Filename.basename path, hash) digests in
-      let dependencies =
-        List.map Sha256.to_hex scope.package_keys
-        |> List.sort String.compare
-        |> List.map (fun key -> "dependency", key)
-      in
+      let dependencies = Build_cache.digest_fields "dependency" scope.package_keys in
       let key = Build_cache.key (["toolchain", Sha256.to_hex tools.fingerprint; "bindings", "1"; "header", header]
           @ dependencies @ digests @ List.concat_map (Ppx.Prepared.cache_fields parsed) files) in
       let* entry = Build_cache.ensure ~hasher:(Digest_index.hasher tools.Pkg_toolchain.index) ~store:cache ~key (fun directory ->
         let headers = Filename.concat directory "headers" in
         let* generated = C_bindgen.generate_headers ~parsed ~include_dirs ~nopervasives:false ~nostdlib:true
             ~work_dir:directory ~output:(Filename.concat headers header) interfaces in
-        let pic = if tools.target.os = Windows then [] else ["-fPIC"] in
-        let flags = ["-std=c99"] @ Build_mode.cflags ~debug_info:tools.debug_info tools.mode @ ["-I" ^ headers] @ pic @ tools.cflags in
-        let tasks =
-          List.mapi (fun index source ->
-            fun _report ->
-              let base = Filename.chop_extension (Filename.basename source) in
-              let object_file = Filename.concat directory (Printf.sprintf "u_%d_%s.o" index base) in
-              let+ () = Linker.compile_source ~verbose:tools.verbose tools.commands flags source object_file in
-              object_file) generated.shim_files
+        let flags = ["-std=c99"] @ Build_mode.cflags ~debug_info:tools.debug_info tools.mode
+          @ ["-I" ^ headers] @ Target.pic_flags tools.target @ tools.cflags in
+        let run tasks =
+          Pkg_parallel.map ~pool:tools.pool ~held
+            (List.map (fun compile _report -> compile ()) tasks)
         in
-        let+ _ = Pkg_parallel.map ~pool:tools.pool ~held tasks in
+        let+ _ = Linker.compile_many ~run ~verbose:tools.verbose ~work_dir:directory
+            tools.commands flags generated.shim_files in
         List.iter Sys.remove generated.shim_files) in
       let destination = Filename.dirname header_output in
-      let headers = files_with_suffix (Filename.concat entry.directory "headers") "" in
+      let headers = files_with_extensions (Filename.concat entry.directory "headers") [""] in
       mkdir_p destination;
       let collides path =
         Filename.basename path = Filename.basename output &&
@@ -779,7 +675,7 @@ let app_shims tools ~held ~parsed scope (workspace : Pkg_project.t) options ~sou
       else begin
         List.iter (fun path ->
           write_if_changed (Filename.concat destination (Filename.basename path)) (read_file path)) headers;
-        Ok (files_with_suffix entry.directory ".o")
+        Ok (files_with_extensions entry.directory [".o"])
       end
 
 let short_path ~root path =
@@ -822,10 +718,7 @@ let prepare_workspace_dependencies (tools : Pkg_toolchain.t) ~held ~apply_root w
   let+ packs = prepare_dependencies tools ~vendor ~held ~dependencies ~rewriters target_closure in
   { packs; rewriter; driver_paths = driver_paths (); path_packages }
 
-let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (options : options) ~target ~kind selected_test =
-  if (kind = Ppx || workspace.manifest.kind = Ppx) && Option.is_none selected_test then
-    Error "build a PPX package through a consumer's ppx directive"
-  else
+let with_workers ?pool ?progress (options : options) run =
   let owned_pool, pool =
     match pool with
     | Some p -> None, p
@@ -840,7 +733,11 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
   in
   Fun.protect ~finally:(fun () ->
     Option.iter Pkg_progress.finish owned_progress;
-    Option.iter Pkg_parallel.Pool.close owned_pool) (fun () ->
+    Option.iter Pkg_parallel.Pool.close owned_pool) (fun () -> run pool progress)
+
+let with_verified_toolchain ?pool ?progress ~held
+    (workspace : Pkg_project.t) (options : options) ~target run =
+  with_workers ?pool ?progress options (fun pool progress ->
   let single_thread = options.single_thread || workspace.manifest.single_thread_rc in
   let* cache = Pkg_project.cache_dir () in
   Digest_index.with_index ~cache ~workspace:workspace.root ~verify:options.verify_cache (fun index ->
@@ -849,6 +746,13 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
   let* tools = Pkg_toolchain.prepare ~index ~cache ~target ~single_thread
       ~cflags:workspace.manifest.cflags ~verbose:options.verbose
       ~mode:options.mode ?debug_info:options.debug_info ~pool ~held ~progress () in
+  run tools lock))
+
+let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (options : options) ~target ~kind selected_test =
+  if (kind = Ppx || workspace.manifest.kind = Ppx) && Option.is_none selected_test then
+    Error "build a PPX package through a consumer's ppx directive"
+  else
+  with_verified_toolchain ?pool ?progress ~held workspace options ~target (fun tools lock ->
   let* { packs; rewriter; driver_paths; path_packages } =
     prepare_workspace_dependencies tools ~held ~apply_root:true workspace lock in
   let catalog_exe =
@@ -868,14 +772,12 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
   in
   let output =
     match options.output with
-    | Some path when Filename.is_relative path -> Filename.concat (Sys.getcwd ()) path
-    | Some path -> path
+    | Some path -> absolute_path path
     | None -> Filename.concat workspace.root (".ocpkg/bin/" ^ output_name tools kind name)
   in
   let root = Filename.concat workspace.root ".ocpkg" in
   mkdir_p root;
-  let work_dir = Filename.temp_dir ~temp_dir:root "build-" "" in
-  Fun.protect ~finally:(fun () -> rm_rf work_dir) (fun () ->
+  with_temp_dir ~temp_dir:root "build-" (fun work_dir ->
     let* sources, c_sources, root_link_objects = resolve_root_inputs workspace selected_test in
     if sources = [] && catalog_exe = None then Error "no OCaml sources in the project"
     else
@@ -913,8 +815,8 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
           let dep_units = List.concat_map (fun pack -> pack.units) packs in
           let entry_path =
             match selected_test with
-            | Some test -> Some (resolve_ref ~root:workspace.root test.entry)
-            | None -> Option.map (resolve_ref ~root:workspace.root) workspace.manifest.entry
+            | Some test -> Some (resolve_relative ~root:workspace.root test.entry)
+            | None -> Option.map (resolve_relative ~root:workspace.root) workspace.manifest.entry
           in
           match entry_path with
           | Some path when List.mem (Pipeline.module_name_of_file path) dep_units ->
@@ -962,9 +864,7 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
         link tools ~workspace ~work_dir ~kind ~output ~user_objects ~internal_objects ~dependency_ldflags
       in
       Option.iter (fun dep_raw ->
-        let dep_path =
-          if Filename.is_relative dep_raw then Filename.concat (Sys.getcwd ()) dep_raw else dep_raw
-        in
+        let dep_path = absolute_path dep_raw in
         let pack_deps =
           List.concat_map (fun (pkg : Pkg_project.path_package) ->
             let mod_path = Filename.concat pkg.path_root "ocpkg.mod" in
@@ -980,7 +880,7 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
         let seen = Hashtbl.create 128 in
         let unique_deps =
           List.filter_map (fun p ->
-            let p = try Unix.realpath p with Unix.Unix_error _ -> p in
+            let p = realpath_or_self p in
             if Hashtbl.mem seen p then None
             else (Hashtbl.add seen p (); Some p)) all_deps
         in
@@ -999,31 +899,25 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
           Printf.sprintf "%s: %s\n" (escape built) (String.concat " " (List.map escape unique_deps))
         in
         write_if_changed dep_path content) options.depfile;
-      built)))
+      built))
 
 let protect f =
-  try f () with
-  | Sys_error msg -> Error msg
-  | Cmi_format.Error _ as error -> Error (Printexc.to_string error)
-  | Unix.Unix_error (code, op, path) ->
-      Error (Printf.sprintf "%s %s: %s" op path (Unix.error_message code))
+  io_result (fun () ->
+    try f () with Cmi_format.Error _ as error -> Error (Printexc.to_string error))
 
 let build_xcframework (workspace : Pkg_project.t) options =
   let name = Package_name.to_string workspace.manifest.project in
   let default = Filename.concat workspace.root (".ocpkg/bin/" ^ name ^ ".xcframework") in
   let output = Option.value ~default options.output in
-  let output = if Filename.is_relative output then Filename.concat (Sys.getcwd ()) output else output in
+  let output = absolute_path output in
   mkdir_p (Filename.dirname output);
-  let temporary = Filename.temp_dir ~temp_dir:(Filename.dirname output) ".xcframework-" "" in
-  Fun.protect ~finally:(fun () -> rm_rf temporary) (fun () ->
+  with_temp_dir ~temp_dir:(Filename.dirname output) ".xcframework-" (fun temporary ->
     let sources = inputs workspace None in
     let headers = workspace.manifest.public_mli <> [] || options.emit_header <> None ||
       List.exists (fun path -> Filename.check_suffix path ".mli") sources in
     let header_basename = Option.fold ~none:(name ^ ".h") ~some:Filename.basename options.emit_header in
     let slice_spec = [("ios-arm64", "device"); ("ios-sim-arm64", "simulator")] in
-    let pool = Pkg_parallel.Pool.create options.jobs in
-    let progress = Pkg_progress.create ~enabled:options.progress ~verbose:options.verbose in
-    Fun.protect ~finally:(fun () -> Pkg_progress.finish progress; Pkg_parallel.Pool.close pool) (fun () ->
+    with_workers options (fun pool progress ->
     let parallel_slices = Pkg_parallel.Pool.jobs pool >= 2 && not Sys.win32 in
     let slice_progress =
       if parallel_slices then Pkg_progress.create ~enabled:false ~verbose:options.verbose
@@ -1092,17 +986,9 @@ let build_xcframework (workspace : Pkg_project.t) options =
 
 let select_tests (workspace : Pkg_project.t) selectors =
   let tests = workspace.manifest.tests in
-  let choose value =
-    List.find_opt (fun (test : test) -> Package_name.to_string test.name = value) tests
-  in
-  let rec select chosen = function
-    | [] -> Ok (List.rev chosen)
-    | name :: rest ->
-        match choose name with
-        | None -> Error ("unknown test: " ^ name)
-        | Some test -> select (test :: chosen) rest
-  in
-  select [] selectors
+  Result_list.map (fun name ->
+    List.find_opt (fun (test : test) -> Package_name.to_string test.name = name) tests
+    |> Option.to_result ~none:("unknown test: " ^ name)) selectors
 
 let executable_target command = function
   | Product.Native {target; kind = None | Some Exe} -> Ok target
@@ -1140,40 +1026,14 @@ let publish (workspace : Pkg_project.t) (options : options) ~into ~names =
       match options.product with
       | Product.Xcframework -> Error "publish requires a native target"
       | Product.Native {target; _} ->
-          let pool = Pkg_parallel.Pool.create options.jobs in
-          let progress =
-            Pkg_progress.create ~enabled:options.progress ~verbose:options.verbose in
-          Fun.protect ~finally:(fun () ->
-            Pkg_progress.finish progress;
-            Pkg_parallel.Pool.close pool) (fun () ->
-          let single_thread = options.single_thread || workspace.manifest.single_thread_rc in
-          let* cache = Pkg_project.cache_dir () in
-          Digest_index.with_index ~cache ~workspace:workspace.root
-              ~verify:options.verify_cache (fun index ->
-          let* lock = Pkg_project.read_lock workspace in
-          let* () =
-            Pkg_vendor.verify ~index ~vendor:(Pkg_project.vendor_dir workspace)
-              lock.packages in
-          let* tools =
-            Pkg_toolchain.prepare ~index ~cache ~target ~single_thread
-              ~cflags:workspace.manifest.cflags ~verbose:options.verbose
-              ~mode:options.mode ?debug_info:options.debug_info ~pool ~progress () in
+          with_verified_toolchain ~held:false workspace options ~target (fun tools lock ->
           let* { packs; _ } =
             prepare_workspace_dependencies tools ~held:false ~apply_root:false workspace lock in
           let* selected =
             if names = [] then Ok packs
-            else
-              let rec find acc requested =
-                match requested with
-                | [] -> Ok (List.rev acc)
-                | name :: rest ->
-                    match
-                      List.find_opt (fun pack -> dep_name_str pack.source = name) packs
-                    with
-                    | Some pack -> find (pack :: acc) rest
-                    | None -> Error ("unknown package: " ^ name)
-              in
-              find [] names
+            else Result_list.map (fun name ->
+              List.find_opt (fun pack -> dep_name_str pack.source = name) packs
+              |> Option.to_result ~none:("unknown package: " ^ name)) names
           in
           let publish_pack pack =
             let destination = Filename.concat into (dep_name_str pack.source) in
@@ -1182,7 +1042,7 @@ let publish (workspace : Pkg_project.t) (options : options) ~into ~names =
               (String.concat " " (dep_ldflags pack.source));
             destination
           in
-          Ok (List.map publish_pack selected)))))
+          Ok (List.map publish_pack selected))))
 
 let run workspace options args =
   protect (fun () ->

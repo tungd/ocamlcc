@@ -5,36 +5,13 @@
 (*                                                                        *)
 (**************************************************************************)
 
-external raise : exn -> 'a = "%raise"
-external ( = ) : 'a -> 'a -> bool = "%equal"
-external ( <> ) : 'a -> 'a -> bool = "%notequal"
-external ( == ) : 'a -> 'a -> bool = "%eq"
-external ( < ) : 'a -> 'a -> bool = "%lessthan"
-external ( > ) : 'a -> 'a -> bool = "%greaterthan"
-external ( <= ) : 'a -> 'a -> bool = "%lessequal"
-external ( >= ) : 'a -> 'a -> bool = "%greaterequal"
-external ( && ) : bool -> bool -> bool = "%sequand"
-external ( || ) : bool -> bool -> bool = "%sequor"
-external not : bool -> bool = "%boolnot"
-external ( + ) : int -> int -> int = "%addint"
-external ( - ) : int -> int -> int = "%subint"
-external int_of_char : char -> int = "%identity"
+include CamlinternalPrimitives
 
-external bytes_length : bytes -> int = "%bytes_length"
-external bytes_unsafe_get : bytes -> int -> char = "%bytes_unsafe_get"
-external string_length : string -> int = "%string_length"
-external string_unsafe_get : string -> int -> char = "%string_unsafe_get"
 external unsafe_blit_bytes : bytes -> int -> bytes -> int -> int -> unit
   = "ocamlcc_bulk_blit_bytes"
 external unsafe_blit_string : string -> int -> bytes -> int -> int -> unit
   = "ocamlcc_bulk_blit_bytes"
-external unsafe_fill_bytes : bytes -> int -> int -> char -> unit
-  = "ocamlcc_bulk_fill_bytes"
 
-external array_length : 'a array -> int = "%array_length"
-external array_unsafe_get : 'a array -> int -> 'a = "%array_unsafe_get"
-external array_unsafe_set : 'a array -> int -> 'a -> unit = "%array_unsafe_set"
-external array_make : int -> 'a -> 'a array = "caml_array_make"
 external unsafe_array_sub : 'a array -> int -> int -> 'a array
   = "ocamlcc_bulk_array_sub"
 external unsafe_array_blit : 'a array -> int -> 'a array -> int -> int -> unit
@@ -42,94 +19,34 @@ external unsafe_array_blit : 'a array -> int -> 'a array -> int -> int -> unit
 external unsafe_array_fill : 'a array -> int -> int -> 'a -> unit
   = "ocamlcc_bulk_array_fill"
 
-external floatarray_length : floatarray -> int = "%floatarray_length"
-external floatarray_unsafe_get : floatarray -> int -> float = "%floatarray_unsafe_get"
-external floatarray_unsafe_set : floatarray -> int -> float -> unit = "%floatarray_unsafe_set"
-external opaque_cast : 'a -> 'b = "%opaque"
-
 external caml_hash : int -> int -> int -> 'a -> int = "caml_hash"
 
 let invalid_arg s = raise (Invalid_argument s)
 
-let slice_ok ofs len cap =
-  ofs >= 0 && len >= 0 && ofs <= cap - len
+let check_slice ofs len cap =
+  if ofs < 0 || len < 0 || ofs > cap - len then
+    invalid_arg "index out of bounds"
+
+let check_blit soff slen doff dlen len =
+  check_slice soff len slen;
+  check_slice doff len dlen
 
 let blit_bytes src soff dst doff len =
-  if not (slice_ok soff len (bytes_length src))
-     || not (slice_ok doff len (bytes_length dst))
-  then invalid_arg "index out of bounds";
+  check_blit soff (bytes_length src) doff (bytes_length dst) len;
   unsafe_blit_bytes src soff dst doff len
 
 let blit_string src soff dst doff len =
-  if not (slice_ok soff len (string_length src))
-     || not (slice_ok doff len (bytes_length dst))
-  then invalid_arg "index out of bounds";
+  check_blit soff (string_length src) doff (bytes_length dst) len;
   unsafe_blit_string src soff dst doff len
 
 let fill_bytes dst off len ch =
-  if not (slice_ok off len (bytes_length dst)) then
-    invalid_arg "index out of bounds";
+  check_slice off len (bytes_length dst);
   unsafe_fill_bytes dst off len ch
 
-let string_equal a b =
-  if a == b then true
-  else
-    let la = string_length a in
-    let lb = string_length b in
-    if la <> lb then false
-    else
-      let rec loop i =
-        if i >= la then true
-        else if string_unsafe_get a i <> string_unsafe_get b i then false
-        else loop (i + 1)
-      in
-      loop 0
-
-let bytes_equal a b =
-  if a == b then true
-  else
-    let la = bytes_length a in
-    let lb = bytes_length b in
-    if la <> lb then false
-    else
-      let rec loop i =
-        if i >= la then true
-        else if bytes_unsafe_get a i <> bytes_unsafe_get b i then false
-        else loop (i + 1)
-      in
-      loop 0
-
-let string_compare a b =
-  if a == b then 0
-  else
-    let la = string_length a in
-    let lb = string_length b in
-    let minlen = if la < lb then la else lb in
-    let rec loop i =
-      if i >= minlen then
-        if la < lb then -1 else if la > lb then 1 else 0
-      else
-        let ca = int_of_char (string_unsafe_get a i) in
-        let cb = int_of_char (string_unsafe_get b i) in
-        if ca < cb then -1 else if ca > cb then 1 else loop (i + 1)
-    in
-    loop 0
-
-let bytes_compare a b =
-  if a == b then 0
-  else
-    let la = bytes_length a in
-    let lb = bytes_length b in
-    let minlen = if la < lb then la else lb in
-    let rec loop i =
-      if i >= minlen then
-        if la < lb then -1 else if la > lb then 1 else 0
-      else
-        let ca = int_of_char (bytes_unsafe_get a i) in
-        let cb = int_of_char (bytes_unsafe_get b i) in
-        if ca < cb then -1 else if ca > cb then 1 else loop (i + 1)
-    in
-    loop 0
+external string_equal : string -> string -> bool = "ocamlcc_bulk_equal_bytes"
+external bytes_equal : bytes -> bytes -> bool = "ocamlcc_bulk_equal_bytes"
+external string_compare : string -> string -> int = "ocamlcc_bulk_compare_bytes"
+external bytes_compare : bytes -> bytes -> int = "ocamlcc_bulk_compare_bytes"
 
 let string_hash seed s =
   caml_hash 1 1 seed s
@@ -139,8 +56,7 @@ let array_create_float n =
   array_make n 0.0
 
 let array_sub a ofs len =
-  if not (slice_ok ofs len (array_length a)) then
-    invalid_arg "index out of bounds";
+  check_slice ofs len (array_length a);
   if len = 0 then [||]
   else unsafe_array_sub a ofs len
 
@@ -155,56 +71,39 @@ let array_append a1 a2 =
       if n1 > 0 then array_unsafe_get a1 0 else array_unsafe_get a2 0
     in
     let dst = array_make total seed in
-    for i = 0 to n1 - 1 do
-      array_unsafe_set dst i (array_unsafe_get a1 i)
-    done;
-    for i = 0 to n2 - 1 do
-      array_unsafe_set dst (n1 + i) (array_unsafe_get a2 i)
-    done;
+    unsafe_array_blit a1 0 dst 0 n1;
+    unsafe_array_blit a2 0 dst n1 n2;
     dst
 
 let array_concat lst =
-  let rec measure total = function
-    | [] -> total
-    | a :: tl ->
+  let rec measure total first = function
+    | [] -> total, first
+    | a :: tail ->
         let n = array_length a in
         let next = total + n in
         if next < total then invalid_arg "Array.concat";
-        measure next tl
+        let first = if total = 0 && n > 0 then Some a else first in
+        measure next first tail
   in
-  let rec find_seed = function
-    | [] -> None
-    | a :: tl ->
-        if array_length a > 0 then Some (array_unsafe_get a 0) else find_seed tl
-  in
-  let total = measure 0 lst in
-  if total = 0 then [||]
-  else
-    match find_seed lst with
-    | None -> [||]
-    | Some seed ->
-        let dst = array_make total seed in
-        let rec fill pos = function
-          | [] -> ()
-          | a :: tl ->
-              let n = array_length a in
-              for i = 0 to n - 1 do
-                array_unsafe_set dst (pos + i) (array_unsafe_get a i)
-              done;
-              fill (pos + n) tl
-        in
-        fill 0 lst;
-        dst
+  match measure 0 None lst with
+  | _, None -> [||]
+  | total, Some first ->
+      let dst = array_make total (array_unsafe_get first 0) in
+      let rec fill pos = function
+        | [] -> dst
+        | a :: tail ->
+            let n = array_length a in
+            unsafe_array_blit a 0 dst pos n;
+            fill (pos + n) tail
+      in
+      fill 0 lst
 
 let array_blit src sofs dst dofs len =
-  if not (slice_ok sofs len (array_length src))
-     || not (slice_ok dofs len (array_length dst))
-  then invalid_arg "index out of bounds";
+  check_blit sofs (array_length src) dofs (array_length dst) len;
   unsafe_array_blit src sofs dst dofs len
 
 let array_fill dst ofs len v =
-  if not (slice_ok ofs len (array_length dst)) then
-    invalid_arg "index out of bounds";
+  check_slice ofs len (array_length dst);
   unsafe_array_fill dst ofs len v
 
 let floatarray_create (n : int) : floatarray =

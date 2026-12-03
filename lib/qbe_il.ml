@@ -1,75 +1,6 @@
-(* QBE IL: data model and pretty-printer. *)
+(* QBE IL rendering and local block optimizations. *)
 
-type ty =
-  | Word
-  | Long
-  | Double
-
-type t =
-  | Temp of string
-  | Global of string
-  | Extern of string
-  | Int of int64
-
-module Binop = struct
-  type t = Add | Sub | Mul | Div | Rem | And | Or | Xor | Shl | Shr | Sar
-
-  let to_string = function
-    | Add -> "add"
-    | Sub -> "sub"
-    | Mul -> "mul"
-    | Div -> "div"
-    | Rem -> "rem"
-    | And -> "and"
-    | Or -> "or"
-    | Xor -> "xor"
-    | Shl -> "shl"
-    | Shr -> "shr"
-    | Sar -> "sar"
-end
-
-module Cmp = struct
-  type t = Eq | Ne | Slt | Sle | Sgt | Sge | Ult
-
-  (* QBE comparison opcodes are spelled with a two-letter prefix (ceq, cne,
-     cslt, ...) followed by the type letter. *)
-  let prefix = function
-    | Eq -> "ceq"
-    | Ne -> "cne"
-    | Slt -> "cslt"
-    | Sle -> "csle"
-    | Sgt -> "csgt"
-    | Sge -> "csge"
-    | Ult -> "cult"
-
-  let to_string = function
-    | Eq -> "eq"
-    | Ne -> "ne"
-    | Slt -> "slt"
-    | Sle -> "sle"
-    | Sgt -> "sgt"
-    | Sge -> "sge"
-    | Ult -> "ult"
-end
-
-module Fcmp = struct
-  type t = Feq | Fne | Flt | Fle | Fgt | Fge | Fuo | Fo
-
-  let opcode = function
-    | Feq -> "ceqd"
-    | Fne -> "cned"
-    | Flt -> "cltd"
-    | Fle -> "cled"
-    | Fgt -> "cgtd"
-    | Fge -> "cged"
-    | Fuo -> "cuod"
-    | Fo -> "cod"
-end
-
-let ty_char = function Word -> "w" | Long -> "l" | Double -> "d"
-
-type load_op = Loadl | Loadw | Loaduh | Loadub | Loadsw | Loaduw | Loadd
-type store_op = Storel | Storew | Storeh | Storeb | Stored
+include Qbe_types
 
 let string_of_load_op = function
   | Loadl -> "loadl"
@@ -87,59 +18,15 @@ let string_of_store_op = function
   | Storeb -> "storeb"
   | Stored -> "stored"
 
-type call = { fn : t; args : (ty * t) list }
-
-type inst =
-  | Binop of Binop.t * ty * t * t * t
-  | Neg of ty * t * t
-  | Cmp of Cmp.t * ty * t * t * t
-  | Fcmp of Fcmp.t * ty * t * t * t
-  | Cast of ty * t * t
-  | Extsw of t * t
-  | Sltof of ty * t * t
-  | Dtosi of ty * t * t
-  | Phi of ty * t * (string * t) list
-  | Copy of ty * t * t
-  | Load of load_op * ty * t * t
-  | Store of store_op * t * t
-  | Alloc8 of t * t
-  | Call of ty * t * call
-  | Call_void of call
-  | Dbgloc of int * int
-
-type term =
-  | Ret of t option
-  | Tail_call of call
-  | Jmp of string
-  | Br of t * string * string
-  | Hlt
-
-type block = { label : string; insts : inst list; term : term }
-
-type func = {
-  name : string;
-  export : bool;
-  retty : ty option;
-  params : (ty * string) list;
-  blocks : block list;
-}
-
-type data_item =
-  | D_str of string
-  | D_byte of int
-  | D_half of int
-  | D_word of int32
-  | D_long of int64
-  | D_ref of string * int64
-
-type data = {
-  name : string;
-  export : bool;
-  align : int option;
-  items : data_item list;
-}
-
-type module_ = { funcs : func list; datas : data list }
+let float_opcode = function
+  | Fcmp.Feq -> "ceqd"
+  | Fne -> "cned"
+  | Flt -> "cltd"
+  | Fle -> "cled"
+  | Fgt -> "cgtd"
+  | Fge -> "cged"
+  | Fuo -> "cuod"
+  | Fo -> "cod"
 
 let string_of_t ~is_local ~pic ~name = function
   | Temp s -> "%" ^ s
@@ -166,42 +53,29 @@ let string_of_binders binders =
   |> String.concat ", "
 
 let string_of_inst st inst =
+  let unary ty dst op src =
+    Printf.sprintf "%s =%s %s %s" (st dst) (string_of_ty ty) op (st src) in
+  let binary ty dst op a b =
+    Printf.sprintf "%s =%s %s %s, %s" (st dst) (string_of_ty ty) op (st a) (st b) in
   match inst with
-  | Binop (op, ty, dst, a, b) ->
-      Printf.sprintf "%s =%s %s %s, %s" (st dst) (ty_char ty)
-        (Binop.to_string op) (st a) (st b)
-  | Neg (ty, dst, a) ->
-      Printf.sprintf "%s =%s neg %s" (st dst) (ty_char ty) (st a)
-  | Cmp (c, ty, dst, a, b) ->
-      Printf.sprintf "%s =%s %s%s %s, %s" (st dst) (ty_char ty)
-        (Cmp.prefix c) (ty_char ty) (st a) (st b)
-  | Fcmp (c, ty, dst, a, b) ->
-      Printf.sprintf "%s =%s %s %s, %s" (st dst) (ty_char ty)
-        (Fcmp.opcode c) (st a) (st b)
-  | Cast (ty, dst, a) ->
-      Printf.sprintf "%s =%s cast %s" (st dst) (ty_char ty) (st a)
-  | Extsw (dst, a) ->
-      Printf.sprintf "%s =l extsw %s" (st dst) (st a)
-  | Sltof (ty, dst, a) ->
-      Printf.sprintf "%s =%s sltof %s" (st dst) (ty_char ty) (st a)
-  | Dtosi (ty, dst, a) ->
-      Printf.sprintf "%s =%s dtosi %s" (st dst) (ty_char ty) (st a)
+  | Binop (op, ty, dst, a, b) -> binary ty dst (Binop.to_string op) a b
+  | Neg (ty, dst, a) -> unary ty dst "neg" a
+  | Cmp (c, ty, dst, a, b) -> binary ty dst ("c" ^ Cmp.to_string c ^ string_of_ty ty) a b
+  | Fcmp (c, ty, dst, a, b) -> binary ty dst (float_opcode c) a b
+  | Cast (ty, dst, a) -> unary ty dst "cast" a
+  | Extsw (dst, a) -> unary Long dst "extsw" a
+  | Sltof (ty, dst, a) -> unary ty dst "sltof" a
+  | Dtosi (ty, dst, a) -> unary ty dst "dtosi" a
   | Phi (ty, dst, args) ->
-      Printf.sprintf "%s =%s phi %s" (st dst) (ty_char ty)
-        (args
-        |> List.map (fun (lbl, v) -> "@" ^ lbl ^ " " ^ st v)
-        |> String.concat ", ")
-  | Copy (ty, dst, src) ->
-      Printf.sprintf "%s =%s copy %s" (st dst) (ty_char ty) (st src)
-  | Load (op, ty, dst, addr) ->
-      Printf.sprintf "%s =%s %s %s" (st dst) (ty_char ty)
-        (string_of_load_op op) (st addr)
+      Printf.sprintf "%s =%s phi %s" (st dst) (string_of_ty ty)
+        (args |> List.map (fun (lbl, v) -> "@" ^ lbl ^ " " ^ st v) |> String.concat ", ")
+  | Copy (ty, dst, src) -> unary ty dst "copy" src
+  | Load (op, ty, dst, addr) -> unary ty dst (string_of_load_op op) addr
   | Store (op, v, addr) ->
       Printf.sprintf "%s %s, %s" (string_of_store_op op) (st v) (st addr)
-  | Alloc8 (dst, sz) ->
-      Printf.sprintf "%s =l alloc8 %s" (st dst) (st sz)
+  | Alloc8 (dst, sz) -> unary Long dst "alloc8" sz
   | Call (ty, dst, { fn; args }) ->
-      Printf.sprintf "%s =%s call %s(%s)" (st dst) (ty_char ty) (st fn)
+      Printf.sprintf "%s =%s call %s(%s)" (st dst) (string_of_ty ty) (st fn)
         (string_of_args st args)
   | Call_void { fn; args } ->
       Printf.sprintf "call %s(%s)" (st fn) (string_of_args st args)
@@ -320,78 +194,34 @@ let rec split_wide_phis ~fresh_label ~fresh_temp (blocks : block list) : block l
   | None -> blocks
   | Some (target : block) ->
       let target_lbl = target.label in
-      let phis, non_phis =
-        List.partition (function Phi _ -> true | _ -> false) target.insts
-      in
-      let seen = Hashtbl.create 64 in
-      let pred_order = ref [] in
-      List.iter
-        (function
-          | Phi (_, _, args) ->
-              List.iter
-                (fun (lbl, _) ->
-                  if not (Hashtbl.mem seen lbl) then begin
-                    Hashtbl.replace seen lbl ();
-                    pred_order := lbl :: !pred_order
-                  end)
-                args
-          | _ -> ())
-        phis;
-      let chunks = chunk_list max_phi_preds (List.rev !pred_order) in
-      let pred_to_split = Hashtbl.create 64 in
-      let split_specs =
-        List.map
-          (fun chunk ->
-            let slbl = fresh_label "phisplit" in
-            let member = Hashtbl.create (List.length chunk) in
-            List.iter
-              (fun plbl ->
-                Hashtbl.replace pred_to_split plbl slbl;
-                Hashtbl.replace member plbl ())
-              chunk;
-            (slbl, member))
-          chunks
-      in
+      let phis, non_phis = List.partition_map (function
+        | Phi (ty, dst, args) -> Either.Left (ty, dst, args)
+        | inst -> Either.Right inst) target.insts in
+      let slices = Hashtbl.create 64 in
+      let predecessors = List.concat_map (fun (_, _, args) ->
+        List.filter_map (fun (label, _) ->
+          if Hashtbl.mem slices label then None
+          else (Hashtbl.add slices label ""; Some label)) args) phis in
+      let groups = List.map (fun labels ->
+        let group = fresh_label "phisplit" in
+        List.iter (fun label -> Hashtbl.replace slices label group) labels;
+        group) (chunk_list max_phi_preds predecessors) in
       let new_phi_args = Array.make (List.length phis) [] in
-      let split_blocks =
-        List.map
-          (fun (slbl, member) ->
-            let insts = ref [] in
-            List.iteri
-              (fun idx inst ->
-                match inst with
-                | Phi (ty, _, args) -> (
-                    let sub_args =
-                      List.filter (fun (lbl, _) -> Hashtbl.mem member lbl) args
-                    in
-                    match sub_args with
-                    | [] -> ()
-                    | [ (_, v) ] ->
-                        let tmp = fresh_temp "phisp" in
-                        insts := Copy (ty, tmp, v) :: !insts;
-                        new_phi_args.(idx) <- (slbl, tmp) :: new_phi_args.(idx)
-                    | _ ->
-                        let tmp = fresh_temp "phisp" in
-                        insts := Phi (ty, tmp, sub_args) :: !insts;
-                        new_phi_args.(idx) <- (slbl, tmp) :: new_phi_args.(idx))
-                | _ -> ())
-              phis;
-            { label = slbl; insts = List.rev !insts; term = Jmp target_lbl })
-          split_specs
-      in
-      let reduced_phis =
-        List.mapi
-          (fun idx inst ->
-            match inst with
-            | Phi (ty, dst, _) -> Phi (ty, dst, List.rev new_phi_args.(idx))
-            | other -> other)
-          phis
-      in
+      let split_blocks = List.map (fun label ->
+        let insts = List.filter_mapi (fun idx (ty, _, args) ->
+          match List.filter (fun (pred, _) -> Hashtbl.find slices pred = label) args with
+          | [] -> None
+          | sub_args ->
+              let tmp = fresh_temp "phisp" in
+              new_phi_args.(idx) <- (label, tmp) :: new_phi_args.(idx);
+              Some (match sub_args with
+                | [_, value] -> Copy (ty, tmp, value)
+                | _ -> Phi (ty, tmp, sub_args))) phis in
+        { label; insts; term = Jmp target_lbl }) groups in
+      let reduced_phis = List.mapi (fun idx (ty, dst, _) ->
+        Phi (ty, dst, List.rev new_phi_args.(idx))) phis in
       let rewrite_edge from_lbl dst_lbl =
-        if String.equal dst_lbl target_lbl then
-          match Hashtbl.find_opt pred_to_split from_lbl with
-          | Some slbl -> slbl
-          | None -> dst_lbl
+        if dst_lbl = target_lbl then Option.value ~default:dst_lbl (Hashtbl.find_opt slices from_lbl)
         else dst_lbl
       in
       let rewrite_term from_lbl = function

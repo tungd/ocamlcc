@@ -14,6 +14,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#define RETRY_INTERRUPTED(result, operation) \
+    do { \
+        (result) = (operation); \
+    } while ((result) < 0 && errno == EINTR)
+
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
 #define PAL_USE_KQUEUE 1
 #include <sys/event.h>
@@ -37,16 +42,21 @@ typedef struct PalWaiter {
     int next;
 } PalWaiter;
 
+enum { READ_DIR, WRITE_DIR, DIR_COUNT };
+static const uint32_t poll_events[DIR_COUNT] = { PAL_POLL_READ, PAL_POLL_WRITE };
+
+typedef struct PalWaitQueue {
+    int head;
+    int tail;
+} PalWaitQueue;
+
 typedef struct PalWatch {
     struct PalWatch *next;
     int in_use;
     uint32_t gen;
     int pfd; /* owning poller */
     int fd;
-    int read_head;
-    int read_tail;
-    int write_head;
-    int write_tail;
+    PalWaitQueue waiters[DIR_COUNT];
 } PalWatch;
 
 #define PAL_WATCH_MAX  1024
@@ -96,7 +106,7 @@ static inline PalWatch *watch_decode(int pfd, uint64_t token)
     return w;
 }
 
-static int waiter_push(int *head, int *tail, void *udata)
+static int waiter_push(PalWaitQueue *queue, void *udata)
 {
     int i;
     if (g_waiter_free >= 0) {
@@ -108,11 +118,11 @@ static int waiter_push(int *head, int *tail, void *udata)
         return -1;
     }
     g_waiters[i] = (PalWaiter){.udata = udata, .next = -1};
-    if (*tail >= 0)
-        g_waiters[*tail].next = i;
+    if (queue->tail >= 0)
+        g_waiters[queue->tail].next = i;
     else
-        *head = i;
-    *tail = i;
+        queue->head = i;
+    queue->tail = i;
     return i;
 }
 
@@ -122,72 +132,52 @@ static void waiter_free(int i)
     g_waiter_free = i;
 }
 
-static int waiter_pop(int *head, int *tail, void **out_udata)
+static int waiter_drain(PalWatch *watch, int direction, uint32_t event,
+                        PalPollEvent *out, int capacity)
 {
-    int i = *head;
-    if (i < 0)
-        return 0;
-    *out_udata = g_waiters[i].udata;
-    *head = g_waiters[i].next;
-    if (*head < 0)
-        *tail = -1;
-    waiter_free(i);
-    return 1;
+    PalWaitQueue *queue = &watch->waiters[direction];
+    int used = 0;
+    while (used < capacity && queue->head >= 0) {
+        int i = queue->head;
+        queue->head = g_waiters[i].next;
+        out[used++] = (PalPollEvent){watch->fd, event, g_waiters[i].udata};
+        waiter_free(i);
+    }
+    if (queue->head < 0)
+        queue->tail = -1;
+    return used;
 }
 
-static void waiter_clear(int *head, int *tail)
-{
-    void *unused;
-    while (waiter_pop(head, tail, &unused))
-        ;
-}
-
-/* Remove every entry matching udata from one direction's queue.
- * Returns 1 if anything was removed. */
-static int waiter_remove_udata(int *head, int *tail, void *udata)
+/* Rollback names a slot. Unwatch removes entries matching udata, or the
+   whole queue if no udata is supplied. */
+static int waiter_remove(PalWaitQueue *queue, int index, void *udata)
 {
     int removed = 0;
     int prev = -1;
-    int cur = *head;
-    while (cur >= 0) {
-        int next = g_waiters[cur].next;
-        if (g_waiters[cur].udata == udata) {
-            if (prev >= 0)
-                g_waiters[prev].next = next;
-            else
-                *head = next;
-            if (*tail == cur)
-                *tail = prev;
+    int *link = &queue->head;
+    while (*link >= 0) {
+        int cur = *link;
+        PalWaiter *waiter = &g_waiters[cur];
+        if (index >= 0 ? cur == index : udata == NULL || waiter->udata == udata) {
+            *link = waiter->next;
+            if (queue->tail == cur)
+                queue->tail = prev;
             waiter_free(cur);
+            if (index >= 0)
+                return 1;
             removed = 1;
         } else {
             prev = cur;
+            link = &waiter->next;
         }
-        cur = next;
     }
     return removed;
 }
 
-static void waiter_remove_idx(int *head, int *tail, int target_idx)
+static uint32_t watch_interests(const PalWatch *watch)
 {
-    if (target_idx < 0)
-        return;
-    int prev = -1;
-    int cur = *head;
-    while (cur >= 0) {
-        if (cur == target_idx) {
-            if (prev >= 0)
-                g_waiters[prev].next = g_waiters[cur].next;
-            else
-                *head = g_waiters[cur].next;
-            if (*tail == cur)
-                *tail = prev;
-            waiter_free(cur);
-            return;
-        }
-        prev = cur;
-        cur = g_waiters[cur].next;
-    }
+    return (watch->waiters[READ_DIR].head >= 0 ? PAL_POLL_READ : 0u) |
+           (watch->waiters[WRITE_DIR].head >= 0 ? PAL_POLL_WRITE : 0u);
 }
 
 static PalWatch **watch_bucket(int pfd, int fd)
@@ -218,8 +208,7 @@ static PalWatch *watch_alloc(int pfd, int fd)
     uint32_t gen = w->gen + 1;
     PalWatch **bucket = watch_bucket(pfd, fd);
     *w = (PalWatch){.next = *bucket, .in_use = 1, .gen = gen ? gen : 1u,
-                    .pfd = pfd, .fd = fd, .read_head = -1, .read_tail = -1,
-                    .write_head = -1, .write_tail = -1};
+                    .pfd = pfd, .fd = fd, .waiters = {{-1, -1}, {-1, -1}}};
     *bucket = w;
     return w;
 }
@@ -230,22 +219,32 @@ static void watch_free(PalWatch *w)
     while (*link != w)
         link = &(*link)->next;
     *link = w->next;
-    waiter_clear(&w->read_head, &w->read_tail);
-    waiter_clear(&w->write_head, &w->write_tail);
+    for (int dir = 0; dir < DIR_COUNT; dir++)
+        waiter_remove(&w->waiters[dir], -1, NULL);
     w->in_use = 0;
     w->next = g_watch_free;
     g_watch_free = w;
 }
 
 #if defined(PAL_USE_EPOLL)
-static uint32_t watch_events_of(const PalWatch *w)
+static int update_epoll(PalWatch *watch, int op)
 {
-    uint32_t ev = EPOLLONESHOT;
-    if (w->read_head >= 0)
-        ev |= EPOLLIN;
-    if (w->write_head >= 0)
-        ev |= EPOLLOUT;
-    return ev;
+    struct epoll_event event = {.events = EPOLLONESHOT, .data.u64 = watch_encode(watch)};
+    uint32_t interests = watch_interests(watch);
+    if (interests & PAL_POLL_READ)
+        event.events |= EPOLLIN;
+    if (interests & PAL_POLL_WRITE)
+        event.events |= EPOLLOUT;
+    return epoll_ctl(watch->pfd, op, watch->fd, &event);
+}
+
+static int rearm_epoll(PalWatch *watch)
+{
+    if (watch_interests(watch) != 0u)
+        return update_epoll(watch, EPOLL_CTL_MOD);
+    int rc = epoll_ctl(watch->pfd, EPOLL_CTL_DEL, watch->fd, NULL);
+    watch_free(watch);
+    return rc;
 }
 #endif /* PAL_USE_EPOLL */
 #endif /* PAL_USE_KQUEUE || PAL_USE_EPOLL */
@@ -308,22 +307,14 @@ uint64_t pal_monotonic_ns(void)
 void pal_ctx_make(PalContext *ctx, void *stack_top, void (*entry)(void))
 {
     memset(ctx, 0, sizeof(*ctx));
-#if defined(__aarch64__)
-    uintptr_t sp = ((uintptr_t)stack_top) & ~(uintptr_t)15u;
-    ctx->regs[PAL_CTX_PC] = (uint64_t)(uintptr_t)entry; /* lr (x30) */
-    ctx->regs[PAL_CTX_SP] = (uint64_t)sp;               /* sp */
-#elif defined(__x86_64__) && defined(_WIN32)
-    uintptr_t sp = (((uintptr_t)stack_top) & ~(uintptr_t)15u) - 8u;
-    ctx->regs[PAL_CTX_SP] = (uint64_t)sp;               /* rsp (swap loads 64) */
-    ctx->regs[PAL_CTX_PC] = (uint64_t)(uintptr_t)entry; /* rip (swap loads 72) */
-#elif defined(__x86_64__)
-    uintptr_t sp = (((uintptr_t)stack_top) & ~(uintptr_t)15u) - 8u;
-    ctx->regs[PAL_CTX_SP] = (uint64_t)sp;               /* rsp */
-    ctx->regs[PAL_CTX_PC] = (uint64_t)(uintptr_t)entry; /* rip */
-#elif defined(__riscv) && (__riscv_xlen == 64)
-    uintptr_t sp = ((uintptr_t)stack_top) & ~(uintptr_t)15u;
-    ctx->regs[PAL_CTX_PC] = (uint64_t)(uintptr_t)entry; /* ra (swap loads 96) */
-    ctx->regs[PAL_CTX_SP] = (uint64_t)sp;               /* sp (swap loads 104) */
+#if PAL_CTX_REGS > 1
+    uintptr_t sp = (uintptr_t)stack_top & ~(uintptr_t)15u;
+#if defined(__x86_64__)
+    /* Leave space for the return address expected by the x86 calling ABI. */
+    sp -= 8u;
+#endif
+    ctx->regs[PAL_CTX_SP] = (uint64_t)sp;
+    ctx->regs[PAL_CTX_PC] = (uint64_t)(uintptr_t)entry;
 #else
     (void)stack_top;
     (void)entry;
@@ -365,6 +356,23 @@ typedef struct PalChanges {
 #endif
 } PalChanges;
 
+#if defined(PAL_USE_KQUEUE)
+static int kqueue_changes(struct kevent changes[DIR_COUNT], PalWatch *watch,
+                          uint32_t directions, uint16_t flags)
+{
+    static const int16_t filters[DIR_COUNT] = { EVFILT_READ, EVFILT_WRITE };
+    void *token = flags == EV_DELETE ? NULL : (void *)(uintptr_t)watch_encode(watch);
+    int count = 0;
+    for (int dir = 0; dir < DIR_COUNT; dir++) {
+        if (directions & poll_events[dir]) {
+            EV_SET(&changes[count], (uintptr_t)watch->fd, filters[dir], flags, 0, 0, token);
+            count++;
+        }
+    }
+    return count;
+}
+#endif
+
 static int poller_watch(int pfd, int fd, uint32_t events, void *udata,
                         PalChanges *deferred)
 {
@@ -384,44 +392,21 @@ static int poller_watch(int pfd, int fd, uint32_t events, void *udata,
             return -1;
         }
     }
-    int had_read = (w->read_head >= 0);
-    int had_write = (w->write_head >= 0);
-    int added_r = -1;
-    int added_w = -1;
-    if (events & PAL_POLL_READ) {
-        added_r = waiter_push(&w->read_head, &w->read_tail, udata);
-        if (added_r < 0) {
-            if (is_new)
-                watch_free(w);
-            watch_unlock();
-            return -1;
-        }
-    }
-    if (events & PAL_POLL_WRITE) {
-        added_w = waiter_push(&w->write_head, &w->write_tail, udata);
-        if (added_w < 0) {
-            waiter_remove_idx(&w->read_head, &w->read_tail, added_r);
-            if (is_new)
-                watch_free(w);
-            watch_unlock();
-            return -1;
+#if defined(PAL_USE_KQUEUE)
+    uint32_t previous = watch_interests(w);
+#endif
+    int added[DIR_COUNT] = {-1, -1};
+    for (int dir = 0; dir < DIR_COUNT; dir++) {
+        if (events & poll_events[dir]) {
+            added[dir] = waiter_push(&w->waiters[dir], udata);
+            if (added[dir] < 0)
+                goto rollback;
         }
     }
     int rc = 0;
 #if defined(PAL_USE_KQUEUE)
-    struct kevent kevs[2];
-    int n = 0;
-    void *tok = (void *)(uintptr_t)watch_encode(w);
-    if ((events & PAL_POLL_READ) && !had_read) {
-        EV_SET(&kevs[n], (uintptr_t)fd, EVFILT_READ,
-               EV_ADD | EV_ENABLE | EV_ONESHOT, 0, 0, tok);
-        n++;
-    }
-    if ((events & PAL_POLL_WRITE) && !had_write) {
-        EV_SET(&kevs[n], (uintptr_t)fd, EVFILT_WRITE,
-               EV_ADD | EV_ENABLE | EV_ONESHOT, 0, 0, tok);
-        n++;
-    }
+    struct kevent kevs[DIR_COUNT];
+    int n = kqueue_changes(kevs, w, events & ~previous, EV_ADD | EV_ENABLE | EV_ONESHOT);
     if (n > 0) {
         if (deferred != NULL) {
             memcpy(&deferred->entries[deferred->count], kevs, (size_t)n * sizeof(*kevs));
@@ -431,23 +416,20 @@ static int poller_watch(int pfd, int fd, uint32_t events, void *udata,
         }
     }
 #elif defined(PAL_USE_EPOLL)
-    (void)had_read;
-    (void)had_write;
-    struct epoll_event ev;
-    ev.events = watch_events_of(w);
-    ev.data.u64 = watch_encode(w);
-    rc = epoll_ctl(pfd, is_new ? EPOLL_CTL_ADD : EPOLL_CTL_MOD, fd, &ev);
+    rc = update_epoll(w, is_new ? EPOLL_CTL_ADD : EPOLL_CTL_MOD);
 #endif
-    if (rc < 0) {
-        waiter_remove_idx(&w->read_head, &w->read_tail, added_r);
-        waiter_remove_idx(&w->write_head, &w->write_tail, added_w);
-        if (w->read_head < 0 && w->write_head < 0)
-            watch_free(w);
+    if (rc >= 0) {
         watch_unlock();
-        return -1;
+        return 0;
     }
+rollback:
+    for (int dir = 0; dir < DIR_COUNT; dir++)
+        if (added[dir] >= 0)
+            waiter_remove(&w->waiters[dir], added[dir], NULL);
+    if (watch_interests(w) == 0u)
+        watch_free(w);
     watch_unlock();
-    return 0;
+    return -1;
 #else
     (void)pfd;
     (void)fd;
@@ -462,7 +444,7 @@ int pal_poller_watch(int pfd, int fd, uint32_t events, void *udata)
     return poller_watch(pfd, fd, events, udata, NULL);
 }
 
-int pal_poller_unwatch(int pfd, int fd, uint32_t events)
+static int poller_unwatch(int pfd, int fd, uint32_t events, void *udata)
 {
 #if defined(PAL_USE_KQUEUE) || defined(PAL_USE_EPOLL)
     watch_lock();
@@ -472,100 +454,25 @@ int pal_poller_unwatch(int pfd, int fd, uint32_t events)
         return -1;
     }
 #if defined(PAL_USE_KQUEUE)
-    int had_read = (w->read_head >= 0);
-    int had_write = (w->write_head >= 0);
-#endif
-    if (events & PAL_POLL_READ)
-        waiter_clear(&w->read_head, &w->read_tail);
-    if (events & PAL_POLL_WRITE)
-        waiter_clear(&w->write_head, &w->write_tail);
-    int rc = 0;
-#if defined(PAL_USE_KQUEUE)
-    struct kevent kevs[2];
-    int n = 0;
-    if ((events & PAL_POLL_READ) && had_read) {
-        EV_SET(&kevs[n], (uintptr_t)fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
-        n++;
-    }
-    if ((events & PAL_POLL_WRITE) && had_write) {
-        EV_SET(&kevs[n], (uintptr_t)fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
-        n++;
-    }
-    if (n > 0)
-        rc = kevent(pfd, kevs, n, NULL, 0, NULL);
-    if (w->read_head < 0 && w->write_head < 0)
-        watch_free(w);
-#elif defined(PAL_USE_EPOLL)
-    if (w->read_head < 0 && w->write_head < 0) {
-        rc = epoll_ctl(pfd, EPOLL_CTL_DEL, fd, NULL);
-        watch_free(w);
-    } else {
-        struct epoll_event ev;
-        ev.events = watch_events_of(w);
-        ev.data.u64 = watch_encode(w);
-        rc = epoll_ctl(pfd, EPOLL_CTL_MOD, fd, &ev);
-    }
-#endif
-    watch_unlock();
-    return rc;
-#else
-    (void)pfd;
-    (void)fd;
-    (void)events;
-    return -1;
-#endif
-}
-
-int pal_poller_unwatch_waiter(int pfd, int fd, uint32_t events, void *udata)
-{
-#if defined(PAL_USE_KQUEUE) || defined(PAL_USE_EPOLL)
-    if (udata == NULL)
-        return -1;
-    watch_lock();
-    PalWatch *w = watch_find(pfd, fd);
-    if (w == NULL) {
-        watch_unlock();
-        return -1;
-    }
-#if defined(PAL_USE_KQUEUE)
-    int had_read = (w->read_head >= 0);
-    int had_write = (w->write_head >= 0);
+    uint32_t previous = watch_interests(w);
 #endif
     int found = 0;
-    if (events & PAL_POLL_READ)
-        found |= waiter_remove_udata(&w->read_head, &w->read_tail, udata);
-    if (events & PAL_POLL_WRITE)
-        found |= waiter_remove_udata(&w->write_head, &w->write_tail, udata);
-    if (!found) {
+    for (int dir = 0; dir < DIR_COUNT; dir++)
+        if (events & poll_events[dir])
+            found |= waiter_remove(&w->waiters[dir], -1, udata);
+    if (udata != NULL && !found) {
         watch_unlock();
         return -1;
     }
-    int rc = 0;
 #if defined(PAL_USE_KQUEUE)
-    struct kevent kevs[2];
-    int n = 0;
-    if (had_read && w->read_head < 0) {
-        EV_SET(&kevs[n], (uintptr_t)fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
-        n++;
-    }
-    if (had_write && w->write_head < 0) {
-        EV_SET(&kevs[n], (uintptr_t)fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
-        n++;
-    }
-    if (n > 0)
-        rc = kevent(pfd, kevs, n, NULL, 0, NULL);
-    if (w->read_head < 0 && w->write_head < 0)
+    struct kevent kevs[DIR_COUNT];
+    uint32_t interests = watch_interests(w);
+    int n = kqueue_changes(kevs, w, previous & ~interests, EV_DELETE);
+    int rc = n > 0 ? kevent(pfd, kevs, n, NULL, 0, NULL) : 0;
+    if (interests == 0u)
         watch_free(w);
 #elif defined(PAL_USE_EPOLL)
-    if (w->read_head < 0 && w->write_head < 0) {
-        rc = epoll_ctl(pfd, EPOLL_CTL_DEL, fd, NULL);
-        watch_free(w);
-    } else {
-        struct epoll_event ev;
-        ev.events = watch_events_of(w);
-        ev.data.u64 = watch_encode(w);
-        rc = epoll_ctl(pfd, EPOLL_CTL_MOD, fd, &ev);
-    }
+    int rc = rearm_epoll(w);
 #endif
     watch_unlock();
     return rc;
@@ -576,6 +483,16 @@ int pal_poller_unwatch_waiter(int pfd, int fd, uint32_t events, void *udata)
     (void)udata;
     return -1;
 #endif
+}
+
+int pal_poller_unwatch(int pfd, int fd, uint32_t events)
+{
+    return poller_unwatch(pfd, fd, events, NULL);
+}
+
+int pal_poller_unwatch_waiter(int pfd, int fd, uint32_t events, void *udata)
+{
+    return udata == NULL ? -1 : poller_unwatch(pfd, fd, events, udata);
 }
 
 #if defined(PAL_USE_KQUEUE)
@@ -598,22 +515,18 @@ static int collect_kqueue(int pfd, const struct kevent *events, int n,
             PalWatch *w = watch_decode(pfd, (uint64_t)(uintptr_t)event->udata);
             if (w == NULL)
                 continue;
-            int is_write = event->filter == EVFILT_WRITE;
-            int *head = is_write ? &w->write_head : &w->read_head;
-            int *tail = is_write ? &w->write_tail : &w->read_tail;
-            uint32_t kind = is_error ? PAL_POLL_INVALID :
-                            is_write ? PAL_POLL_WRITE : PAL_POLL_READ;
-            void *token;
-            while (used < capacity && waiter_pop(head, tail, &token)) {
-                out[used++] = (PalPollEvent){w->fd, kind, token};
-                *errors += is_error;
-            }
-            if (!is_error && *head >= 0) {
+            int dir = event->filter == EVFILT_WRITE ? WRITE_DIR : READ_DIR;
+            uint32_t kind = is_error ? PAL_POLL_INVALID : poll_events[dir];
+            int drained = waiter_drain(w, dir, kind, out + used, capacity - used);
+            used += drained;
+            if (is_error)
+                *errors += drained;
+            if (!is_error && w->waiters[dir].head >= 0) {
                 EV_SET(&rearm.entries[rearm.count], (uintptr_t)w->fd, event->filter,
                        EV_ADD | EV_ENABLE | EV_ONESHOT, 0, 0, event->udata);
                 rearm.count++;
             }
-            if (w->read_head < 0 && w->write_head < 0)
+            if (watch_interests(w) == 0u)
                 watch_free(w);
         }
     }
@@ -636,9 +549,7 @@ static int wait_kqueue(int pfd, PalChanges *changes, PalPollEvent *out,
         pts = &ts;
     }
     int n;
-    do {
-        n = kevent(pfd, changes->entries, changes->count, events, capacity, pts);
-    } while (n < 0 && errno == EINTR);
+    RETRY_INTERRUPTED(n, kevent(pfd, changes->entries, changes->count, events, capacity, pts));
     if (n == 0)
         return 0;
     int errors = 0;
@@ -659,9 +570,7 @@ static int wait_kqueue(int pfd, PalChanges *changes, PalPollEvent *out,
     if (errors > 0 && used < capacity) {
         /* Darwin returns changelist errors before scanning ready filters. */
         const struct timespec zero = {0};
-        do {
-            n = kevent(pfd, NULL, 0, events, capacity - used, &zero);
-        } while (n < 0 && errno == EINTR);
+        RETRY_INTERRUPTED(n, kevent(pfd, NULL, 0, events, capacity - used, &zero));
         if (n > 0)
             used += collect_kqueue(pfd, events, n, out + used, capacity - used, &errors);
     }
@@ -674,9 +583,7 @@ static int wait_epoll(int pfd, PalPollEvent *out, int max_events, int timeout_ms
 {
     struct epoll_event evs[PAL_POLL_BATCH_MAX];
     int n;
-    do {
-        n = epoll_wait(pfd, evs, max_events, timeout_ms);
-    } while (n < 0 && errno == EINTR);
+    RETRY_INTERRUPTED(n, epoll_wait(pfd, evs, max_events, timeout_ms));
     if (n <= 0)
         return n;
     int out_n = 0;
@@ -686,34 +593,13 @@ static int wait_epoll(int pfd, PalPollEvent *out, int max_events, int timeout_ms
         if (w == NULL)
             continue;
         uint32_t e = evs[i].events;
-        void *u = NULL;
-        if ((e & (EPOLLIN | EPOLLHUP | EPOLLERR)) != 0u) {
-            while (out_n < max_events && waiter_pop(&w->read_head, &w->read_tail, &u)) {
-                out[out_n].fd = w->fd;
-                out[out_n].events = PAL_POLL_READ;
-                out[out_n].udata = u;
-                out_n++;
-            }
-        }
-        if ((e & (EPOLLOUT | EPOLLERR)) != 0u) {
-            while (out_n < max_events && waiter_pop(&w->write_head, &w->write_tail, &u)) {
-                out[out_n].fd = w->fd;
-                out[out_n].events = PAL_POLL_WRITE;
-                out[out_n].udata = u;
-                out_n++;
-            }
-        }
+        if (e & (EPOLLIN | EPOLLHUP | EPOLLERR))
+            out_n += waiter_drain(w, READ_DIR, PAL_POLL_READ, out + out_n, max_events - out_n);
+        if (e & (EPOLLOUT | EPOLLERR))
+            out_n += waiter_drain(w, WRITE_DIR, PAL_POLL_WRITE, out + out_n, max_events - out_n);
         /* EPOLLONESHOT consumed the registration: re-arm any surviving
            interest, or deregister the fd when both watchers are done. */
-        if (w->read_head < 0 && w->write_head < 0) {
-            epoll_ctl(pfd, EPOLL_CTL_DEL, w->fd, NULL);
-            watch_free(w);
-        } else {
-            struct epoll_event rev;
-            rev.events = watch_events_of(w);
-            rev.data.u64 = watch_encode(w);
-            epoll_ctl(pfd, EPOLL_CTL_MOD, w->fd, &rev);
-        }
+        (void)rearm_epoll(w);
     }
     watch_unlock();
     return out_n;
@@ -799,30 +685,25 @@ int pal_fd_set_nonblock(int fd)
     return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
+static int64_t fd_result(ssize_t n)
+{
+    if (n >= 0)
+        return (int64_t)n;
+    return (errno == EAGAIN || errno == EWOULDBLOCK) ? -2 : -1;
+}
+
 int64_t pal_fd_read(int fd, void *buf, size_t len)
 {
     ssize_t n;
-    do {
-        n = read(fd, buf, len);
-    } while (n < 0 && errno == EINTR);
-    if (n >= 0)
-        return (int64_t)n;
-    if (errno == EAGAIN || errno == EWOULDBLOCK)
-        return -2;
-    return -1;
+    RETRY_INTERRUPTED(n, read(fd, buf, len));
+    return fd_result(n);
 }
 
 int64_t pal_fd_write(int fd, const void *buf, size_t len)
 {
     ssize_t n;
-    do {
-        n = write(fd, buf, len);
-    } while (n < 0 && errno == EINTR);
-    if (n >= 0)
-        return (int64_t)n;
-    if (errno == EAGAIN || errno == EWOULDBLOCK)
-        return -2;
-    return -1;
+    RETRY_INTERRUPTED(n, write(fd, buf, len));
+    return fd_result(n);
 }
 
 void pal_fd_close(int fd)
@@ -836,14 +717,10 @@ void pal_stderr_write(const void *buf, size_t len)
     const uint8_t *p = (const uint8_t *)buf;
     size_t off = 0;
     while (off < len) {
-        ssize_t n = write(STDERR_FILENO, p + off, len - off);
-        if (n > 0) {
-            off += (size_t)n;
-        } else if (n < 0 && errno == EINTR) {
-            continue;
-        } else {
+        int64_t n = pal_fd_write(STDERR_FILENO, p + off, len - off);
+        if (n <= 0)
             break;
-        }
+        off += (size_t)n;
     }
 }
 

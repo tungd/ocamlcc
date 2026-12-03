@@ -5,22 +5,11 @@
 (*                                                                        *)
 (**************************************************************************)
 
-external raise : exn -> 'a = "%raise"
-external ( = ) : 'a -> 'a -> bool = "%equal"
-external ( <> ) : 'a -> 'a -> bool = "%notequal"
-external ( > ) : 'a -> 'a -> bool = "%greaterthan"
+include CamlinternalPrimitives
+
 external cast : 'a -> 'b = "%identity"
 
-external array_length : 'a array -> int = "%array_length"
-external array_get : 'a array -> int -> 'a = "%array_unsafe_get"
-external array_make : int -> 'a -> 'a array = "caml_array_make"
-
 type obj_t
-type mutex_t
-
-external mutex_new : unit -> mutex_t = "caml_ml_mutex_new"
-external mutex_lock : mutex_t -> unit = "caml_ml_mutex_lock"
-external mutex_unlock : mutex_t -> unit = "caml_ml_mutex_unlock"
 
 external set_at_exit_fn : obj_t -> unit = "ocamlcc_set_at_exit_fn"
 external sys_is_win32 : unit -> bool = "ocamlcc_sys_is_win32"
@@ -31,36 +20,27 @@ type 'a mref = { mutable contents : 'a }
 
 (* ---- Callback named-value table ---- *)
 
-let named_lock = mutex_new ()
+let named_lock = Mutex.create ()
 let named_table : (string * obj_t) list mref = { contents = [] }
 
 let rec replace_binding k v acc = function
   | [] -> (k, v) :: acc
   | (k0, v0) :: rest ->
-      if k0 = k then
-        let rec rev_prepend l r =
-          match l with [] -> r | x :: xs -> rev_prepend xs (x :: r)
-        in
-        rev_prepend acc ((k, v) :: rest)
-      else
-        replace_binding k v ((k0, v0) :: acc) rest
+      if k0 = k then rev_append acc ((k, v) :: rest)
+      else replace_binding k v ((k0, v0) :: acc) rest
 
 let register_named_value (name : string) (v : 'a) =
   let ov : obj_t = cast v in
-  mutex_lock named_lock;
-  named_table.contents <- replace_binding name ov [] named_table.contents;
-  mutex_unlock named_lock;
+  Mutex.protect named_lock (fun () ->
+    named_table.contents <- replace_binding name ov [] named_table.contents);
   if name = "Pervasives.do_at_exit" then set_at_exit_fn ov
 
 let lookup_named_value (name : string) : 'a option =
-  mutex_lock named_lock;
   let rec find = function
     | [] -> None
     | (k, v) :: rest -> if k = name then Some (cast v) else find rest
   in
-  let r = find named_table.contents in
-  mutex_unlock named_lock;
-  r
+  Mutex.protect named_lock (fun () -> find named_table.contents)
 
 external install_named_value_lookup : (string -> obj_t option) -> unit =
   "ocamlcc_caml_install_lookup"

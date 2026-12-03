@@ -51,7 +51,7 @@ let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~stable id index owner
     | FloatCompare (op, a, b) -> Some (FloatCompare (op, scalar a, scalar b))
     | Field (i, kind, base) -> Some (Field (i, kind, substitute base))
     | FloatField (i, base) -> Some (FloatField (i, substitute base))
-    | Unop (((String_length | Array_length | Isint | Int_of_float) as op), base) ->
+    | Unop (((String_length | Array_length | Isint) as op), base) ->
         Some (Unop (op, substitute base))
     | Binop ((Cmp _ as op), a, b) ->
         Some (Binop (op, substitute a, substitute b))
@@ -73,7 +73,7 @@ let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~stable id index owner
     | Binop ((Add | Sub | Mul | And | Or | Xor | Lsl | Lsr | Asr | Cmp _), _, _)
     | IntegerOfInt _ | ScalarValue (Integer_scalar _, Raw_scalar _)
     | Unop ((String_length | Array_length | Isint), _)
-    | ArrayGet (false, (Lambda.Pintarray | Lambda.Paddrarray), _, _)
+    | ArrayGet (false, (Int_array | Addr_array), _, _)
     | StringGet (false, _, _) -> true
     | _ -> false
   in
@@ -138,108 +138,75 @@ let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~stable id index owner
   in
   fuse body
 
-(* A view may read or update the object reached through an immutable
-   projection. It cannot transfer the pointer or expose it to a closure or
-   call with an unknown ownership convention. *)
-let field_is_read_only_in_loop id body =
-  let open Anf in
-  let uses a = Ident.Set.mem id (atom_vars a) in
-  let closure_uses lf = Ident.Set.mem id (Anf.free_vars lf.body) in
-  let read_in_loop = ref false in
-  let note inside used = if inside && used then read_in_loop := true in
-  let safe_ce inside ce =
-    let read, take = atom_operands ce in
-    let reads_view = Ident.Set.mem id read in
-    note inside reads_view;
-    not (List.exists uses take)
-    && match ce with
-       | Fun lf -> not (closure_uses lf)
-       | App _ | DirectApp _ | Ccall _ | NativeCcall _ -> not reads_view
-       | _ -> true
-  in
-  let rec scan inside = function
-    | Halt a | Raise a -> not (uses a)
-    | HaltScalar _ | Unwind -> true
-    | StaticRaise (_, args) -> not (List.exists uses args)
-    | Let (_, ce, body) | MutLet (_, ce, body) -> safe_ce inside ce && scan inside body
-    | LetRec (defs, body) ->
-        List.for_all (fun (rb : Anf.rec_binding) -> not (closure_uses rb.def)) defs
-        && scan inside body
-    | LetJoin (_, a, b) | TryWith (a, _, b) | StaticCatch (a, _, _, b, _) ->
-        scan inside a && scan inside b
-    | If (cond, yes, no) | ScalarIf (_, cond, yes, no) ->
-        note inside (uses cond);
-        scan inside yes && scan inside no
-    | While (cond, body) -> scan true cond && scan true body
-    | For (_, lo, hi, _, body) ->
-        note inside (uses lo || uses hi);
-        scan true body
-    | Switch (scrut, sw) ->
-        note inside (uses scrut);
-        cases inside sw.consts sw.fail && cases inside sw.blocks None
-    | StringSwitch (scrut, arms, fail) ->
-        note inside (uses scrut);
-        cases inside arms fail
-    | _ -> false
-  and cases : 'a. bool -> ('a * aexpr) list -> aexpr option -> bool =
-    fun inside arms fail ->
-      List.for_all (fun (_, arm) -> scan inside arm) arms
-      && Option.fold ~none:true ~some:(scan inside) fail
-  in
-  scan false body && !read_in_loop
+type view_owner = Field_owner | Mutable_slot of Ident.t
 
-(* A snapshot can share the slot's owner if every use precedes a possible
-   overwrite on its path. A loop may revisit a read after any of its writes. *)
-let read_only_slot_snapshot slot id body =
+type view_access = {
+  read : bool;
+  overwrite : bool;
+  loop_read : bool;
+}
+
+(* Views never transfer ownership. Field views stay local to the compiler's
+   known reads, and snapshots may be borrowed until their slot is overwritten. *)
+let analyze_view owner id body =
   let open Anf in
+  let exception Unsafe_view in
   let uses atom = Ident.Set.mem id (atom_vars atom) in
-  let no_access = Some (false, false) in
-  let merge ~ordered a b =
-    match a, b with
-    | Some (read_a, write_a), Some (read_b, write_b)
-      when not (ordered && write_a && read_b) ->
-        Some (read_a || read_b, write_a || write_b)
-    | _ -> None
+  let captures lf = Ident.Set.mem id (free_vars lf.body) in
+  let access ?(overwrite = false) read = { read; overwrite; loop_read = false } in
+  let no_access = access false in
+  let alternate a b =
+    { read = a.read || b.read; overwrite = a.overwrite || b.overwrite;
+      loop_read = a.loop_read || b.loop_read }
   in
-  let sequence = merge ~ordered:true and alternate = merge ~ordered:false in
+  let sequence a b =
+    if a.overwrite && b.read then raise Unsafe_view;
+    alternate a b
+  in
   let operation ce =
     let borrowed, consumed = atom_operands ce in
-    if List.exists uses consumed then None
-    else
-      match ce with
-      | Fun lf when Ident.Set.mem id (Anf.free_vars lf.body) -> None
-      | Assign (target, _) | AssignImm (target, _) | AssignScalar (target, _, _) ->
-          Some (Ident.Set.mem id borrowed, Ident.same target slot)
-      | _ -> Some (Ident.Set.mem id borrowed, false)
+    if List.exists uses consumed then raise Unsafe_view;
+    let read = Ident.Set.mem id borrowed in
+    match owner, ce with
+    | _, Fun lf when captures lf -> raise Unsafe_view
+    | Field_owner, (App _ | DirectApp _ | Ccall _ | NativeCcall _) when read -> raise Unsafe_view
+    | Mutable_slot slot, (Assign (target, _) | AssignImm (target, _) | AssignScalar (target, _, _)) ->
+        access ~overwrite:(Ident.same target slot) read
+    | _ -> access read
   in
-  let reads atom = Some (uses atom, false) in
-  let repeated = function Some (true, true) -> None | access -> access in
+  let repeated access =
+    if access.read && access.overwrite then raise Unsafe_view;
+    { access with loop_read = access.read }
+  in
   let rec scan = function
-    | Halt a | Raise a -> if uses a then None else no_access
-    | StaticRaise (_, args) -> if List.exists uses args then None else no_access
+    | Halt a | Raise a -> if uses a then raise Unsafe_view else no_access
+    | StaticRaise (_, args) -> if List.exists uses args then raise Unsafe_view else no_access
     | HaltScalar _ | Unwind -> no_access
-    | Let (_, ce, body) | MutLet (_, ce, body) -> sequence (operation ce) (scan body)
+    | Let (_, ce, body) | MutLet (_, ce, body) ->
+        let before = operation ce in
+        sequence before (scan body)
     | LetJoin (_, a, b) | TryWith (a, _, b) | StaticCatch (a, _, _, b, _) ->
         sequence (scan a) (scan b)
     | LetRec (defs, body) ->
-        if List.exists (fun (rb : rec_binding) -> Ident.Set.mem id (free_vars rb.def.body)) defs
-        then None else scan body
+        if List.exists (fun (rb : rec_binding) -> captures rb.def) defs then raise Unsafe_view;
+        scan body
     | If (cond, yes, no) | ScalarIf (_, cond, yes, no) ->
-        sequence (reads cond) (alternate (scan yes) (scan no))
+        sequence (access (uses cond)) (alternate (scan yes) (scan no))
     | While (cond, body) -> repeated (sequence (scan cond) (scan body))
     | For (_, lo, hi, _, body) ->
-        sequence (Some (uses lo || uses hi, false)) (repeated (scan body))
-    | Switch (scrutinee, sw) ->
-        sequence (reads scrutinee) (alternate (cases sw.consts sw.fail) (cases sw.blocks None))
-    | StringSwitch (scrutinee, arms, fail) ->
-        sequence (reads scrutinee) (cases arms fail)
-    | _ -> None
-  and cases : 'a. ('a * aexpr) list -> aexpr option -> (bool * bool) option =
-    fun arms fail ->
-      List.fold_left (fun acc (_, arm) -> alternate acc (scan arm))
-        (Option.fold ~none:no_access ~some:scan fail) arms
+        sequence (access (uses lo || uses hi)) (repeated (scan body))
+    | (Switch (scrutinee, _) | StringSwitch (scrutinee, _, _)) as expr ->
+        let branches = fold_children (fun acc arm -> alternate acc (scan arm)) no_access expr in
+        sequence (access (uses scrutinee)) branches
+    | _ -> raise Unsafe_view
   in
-  Option.is_some (scan body)
+  try Some (scan body) with Unsafe_view -> None
+
+let field_is_read_only_in_loop id body =
+  Option.exists (fun access -> access.loop_read) (analyze_view Field_owner id body)
+
+let read_only_slot_snapshot slot id body =
+  Option.is_some (analyze_view (Mutable_slot slot) id body)
 
 (* Every branch must leave the result owned by the same slot. A lazy option
    can also establish ownership of the result through its immutable payload. *)
@@ -312,10 +279,8 @@ let rec rewrite_reuse ?(in_shadow = false) (tok : Ident.t) (e : Anf.aexpr) :
              | ScalarLoad _ | ScalarStore _ | ScalarValue _ | FloatBinop _ | IntegerBinop _ | IntegerCompare _ | IntegerNeg _ | IntegerShift _
              | Builtin _ | BigarrayAccess _ | Ccall _ | NativeCcall _ | GetGlobal _ | Assign _ | AssignImm _
              | ReadScalarSlot _ | AssignScalar _
-             | MakeBlock (_, _, [])) as ce), body) -> (
-      match rewrite_reuse ~in_shadow tok body with
-      | Some body' -> Some (Let (x, ce, body'))
-      | None -> None)
+             | MakeBlock (_, _, [])) as ce), body) ->
+      Option.map (fun body -> Anf.Let (x, ce, body)) (rewrite_reuse ~in_shadow tok body)
   | CheckExn (exception_kind, on_err, on_ok) ->
       let on_err = if in_shadow then add_reuse_to_pop on_err else Some on_err in
       Option.bind on_err (fun on_err ->
@@ -328,28 +293,19 @@ let rec rewrite_reuse ?(in_shadow = false) (tok : Ident.t) (e : Anf.aexpr) :
       Option.map (fun body -> Anf.DropReuse (v, prior, body)) (rewrite_reuse ~in_shadow tok body)
   | FreeReuse (prior, body) ->
       Option.map (fun body -> Anf.FreeReuse (prior, body)) (rewrite_reuse ~in_shadow tok body)
-  | Retain (x, body) -> (
-      match rewrite_reuse ~in_shadow tok body with
-      | Some body' -> Some (Retain (x, body'))
-      | None -> None)
-  | Release (x, body) -> (
-      match rewrite_reuse ~in_shadow tok body with
-      | Some body' -> Some (Release (x, body'))
-      | None -> None)
-  | ReleaseMut (x, body) -> (
-      match rewrite_reuse ~in_shadow tok body with
-      | Some body' -> Some (ReleaseMut (x, body'))
-      | None -> None)
-  | ShadowPush (vs, ms, rtoks, body) when not in_shadow -> (
-      match rewrite_reuse ~in_shadow:true tok body with
-      | Some body' -> Some (ShadowPush (vs, ms, tok :: rtoks, body'))
-      | None -> None)
-  | ShadowPop (nv, nr, body) -> (
-      match rewrite_reuse ~in_shadow:false tok body with
-      | Some body' ->
-          let nr' = if in_shadow then nr + 1 else nr in
-          Some (ShadowPop (nv, nr', body'))
-      | None -> None)
+  | Retain (x, body) ->
+      Option.map (fun body -> Anf.Retain (x, body)) (rewrite_reuse ~in_shadow tok body)
+  | Release (x, body) ->
+      Option.map (fun body -> Anf.Release (x, body)) (rewrite_reuse ~in_shadow tok body)
+  | ReleaseMut (x, body) ->
+      Option.map (fun body -> Anf.ReleaseMut (x, body)) (rewrite_reuse ~in_shadow tok body)
+  | ShadowPush (vs, ms, rtoks, body) when not in_shadow ->
+      Option.map (fun body -> Anf.ShadowPush (vs, ms, tok :: rtoks, body))
+        (rewrite_reuse ~in_shadow:true tok body)
+  | ShadowPop (nv, nr, body) ->
+      let nr = if in_shadow then nr + 1 else nr in
+      Option.map (fun body -> Anf.ShadowPop (nv, nr, body))
+        (rewrite_reuse ~in_shadow:false tok body)
   | If (c, th, el) when not in_shadow -> (
       match
         (rewrite_reuse ~in_shadow tok th, rewrite_reuse ~in_shadow tok el)

@@ -12,7 +12,7 @@ val find_opt : string -> abi option
 
 val find : string -> abi
 (** [find name] returns the registered ABI, or the conservative default for
-    unknown user externals ([argc = 0; raises = true; yields = false]). *)
+    unknown user externals ([argc = 0; raises = true; yields = true]). *)
 
 val is_known : string -> bool
 (** [true] iff [name] is registered. Unknown [caml_*] primitives must not be

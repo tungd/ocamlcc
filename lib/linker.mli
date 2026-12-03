@@ -1,31 +1,25 @@
-type mode = Static | Executable | Shared of string list option
-
-module Request : sig
-  type t = {
-    mode : mode;
-    target : Target.t;
-    toolchain : Target.Toolchain.t;
-    work_dir : string;
-    output : string;
-    user_objects : string list;
-    internal_objects : string list;
-    extra_ldflags : string list;
-    verbose : bool;
-  }
-end
+include module type of struct include Native_build_types.Link end
 
 val compile_source :
   verbose:bool -> Target.Toolchain.t -> string list -> string -> string ->
   (unit, string) result
 
+val emit_assembly :
+  verbose:bool -> ?trace_embedded:bool -> qbe:string option -> Target.t ->
+  ssa:string -> asm:string -> (unit, string) result
+
+val update_archive :
+  verbose:bool -> Target.Toolchain.t -> string -> string list -> (unit, string) result
+
 val compile_many :
+  ?run:((unit -> (string, string) result) list -> (string list, string) result) ->
   verbose:bool -> work_dir:string -> Target.Toolchain.t -> string list ->
   string list -> (string list, string) result
 
 val link : Request.t -> (string, string) result
 
-module Xcframework_slice : sig
-  type t = { library : string; headers : string option }
+module Xcframework_slice : module type of struct
+  include Native_build_types.Xcframework_slice
 end
 
 val xcframework :

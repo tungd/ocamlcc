@@ -96,20 +96,7 @@ and dump_ce (ce : Anf.cexpr) : string =
         | Anf.Or -> "or" | Anf.Xor -> "xor" | Anf.Lsl -> "lsl"
         | Anf.Lsr -> "lsr" | Anf.Asr -> "asr" | Anf.Cmp _ -> "cmp"
         | Anf.Compare_ints -> "icmp" | Anf.Isout -> "isout"
-        | Anf.Float_arithmetic Addf -> "fadd" | Anf.Float_arithmetic Subf -> "fsub"
-        | Anf.Float_arithmetic Mulf -> "fmul" | Anf.Float_arithmetic Divf -> "fdiv"
-        | Anf.Fcmp _ -> "fcmp"
         | Anf.Compare_floats -> "fcmp3"
-        | Anf.Bint_arith (_, op) ->
-            (match op with
-             | Add_int -> "badd" | Sub_int -> "bsub" | Mul_int -> "bmul"
-             | Div_int -> "bdiv" | Rem_int -> "bmod" | And_int -> "band"
-             | Or_int -> "bor" | Xor_int -> "bxor")
-        | Anf.Bint_shift (_, op) ->
-            (match op with
-             | Left_shift -> "blsl" | Logical_right -> "blsr" | Arithmetic_right -> "basr")
-        | Anf.Bint_cmp _ -> "bcmp"
-        | Anf.Compare_bints _ -> "bcmp3"
       in
       Printf.sprintf "(binop %s %s %s)" name (dump_atom a) (dump_atom b)
   | Anf.Unop (op, a) ->
@@ -119,10 +106,6 @@ and dump_ce (ce : Anf.cexpr) : string =
             Printf.sprintf "offset%d" n
         | Anf.Isint -> "isint" | Anf.String_length -> "strlen"
         | Anf.Array_length -> "arrlen"
-        | Anf.Float_of_int -> "fofint" | Anf.Int_of_float -> "ioff"
-        | Anf.Fneg -> "fneg" | Anf.Fabs -> "fabs"
-        | Anf.Bint_of_int _ -> "bofint" | Anf.Int_of_bint _ -> "iofb"
-        | Anf.Bint_cvt _ -> "bcvt" | Anf.Bint_neg _ -> "bneg"
       in
       Printf.sprintf "(unop %s %s)" name (dump_atom a)
   | Anf.MakeBlock (t, _, args) ->

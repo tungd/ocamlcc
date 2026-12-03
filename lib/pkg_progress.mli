@@ -2,7 +2,6 @@ type t
 type scope
 
 val create : enabled:bool -> verbose:bool -> t
-val is_tty : t -> bool
 val finish : t -> unit
 val milestone : t -> string -> unit
 val format_duration : float -> string

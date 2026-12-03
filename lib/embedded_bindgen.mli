@@ -1,8 +1,4 @@
-type generated = {
-  header : string;
-  shim_c : string;
-  exported_symbols : string list;
-}
+include module type of struct include Bindgen_interface.Output end
 
 val generate :
   ?ast:Parsetree.signature ->

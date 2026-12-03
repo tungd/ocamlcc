@@ -1,12 +1,19 @@
 /* Native implementations of standard-library primitives and Bigarray. */
+#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE 1
+#endif
 #include "arc_internal.h"
 
 #define OCAMLCC_CAML_ALLOC 1
 #include "caml/custom.h"
 #include <errno.h>
+#include <fcntl.h>
+#include <math.h>
 #include <sched.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -175,15 +182,42 @@ int64_t ocamlcc_prerr_string_val(int64_t val)
     return 1;
 }
 
+static int64_t copy_bytes(const void *source, size_t length)
+{
+    char *copy = arc_alloc_bytes(length);
+    if (length != 0 && (uintptr_t)copy != 1u)
+        pal_memcpy(copy, source, length);
+    return (int64_t)(uintptr_t)copy;
+}
+
+static int64_t alloc_cstr_z(const char *source)
+{
+    size_t length = 0;
+    if (source != NULL)
+        while (source[length] != '\0')
+            length++;
+    return copy_bytes(source, length);
+}
+
+static int64_t box_c_strings(char *const *strings, size_t count)
+{
+    int64_t *array = arc_alloc(ARC_TAG_ARRAY, 0u, (uint32_t)((uint64_t)count * 8u));
+    for (size_t i = 0; i < count; i++)
+        array[i] = alloc_cstr_z(strings[i]);
+    return (int64_t)(uintptr_t)array;
+}
+
+static int64_t make_single_field_block(uint16_t tag, int64_t value)
+{
+    int64_t *block = arc_alloc(tag, 1u, 8u);
+    arc_retain_val(value);
+    block[0] = value;
+    return (int64_t)(uintptr_t)block;
+}
+
 static void raise_failure_cstr(const char *msg, size_t len)
 {
-    char *s = (char *)arc_alloc_bytes((uint64_t)len);
-    if (len > 0u)
-        pal_memcpy(s, msg, len);
-    int64_t *blk = (int64_t *)arc_alloc(0u, 2u, 16u);
-    blk[0] = (int64_t)(uintptr_t)ocamlcc_global_Failure;
-    blk[1] = (int64_t)(uintptr_t)s;
-    ocamlcc_set_exn((int64_t)(uintptr_t)blk);
+    raise_string_arg((int64_t)(uintptr_t)ocamlcc_global_Failure, copy_bytes(msg, len));
 }
 
 int64_t ocamlcc_alloc_float(double d)
@@ -250,6 +284,11 @@ static inline double unbox_float(int64_t v)
     double d;
     pal_memcpy(&d, (const void *)(uintptr_t)v, sizeof(double));
     return d;
+}
+
+static inline bool is_boxed_integer(uint32_t kind)
+{
+    return kind == ARC_CUSTOM_INT32 || kind == ARC_CUSTOM_INT64 || kind == ARC_CUSTOM_NATIVEINT;
 }
 
 static inline int64_t unbox_custom_i64(int64_t v)
@@ -459,12 +498,6 @@ int64_t ocamlcc_bulk_array_fill(int64_t dst, int64_t off, int64_t len, int64_t v
 extern int ocamlcc_snprintf_double(char *out, size_t cap, const char *fmt,
                                    size_t fmt_len, double d);
 extern int ocamlcc_parse_double(const char *s, size_t len, double *out);
-extern double ocamlcc_c_sqrt(double d);
-extern double ocamlcc_c_floor(double d);
-extern double ocamlcc_c_ceil(double d);
-extern double ocamlcc_c_fmod(double a, double b);
-extern double ocamlcc_c_copysign(double a, double b);
-extern int ocamlcc_c_fpclassify(double d);
 
 int64_t ocamlcc_print_float_val(int64_t val)
 {
@@ -475,16 +508,6 @@ int64_t ocamlcc_print_float_val(int64_t val)
     return 1;
 }
 
-static int64_t alloc_c_string_buf(const char *buf, int n)
-{
-    if (n < 0)
-        n = 0;
-    char *s = (char *)arc_alloc_bytes((uint64_t)n);
-    if (n > 0)
-        pal_memcpy(s, buf, (size_t)n);
-    return (int64_t)(uintptr_t)s;
-}
-
 int64_t caml_format_float(int64_t fmt_val, int64_t float_val)
 {
     const ArcHeader *fh = (const ArcHeader *)(uintptr_t)fmt_val - 1;
@@ -492,7 +515,7 @@ int64_t caml_format_float(int64_t fmt_val, int64_t float_val)
     int n = ocamlcc_snprintf_double(
         buf, sizeof(buf), (const char *)(uintptr_t)fmt_val,
         (size_t)fh->reserved, unbox_float(float_val));
-    return alloc_c_string_buf(buf, n);
+    return copy_bytes(buf, n < 0 ? 0u : (size_t)n);
 }
 
 int64_t caml_float_of_string(int64_t s_val)
@@ -507,16 +530,20 @@ int64_t caml_float_of_string(int64_t s_val)
     return ocamlcc_alloc_float(d);
 }
 
-int64_t caml_int32_to_float(int64_t v)
-{
-    return ocamlcc_alloc_float((double)(int32_t)unbox_custom_i64(v));
-}
+#define BOXED_FLOAT_CONVERSION(name, kind, type)                               \
+    int64_t caml_##name##_to_float(int64_t v)                                  \
+    {                                                                         \
+        return ocamlcc_alloc_float((double)(type)unbox_custom_i64(v));         \
+    }                                                                         \
+    int64_t caml_##name##_of_float(int64_t v)                                  \
+    {                                                                         \
+        return ocamlcc_alloc_custom(kind, (uint64_t)(int64_t)(type)unbox_float(v)); \
+    }
 
-int64_t caml_int32_of_float(int64_t v)
-{
-    return ocamlcc_alloc_custom(ARC_CUSTOM_INT32,
-                                (uint64_t)(int64_t)(int32_t)unbox_float(v));
-}
+BOXED_FLOAT_CONVERSION(int32, ARC_CUSTOM_INT32, int32_t)
+BOXED_FLOAT_CONVERSION(int64, ARC_CUSTOM_INT64, int64_t)
+BOXED_FLOAT_CONVERSION(nativeint, ARC_CUSTOM_NATIVEINT, int64_t)
+#undef BOXED_FLOAT_CONVERSION
 
 int64_t caml_int32_bits_of_float(int64_t v)
 {
@@ -535,16 +562,6 @@ int64_t caml_int32_float_of_bits(int64_t v)
     return ocamlcc_alloc_float((double)f);
 }
 
-int64_t caml_int64_to_float(int64_t v)
-{
-    return ocamlcc_alloc_float((double)unbox_custom_i64(v));
-}
-
-int64_t caml_int64_of_float(int64_t v)
-{
-    return ocamlcc_alloc_custom(ARC_CUSTOM_INT64, (uint64_t)(int64_t)unbox_float(v));
-}
-
 int64_t caml_int64_bits_of_float(int64_t v)
 {
     uint64_t bits = 0;
@@ -560,44 +577,15 @@ int64_t caml_int64_float_of_bits(int64_t v)
     return ocamlcc_alloc_float(d);
 }
 
-int64_t caml_nativeint_to_float(int64_t v)
-{
-    return ocamlcc_alloc_float((double)unbox_custom_i64(v));
-}
-
-int64_t caml_nativeint_of_float(int64_t v)
-{
-    return ocamlcc_alloc_custom(ARC_CUSTOM_NATIVEINT, (uint64_t)(int64_t)unbox_float(v));
-}
-
-int64_t caml_sqrt_float(int64_t v)
-{
-    return ocamlcc_alloc_float(ocamlcc_c_sqrt(unbox_float(v)));
-}
-
-int64_t caml_floor_float(int64_t v)
-{
-    return ocamlcc_alloc_float(ocamlcc_c_floor(unbox_float(v)));
-}
-
-int64_t caml_ceil_float(int64_t v)
-{
-    return ocamlcc_alloc_float(ocamlcc_c_ceil(unbox_float(v)));
-}
-
-int64_t caml_fmod_float(int64_t a, int64_t b)
-{
-    return ocamlcc_alloc_float(ocamlcc_c_fmod(unbox_float(a), unbox_float(b)));
-}
-
-int64_t caml_copysign_float(int64_t a, int64_t b)
-{
-    return ocamlcc_alloc_float(ocamlcc_c_copysign(unbox_float(a), unbox_float(b)));
-}
-
 int64_t caml_classify_float(int64_t v)
 {
-    return tag_int((int64_t)ocamlcc_c_fpclassify(unbox_float(v)));
+    switch (fpclassify(unbox_float(v))) {
+    case FP_NORMAL: return tag_int(0);
+    case FP_SUBNORMAL: return tag_int(1);
+    case FP_ZERO: return tag_int(2);
+    case FP_INFINITE: return tag_int(3);
+    default: return tag_int(4); /* FP_NAN */
+    }
 }
 
 int64_t ocamlcc_print_endline_val(int64_t val)
@@ -636,10 +624,16 @@ static int bytes_compare_raw(int64_t a, int64_t b)
     return 0;
 }
 
-static inline int slice_in_bounds(int64_t ofs, int64_t len, uint64_t cap)
+int64_t ocamlcc_bulk_equal_bytes(int64_t a, int64_t b)
 {
-    return ofs >= 0 && len >= 0 && (uint64_t)ofs <= cap &&
-           (uint64_t)len <= cap - (uint64_t)ofs;
+    const ArcHeader *ha = (const ArcHeader *)(uintptr_t)a - 1;
+    const ArcHeader *hb = (const ArcHeader *)(uintptr_t)b - 1;
+    return tag_int(a == b || (ha->reserved == hb->reserved && bytes_compare_raw(a, b) == 0));
+}
+
+int64_t ocamlcc_bulk_compare_bytes(int64_t a, int64_t b)
+{
+    return tag_int(bytes_compare_raw(a, b));
 }
 
 /* ------------------------------------------------------------------ */
@@ -786,9 +780,7 @@ static int val_compare_raw(int64_t a, int64_t b, int total, int depth,
             }
             if (ha->reserved == ARC_CUSTOM_BIGARRAY)
                 return ba_compare((void *)(uintptr_t)a, (void *)(uintptr_t)b, total);
-            if (ha->reserved == ARC_CUSTOM_INT32 ||
-                ha->reserved == ARC_CUSTOM_INT64 ||
-                ha->reserved == ARC_CUSTOM_NATIVEINT) {
+            if (is_boxed_integer(ha->reserved)) {
                 int64_t va = unbox_custom_i64(a);
                 int64_t vb = unbox_custom_i64(b);
                 return (va < vb) ? -1 : (va > vb ? 1 : 0);
@@ -848,37 +840,20 @@ int64_t caml_compare(int64_t a, int64_t b)
     return tag_int((int64_t)c);
 }
 
-int64_t caml_equal(int64_t a, int64_t b)
-{
-    return (val_compare(a, b, 0) == 0) ? 3 : 1;
-}
+#define COMPARE_PREDICATE(name, check) \
+    int64_t caml_##name(int64_t a, int64_t b) \
+    { \
+        int order = val_compare(a, b, 0); \
+        return (check) ? 3 : 1; \
+    }
 
-int64_t caml_notequal(int64_t a, int64_t b)
-{
-    return (val_compare(a, b, 0) != 0) ? 3 : 1;
-}
-
-int64_t caml_lessthan(int64_t a, int64_t b)
-{
-    return (val_compare(a, b, 0) == CMP_LESS) ? 3 : 1;
-}
-
-int64_t caml_lessequal(int64_t a, int64_t b)
-{
-    int c = val_compare(a, b, 0);
-    return (c == CMP_LESS || c == CMP_EQUAL) ? 3 : 1;
-}
-
-int64_t caml_greaterthan(int64_t a, int64_t b)
-{
-    return (val_compare(a, b, 0) == CMP_GREATER) ? 3 : 1;
-}
-
-int64_t caml_greaterequal(int64_t a, int64_t b)
-{
-    int c = val_compare(a, b, 0);
-    return (c == CMP_GREATER || c == CMP_EQUAL) ? 3 : 1;
-}
+COMPARE_PREDICATE(equal, order == CMP_EQUAL)
+COMPARE_PREDICATE(notequal, order != CMP_EQUAL)
+COMPARE_PREDICATE(lessthan, order == CMP_LESS)
+COMPARE_PREDICATE(lessequal, order == CMP_LESS || order == CMP_EQUAL)
+COMPARE_PREDICATE(greaterthan, order == CMP_GREATER)
+COMPARE_PREDICATE(greaterequal, order == CMP_GREATER || order == CMP_EQUAL)
+#undef COMPARE_PREDICATE
 
 static uint32_t hash_mix32(uint32_t h, uint32_t d)
 {
@@ -1073,34 +1048,22 @@ int64_t caml_hash(int64_t count_val, int64_t limit_val,
 /* Batch 1 Stdlib Primitives: Atomics, Bytes/Array, Channels, Runtime */
 /* ------------------------------------------------------------------ */
 
-extern int         ocamlcc_c_sys_open(const char *path, int flags_mask, int perm, int *err_out);
-extern int64_t     ocamlcc_c_fd_read_raw(int fd, void *buf, size_t len, int *err_out);
-extern int         ocamlcc_c_fd_write_all(int fd, const void *buf, size_t len, int *err_out);
-extern int         ocamlcc_c_fd_lseek(int fd, int64_t off, int whence, int64_t *pos_out, int *err_out);
-extern int         ocamlcc_c_fd_size(int fd, int64_t *size_out, int *err_out);
-extern int         ocamlcc_c_fd_close_raw(int fd, int *err_out);
-extern void        ocamlcc_c_fflush_stdio(int fd);
-extern int         ocamlcc_c_isatty(int fd);
-extern const char *ocamlcc_c_strerror(int err);
-
 static void raise_sys_error_cstr(const char *msg)
 {
-    size_t len = 0u;
-    while (msg[len] != '\0')
-        len++;
-    char *s = (char *)arc_alloc_bytes((uint64_t)len);
-    if (len > 0u)
-        pal_memcpy(s, msg, len);
-    int64_t *blk = (int64_t *)arc_alloc(0u, 2u, 16u);
-    blk[0] = (int64_t)(uintptr_t)ocamlcc_global_Sys_error;
-    blk[1] = (int64_t)(uintptr_t)s;
-    ocamlcc_set_exn((int64_t)(uintptr_t)blk);
+    raise_string_arg((int64_t)(uintptr_t)ocamlcc_global_Sys_error, alloc_cstr_z(msg));
 }
 
 static void raise_sys_error_errno(int err)
 {
-    const char *m = ocamlcc_c_strerror(err);
+    const char *m = strerror(err);
     raise_sys_error_cstr(m != NULL ? m : "system error");
+}
+
+static int64_t syscall_unit(int status)
+{
+    if (status != 0)
+        raise_sys_error_errno(errno);
+    return 1;
 }
 
 /* ---- Channel descriptor bridge ----
@@ -1162,6 +1125,14 @@ int64_t ocamlcc_set_at_exit_fn(int64_t val)
     return 1;
 }
 
+static void flush_standard_stream(int fd)
+{
+    if (fd == STDOUT_FILENO)
+        fflush(stdout);
+    else if (fd == STDERR_FILENO)
+        fflush(stderr);
+}
+
 void ocamlcc_run_at_exit(void)
 {
     arc_lock(&g_named_lock);
@@ -1175,8 +1146,8 @@ void ocamlcc_run_at_exit(void)
         if (ocamlcc_get_exn() != 0)
             ocamlcc_set_exn(0);
     }
-    ocamlcc_c_fflush_stdio(1);
-    ocamlcc_c_fflush_stdio(2);
+    flush_standard_stream(STDOUT_FILENO);
+    flush_standard_stream(STDERR_FILENO);
 }
 
 void caml_sys_exit(int64_t code_val)
@@ -1265,45 +1236,34 @@ static inline uint32_t arr_len_of(int64_t arr)
 
 /* ---- Raw POSIX fd hooks (channel buffering lives in CamlinternalChannel) ---- */
 
-static int check_bytes_slice(int64_t buf_val, int64_t ofs_val, int64_t len_val,
-                             int64_t *ofs_out, int64_t *len_out)
-{
-    int64_t o = ofs_val >> 1, n = len_val >> 1;
-    const ArcHeader *bh = (const ArcHeader *)(uintptr_t)buf_val - 1;
-    if (!slice_in_bounds(o, n, bh->reserved)) {
-        ocamlcc_raise_invalid_arg_oob();
-        return 0;
-    }
-    *ofs_out = o;
-    *len_out = n;
-    return 1;
-}
-
 int64_t caml_sys_open(int64_t path_val, int64_t flags_val, int64_t perm_val)
 {
     const char *path = (const char *)(uintptr_t)path_val;
-    int mask = 0;
+    bool reading = false, writing = false;
+    int flags = 0;
     int64_t cur = flags_val;
     while (cur != 1) {
         const int64_t *cons = (const int64_t *)(uintptr_t)cur;
         int64_t ftag = cons[0] >> 1;
         switch (ftag) {
-        case 0: mask |= 0x01; break; /* Open_rdonly */
-        case 1: mask |= 0x02; break; /* Open_wronly */
-        case 2: mask |= 0x04; break; /* Open_append */
-        case 3: mask |= 0x08; break; /* Open_creat */
-        case 4: mask |= 0x10; break; /* Open_trunc */
-        case 5: mask |= 0x20; break; /* Open_excl */
-        case 8: mask |= 0x40; break; /* Open_nonblock */
+        case 0: reading = true; break;
+        case 1: writing = true; break;
+        case 2: flags |= O_APPEND; break;
+        case 3: flags |= O_CREAT; break;
+        case 4: flags |= O_TRUNC; break;
+        case 5: flags |= O_EXCL; break;
+        case 8: flags |= O_NONBLOCK; break;
         default: break;
         }
         cur = cons[1];
     }
-    int perm = (int)(perm_val >> 1);
-    int err = 0;
-    int fd = ocamlcc_c_sys_open(path, mask, perm, &err);
+    flags |= writing ? (reading ? O_RDWR : O_WRONLY) : O_RDONLY;
+    int fd;
+    do {
+        fd = open(path, flags, (mode_t)(int)(perm_val >> 1));
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) {
-        raise_sys_error_errno(err);
+        raise_sys_error_errno(errno);
         return 1;
     }
     return tag_int((int64_t)fd);
@@ -1312,15 +1272,13 @@ int64_t caml_sys_open(int64_t path_val, int64_t flags_val, int64_t perm_val)
 int64_t ocamlcc_raw_fd_read(int64_t fd_val, int64_t buf_val,
                             int64_t ofs_val, int64_t len_val)
 {
-    int64_t o = 0, n = 0;
-    if (!check_bytes_slice(buf_val, ofs_val, len_val, &o, &n))
+    size_t len;
+    uint8_t *buffer = checked_bytes_slice(buf_val, ofs_val, len_val, &len);
+    if (buffer == NULL)
         return 1;
-    int err = 0;
-    int64_t r = ocamlcc_c_fd_read_raw((int)(fd_val >> 1),
-                                      (uint8_t *)(uintptr_t)buf_val + o,
-                                      (size_t)n, &err);
+    int64_t r = len == 0 ? 0 : pal_fd_read((int)(fd_val >> 1), buffer, len);
     if (r < 0) {
-        raise_sys_error_errno(err);
+        raise_sys_error_errno(errno);
         return 1;
     }
     return tag_int(r);
@@ -1329,56 +1287,52 @@ int64_t ocamlcc_raw_fd_read(int64_t fd_val, int64_t buf_val,
 int64_t ocamlcc_raw_fd_write(int64_t fd_val, int64_t buf_val,
                              int64_t ofs_val, int64_t len_val)
 {
-    int64_t o = 0, n = 0;
-    if (!check_bytes_slice(buf_val, ofs_val, len_val, &o, &n))
-        return 1;
-    int err = 0;
-    if (ocamlcc_c_fd_write_all((int)(fd_val >> 1),
-                               (const uint8_t *)(uintptr_t)buf_val + o,
-                               (size_t)n, &err) != 0)
-        raise_sys_error_errno(err);
+    size_t len;
+    uint8_t *buffer = checked_bytes_slice(buf_val, ofs_val, len_val, &len);
+    if (buffer != NULL) {
+        int fd = (int)(fd_val >> 1);
+        while (len > 0) {
+            int64_t n = pal_fd_write(fd, buffer, len);
+            if (n < 0)
+                return syscall_unit(-1);
+            buffer += n;
+            len -= (size_t)n;
+        }
+    }
     return 1;
 }
 
 int64_t ocamlcc_raw_fd_lseek(int64_t fd_val, int64_t off_val, int64_t whence_val)
 {
-    int64_t pos = 0;
-    int err = 0;
-    if (ocamlcc_c_fd_lseek((int)(fd_val >> 1), unbox_custom_i64(off_val),
-                           (int)(whence_val >> 1), &pos, &err) != 0) {
-        raise_sys_error_errno(err);
-        return 1;
-    }
+    int whence = (int)(whence_val >> 1);
+    int how = whence == 1 ? SEEK_CUR : (whence == 2 ? SEEK_END : SEEK_SET);
+    off_t pos = lseek((int)(fd_val >> 1), (off_t)unbox_custom_i64(off_val), how);
+    if (pos == (off_t)-1)
+        return syscall_unit(-1);
     return ocamlcc_alloc_custom(ARC_CUSTOM_INT64, (uint64_t)pos);
 }
 
 int64_t ocamlcc_raw_fd_size(int64_t fd_val)
 {
-    int64_t sz = 0;
-    int err = 0;
-    if (ocamlcc_c_fd_size((int)(fd_val >> 1), &sz, &err) != 0) {
-        raise_sys_error_errno(err);
-        return 1;
-    }
-    return ocamlcc_alloc_custom(ARC_CUSTOM_INT64, (uint64_t)sz);
+    struct stat st;
+    if (fstat((int)(fd_val >> 1), &st) != 0)
+        return syscall_unit(-1);
+    return ocamlcc_alloc_custom(ARC_CUSTOM_INT64, (uint64_t)st.st_size);
 }
 
 int64_t ocamlcc_raw_fd_close(int64_t fd_val)
 {
-    int err = 0;
-    if (ocamlcc_c_fd_close_raw((int)(fd_val >> 1), &err) != 0)
-        raise_sys_error_errno(err);
-    return 1;
+    return syscall_unit(close((int)(fd_val >> 1)));
 }
 
 int64_t ocamlcc_raw_fd_isatty(int64_t fd_val)
 {
-    return ocamlcc_c_isatty((int)(fd_val >> 1)) ? 3 : 1;
+    return isatty((int)(fd_val >> 1)) ? 3 : 1;
 }
 
 int64_t ocamlcc_stdio_flush(int64_t fd_val)
 {
-    ocamlcc_c_fflush_stdio((int)(fd_val >> 1));
+    flush_standard_stream((int)(fd_val >> 1));
     return 1;
 }
 
@@ -1388,107 +1342,35 @@ int64_t ocamlcc_stdio_flush(int64_t fd_val)
 /* ------------------------------------------------------------------ */
 
 extern int         ocamlcc_c_hexstring_of_float(char *out, size_t cap, double d, int64_t prec, char sign);
-extern int         ocamlcc_c_file_exists(const char *path);
-extern int         ocamlcc_c_stat_kind(const char *path, int *is_dir, int *is_reg, int *err_out);
-extern int         ocamlcc_c_unlink(const char *path, int *err_out);
-extern int         ocamlcc_c_rename(const char *oldp, const char *newp, int *err_out);
-extern int         ocamlcc_c_chdir(const char *path, int *err_out);
-extern int         ocamlcc_c_mkdir(const char *path, int mode, int *err_out);
-extern int         ocamlcc_c_rmdir(const char *path, int *err_out);
-extern char       *ocamlcc_c_getcwd(int *err_out);
-extern const char *ocamlcc_c_getenv(const char *name);
 extern int         ocamlcc_c_system(const char *cmd, int *err_out);
-extern double      ocamlcc_c_sys_time(void);
-extern int         ocamlcc_c_isatty(int fd);
 extern int         ocamlcc_c_readdir_alloc(const char *path, char ***out_names, size_t *out_cnt, int *err_out);
 extern void        ocamlcc_c_readdir_free(char **names, size_t cnt);
-extern void        ocamlcc_c_free(void *p);
-
-extern double ocamlcc_c_exp(double d);
-extern double ocamlcc_c_exp2(double d);
-extern double ocamlcc_c_expm1(double d);
-extern double ocamlcc_c_log(double d);
-extern double ocamlcc_c_log10(double d);
-extern double ocamlcc_c_log2(double d);
-extern double ocamlcc_c_log1p(double d);
-extern double ocamlcc_c_pow(double a, double b);
-extern double ocamlcc_c_sin(double d);
-extern double ocamlcc_c_cos(double d);
-extern double ocamlcc_c_tan(double d);
-extern double ocamlcc_c_asin(double d);
-extern double ocamlcc_c_acos(double d);
-extern double ocamlcc_c_atan(double d);
-extern double ocamlcc_c_atan2(double a, double b);
-extern double ocamlcc_c_sinh(double d);
-extern double ocamlcc_c_cosh(double d);
-extern double ocamlcc_c_tanh(double d);
-extern double ocamlcc_c_asinh(double d);
-extern double ocamlcc_c_acosh(double d);
-extern double ocamlcc_c_atanh(double d);
-extern double ocamlcc_c_cbrt(double d);
-extern double ocamlcc_c_hypot(double a, double b);
-extern double ocamlcc_c_fma(double a, double b, double c);
-extern double ocamlcc_c_erf(double d);
-extern double ocamlcc_c_erfc(double d);
-extern double ocamlcc_c_trunc(double d);
-extern double ocamlcc_c_round(double d);
-extern int    ocamlcc_c_signbit(double d);
-extern double ocamlcc_c_nextafter(double a, double b);
-extern double ocamlcc_c_frexp(double d, int *exp_out);
-extern double ocamlcc_c_ldexp(double d, int exp_v);
-extern double ocamlcc_c_modf(double d, double *iptr_out);
 
 extern void *ocamlcc_c_mutex_new(void);
-extern int   ocamlcc_c_mutex_lock(void *p);
-extern int   ocamlcc_c_mutex_trylock(void *p);
-extern int   ocamlcc_c_mutex_unlock(void *p);
 extern void *ocamlcc_c_cond_new(void);
-extern int   ocamlcc_c_cond_wait(void *c, void *m);
-extern int   ocamlcc_c_cond_signal(void *c);
-extern int   ocamlcc_c_cond_broadcast(void *c);
 
 extern int   ocamlcc_c_random_bytes(uint8_t *buf, size_t len);
-extern int   ocamlcc_c_is_win32(void);
-
-static int64_t alloc_cstr_z(const char *s)
-{
-    size_t n = 0u;
-    if (s != NULL) {
-        while (s[n] != '\0') n++;
-    }
-    char *out = (char *)arc_alloc_bytes((uint64_t)n);
-    if (n > 0u)
-        pal_memcpy(out, s, n);
-    return (int64_t)(uintptr_t)out;
-}
 
 /* ---- Obj / String Hash / Hexfloat / Atomic contended ---- */
+
+static uint16_t ocaml_object_tag(uint16_t tag)
+{
+    switch (tag) {
+    case ARC_TAG_ARRAY: return 0;
+    case ARC_TAG_PAP: return ARC_TAG_CLOSURE;
+    case ARC_TAG_LAZY: return 246;
+    case ARC_TAG_FORCING: return 249;
+    case ARC_TAG_FORWARD: return 250;
+    default: return tag;
+    }
+}
 
 int64_t caml_obj_tag(int64_t v)
 {
     if (!is_heap_ptr(v))
         return tag_int(1000); /* Int_tag */
     const ArcHeader *hdr = (const ArcHeader *)(uintptr_t)v - 1;
-    uint16_t t = hdr->tag;
-    if (t == (uint16_t)ARC_TAG_ARRAY)
-        return tag_int(0);
-    if (t == (uint16_t)ARC_TAG_CLOSURE || t == (uint16_t)ARC_TAG_PAP)
-        return tag_int(247);
-    if (t == (uint16_t)ARC_TAG_STRING)
-        return tag_int(252);
-    if (t == (uint16_t)ARC_TAG_FLOAT)
-        return tag_int(253);
-    if (t == (uint16_t)ARC_TAG_FLOAT_ARRAY)
-        return tag_int(254);
-    if (t == (uint16_t)ARC_TAG_CUSTOM)
-        return tag_int(255);
-    if (t == (uint16_t)ARC_TAG_LAZY)
-        return tag_int(246);
-    if (t == (uint16_t)ARC_TAG_FORCING)
-        return tag_int(249);
-    if (t == (uint16_t)ARC_TAG_FORWARD)
-        return tag_int(250);
-    return tag_int((int64_t)t);
+    return tag_int(ocaml_object_tag(hdr->tag));
 }
 
 int64_t caml_hexstring_of_float(int64_t f_val, int64_t prec_val, int64_t sign_val)
@@ -1496,15 +1378,12 @@ int64_t caml_hexstring_of_float(int64_t f_val, int64_t prec_val, int64_t sign_va
     char buf[128];
     int n = ocamlcc_c_hexstring_of_float(
         buf, sizeof(buf), unbox_float(f_val), prec_val >> 1, (char)(sign_val >> 1));
-    return alloc_c_string_buf(buf, n);
+    return copy_bytes(buf, n < 0 ? 0u : (size_t)n);
 }
 
 int64_t caml_atomic_make_contended(int64_t v)
 {
-    int64_t *blk = (int64_t *)arc_alloc(0u, 1u, 8u);
-    arc_retain_val(v);
-    blk[0] = v;
-    return (int64_t)(uintptr_t)blk;
+    return make_single_field_block(0u, v);
 }
 
 /* ---- Sys / Env / FS / Runtime (constants/backtraces/Callback in CamlinternalSys) ---- */
@@ -1521,27 +1400,25 @@ void ocamlcc_set_argv(int argc, char **argv)
 int64_t ocamlcc_sys_is_win32(int64_t ignored)
 {
     (void)ignored;
-    return ocamlcc_c_is_win32() ? 3 : 1;
+#ifdef _WIN32
+    return 3;
+#else
+    return 1;
+#endif
 }
 
 int64_t caml_sys_argv(int64_t ignored)
 {
     (void)ignored;
-    int n = (g_argc > 0 && g_argv != NULL) ? g_argc : 1;
-    int64_t *arr = (int64_t *)arc_alloc(
-        (uint16_t)ARC_TAG_ARRAY, 0u, (uint32_t)((uint64_t)n * 8u));
-    if (g_argc > 0 && g_argv != NULL) {
-        for (int i = 0; i < n; i++)
-            arr[i] = alloc_cstr_z(g_argv[i]);
-    } else {
-        arr[0] = alloc_cstr_z("");
-    }
-    return (int64_t)(uintptr_t)arr;
+    if (g_argc > 0 && g_argv != NULL)
+        return box_c_strings(g_argv, (size_t)g_argc);
+    char *empty[] = {""};
+    return box_c_strings(empty, 1u);
 }
 
 int64_t caml_sys_getenv(int64_t name_val)
 {
-    const char *v = ocamlcc_c_getenv((const char *)(uintptr_t)name_val);
+    const char *v = getenv((const char *)(uintptr_t)name_val);
     if (v == NULL) {
         ocamlcc_set_exn((int64_t)(uintptr_t)ocamlcc_global_Not_found);
         return 1;
@@ -1551,7 +1428,7 @@ int64_t caml_sys_getenv(int64_t name_val)
 
 int64_t caml_sys_getenv_opt(int64_t name_val)
 {
-    const char *v = ocamlcc_c_getenv((const char *)(uintptr_t)name_val);
+    const char *v = getenv((const char *)(uintptr_t)name_val);
     if (v == NULL)
         return 1; /* None */
     int64_t *some = (int64_t *)arc_alloc(0u, 1u, 8u);
@@ -1561,81 +1438,56 @@ int64_t caml_sys_getenv_opt(int64_t name_val)
 
 int64_t caml_sys_file_exists(int64_t path_val)
 {
-    return ocamlcc_c_file_exists((const char *)(uintptr_t)path_val) ? 3 : 1;
+    return access((const char *)(uintptr_t)path_val, F_OK) == 0 ? 3 : 1;
+}
+
+static int64_t file_has_kind(int64_t path_val, bool directory)
+{
+    struct stat st;
+    if (stat((const char *)(uintptr_t)path_val, &st) != 0)
+        return syscall_unit(-1);
+    return (directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)) ? 3 : 1;
 }
 
 int64_t caml_sys_is_directory(int64_t path_val)
 {
-    int is_dir = 0, is_reg = 0, err = 0;
-    if (ocamlcc_c_stat_kind((const char *)(uintptr_t)path_val, &is_dir, &is_reg, &err) != 0) {
-        raise_sys_error_errno(err);
-        return 1;
-    }
-    return is_dir ? 3 : 1;
+    return file_has_kind(path_val, true);
 }
 
 int64_t caml_sys_is_regular_file(int64_t path_val)
 {
-    int is_dir = 0, is_reg = 0, err = 0;
-    if (ocamlcc_c_stat_kind((const char *)(uintptr_t)path_val, &is_dir, &is_reg, &err) != 0) {
-        raise_sys_error_errno(err);
-        return 1;
-    }
-    return is_reg ? 3 : 1;
+    return file_has_kind(path_val, false);
 }
 
-int64_t caml_sys_remove(int64_t path_val)
-{
-    int err = 0;
-    if (ocamlcc_c_unlink((const char *)(uintptr_t)path_val, &err) != 0)
-        raise_sys_error_errno(err);
-    return 1;
-}
+#define SYS_PATH_OPERATION(name, operation) \
+    int64_t caml_sys_##name(int64_t path) \
+    { \
+        return syscall_unit(operation((const char *)(uintptr_t)path)); \
+    }
+
+SYS_PATH_OPERATION(remove, unlink)
+SYS_PATH_OPERATION(chdir, chdir)
+SYS_PATH_OPERATION(rmdir, rmdir)
+#undef SYS_PATH_OPERATION
 
 int64_t caml_sys_rename(int64_t old_val, int64_t new_val)
 {
-    int err = 0;
-    if (ocamlcc_c_rename((const char *)(uintptr_t)old_val,
-                         (const char *)(uintptr_t)new_val, &err) != 0)
-        raise_sys_error_errno(err);
-    return 1;
-}
-
-int64_t caml_sys_chdir(int64_t path_val)
-{
-    int err = 0;
-    if (ocamlcc_c_chdir((const char *)(uintptr_t)path_val, &err) != 0)
-        raise_sys_error_errno(err);
-    return 1;
+    return syscall_unit(rename((const char *)(uintptr_t)old_val, (const char *)(uintptr_t)new_val));
 }
 
 int64_t caml_sys_mkdir(int64_t path_val, int64_t mode_val)
 {
-    int err = 0;
-    if (ocamlcc_c_mkdir((const char *)(uintptr_t)path_val, (int)(mode_val >> 1), &err) != 0)
-        raise_sys_error_errno(err);
-    return 1;
-}
-
-int64_t caml_sys_rmdir(int64_t path_val)
-{
-    int err = 0;
-    if (ocamlcc_c_rmdir((const char *)(uintptr_t)path_val, &err) != 0)
-        raise_sys_error_errno(err);
-    return 1;
+    return syscall_unit(mkdir((const char *)(uintptr_t)path_val, (mode_t)(int)(mode_val >> 1)));
 }
 
 int64_t caml_sys_getcwd(int64_t ignored)
 {
     (void)ignored;
-    int err = 0;
-    char *p = ocamlcc_c_getcwd(&err);
-    if (p == NULL) {
-        raise_sys_error_errno(err);
-        return 1;
-    }
+    char *p = getcwd(NULL, 0);
+    if (p == NULL)
+        return syscall_unit(-1);
     int64_t s = alloc_cstr_z(p);
-    ocamlcc_c_free(p);
+    free(p);
     return s;
 }
 
@@ -1648,16 +1500,9 @@ int64_t caml_sys_read_directory(int64_t path_val)
         raise_sys_error_errno(err);
         return 1;
     }
-    if (cnt == 0u) {
-        ocamlcc_c_readdir_free(names, cnt);
-        return (int64_t)(uintptr_t)arc_alloc((uint16_t)ARC_TAG_ARRAY, 0u, 0u);
-    }
-    int64_t *arr = (int64_t *)arc_alloc(
-        (uint16_t)ARC_TAG_ARRAY, 0u, (uint32_t)((uint64_t)cnt * 8u));
-    for (size_t i = 0u; i < cnt; i++)
-        arr[i] = alloc_cstr_z(names[i]);
+    int64_t arr = box_c_strings(names, cnt);
     ocamlcc_c_readdir_free(names, cnt);
-    return (int64_t)(uintptr_t)arr;
+    return arr;
 }
 
 int64_t caml_sys_system_command(int64_t cmd_val)
@@ -1674,15 +1519,12 @@ int64_t caml_sys_system_command(int64_t cmd_val)
 int64_t caml_sys_time(int64_t ignored)
 {
     (void)ignored;
-    return ocamlcc_alloc_float(ocamlcc_c_sys_time());
+    return ocamlcc_alloc_float((double)clock() / (double)CLOCKS_PER_SEC);
 }
 
 int64_t caml_sys_close(int64_t fd_val)
 {
-    int err = 0;
-    if (ocamlcc_c_fd_close_raw((int)(fd_val >> 1), &err) != 0)
-        raise_sys_error_errno(err);
-    return 1;
+    return ocamlcc_raw_fd_close(fd_val);
 }
 
 int64_t caml_sys_random_seed(int64_t ignored)
@@ -1704,54 +1546,30 @@ int64_t caml_sys_random_seed(int64_t ignored)
 
 /* ---- libm math ---- */
 
-#define DEF_FLOAT_UNOP(caml_name, c_fn) \
-    int64_t caml_name(int64_t v) { return ocamlcc_alloc_float(c_fn(unbox_float(v))); }
-#define DEF_FLOAT_BINOP(caml_name, c_fn) \
-    int64_t caml_name(int64_t a, int64_t b) { return ocamlcc_alloc_float(c_fn(unbox_float(a), unbox_float(b))); }
-
-DEF_FLOAT_UNOP(caml_exp_float, ocamlcc_c_exp)
-DEF_FLOAT_UNOP(caml_exp2_float, ocamlcc_c_exp2)
-DEF_FLOAT_UNOP(caml_expm1_float, ocamlcc_c_expm1)
-DEF_FLOAT_UNOP(caml_log_float, ocamlcc_c_log)
-DEF_FLOAT_UNOP(caml_log10_float, ocamlcc_c_log10)
-DEF_FLOAT_UNOP(caml_log2_float, ocamlcc_c_log2)
-DEF_FLOAT_UNOP(caml_log1p_float, ocamlcc_c_log1p)
-DEF_FLOAT_BINOP(caml_power_float, ocamlcc_c_pow)
-DEF_FLOAT_UNOP(caml_sin_float, ocamlcc_c_sin)
-DEF_FLOAT_UNOP(caml_cos_float, ocamlcc_c_cos)
-DEF_FLOAT_UNOP(caml_tan_float, ocamlcc_c_tan)
-DEF_FLOAT_UNOP(caml_asin_float, ocamlcc_c_asin)
-DEF_FLOAT_UNOP(caml_acos_float, ocamlcc_c_acos)
-DEF_FLOAT_UNOP(caml_atan_float, ocamlcc_c_atan)
-DEF_FLOAT_BINOP(caml_atan2_float, ocamlcc_c_atan2)
-DEF_FLOAT_UNOP(caml_sinh_float, ocamlcc_c_sinh)
-DEF_FLOAT_UNOP(caml_cosh_float, ocamlcc_c_cosh)
-DEF_FLOAT_UNOP(caml_tanh_float, ocamlcc_c_tanh)
-DEF_FLOAT_UNOP(caml_asinh_float, ocamlcc_c_asinh)
-DEF_FLOAT_UNOP(caml_acosh_float, ocamlcc_c_acosh)
-DEF_FLOAT_UNOP(caml_atanh_float, ocamlcc_c_atanh)
-DEF_FLOAT_UNOP(caml_cbrt_float, ocamlcc_c_cbrt)
-DEF_FLOAT_BINOP(caml_hypot_float, ocamlcc_c_hypot)
-DEF_FLOAT_UNOP(caml_erf_float, ocamlcc_c_erf)
-DEF_FLOAT_UNOP(caml_erfc_float, ocamlcc_c_erfc)
-DEF_FLOAT_UNOP(caml_trunc_float, ocamlcc_c_trunc)
-DEF_FLOAT_UNOP(caml_round_float, ocamlcc_c_round)
-DEF_FLOAT_BINOP(caml_nextafter_float, ocamlcc_c_nextafter)
-
-int64_t caml_fma_float(int64_t a, int64_t b, int64_t c)
-{
-    return ocamlcc_alloc_float(ocamlcc_c_fma(unbox_float(a), unbox_float(b), unbox_float(c)));
-}
+#define MATH_1(ocaml, c) \
+    int64_t caml_##ocaml##_float(int64_t v) { return ocamlcc_alloc_float(c(unbox_float(v))); }
+#define MATH_2(ocaml, c) \
+    int64_t caml_##ocaml##_float(int64_t a, int64_t b) { \
+        return ocamlcc_alloc_float(c(unbox_float(a), unbox_float(b))); \
+    }
+#define MATH_3(ocaml, c) \
+    int64_t caml_##ocaml##_float(int64_t a, int64_t b, int64_t d) { \
+        return ocamlcc_alloc_float(c(unbox_float(a), unbox_float(b), unbox_float(d))); \
+    }
+#include "math_primitives.inc"
+#undef MATH_1
+#undef MATH_2
+#undef MATH_3
 
 int64_t caml_signbit_float(int64_t v)
 {
-    return ocamlcc_c_signbit(unbox_float(v)) ? 3 : 1;
+    return signbit(unbox_float(v)) ? 3 : 1;
 }
 
 int64_t caml_frexp_float(int64_t v)
 {
     int e = 0;
-    double m = ocamlcc_c_frexp(unbox_float(v), &e);
+    double m = frexp(unbox_float(v), &e);
     int64_t *pair = (int64_t *)arc_alloc(0u, 2u, 16u);
     pair[0] = ocamlcc_alloc_float(m);
     pair[1] = tag_int((int64_t)e);
@@ -1760,13 +1578,13 @@ int64_t caml_frexp_float(int64_t v)
 
 int64_t caml_ldexp_float(int64_t v, int64_t e_val)
 {
-    return ocamlcc_alloc_float(ocamlcc_c_ldexp(unbox_float(v), (int)(e_val >> 1)));
+    return ocamlcc_alloc_float(ldexp(unbox_float(v), (int)(e_val >> 1)));
 }
 
 int64_t caml_modf_float(int64_t v)
 {
     double ip = 0.0;
-    double fp = ocamlcc_c_modf(unbox_float(v), &ip);
+    double fp = modf(unbox_float(v), &ip);
     int64_t *pair = (int64_t *)arc_alloc(0u, 2u, 16u);
     pair[0] = ocamlcc_alloc_float(fp);
     pair[1] = ocamlcc_alloc_float(ip);
@@ -1774,6 +1592,36 @@ int64_t caml_modf_float(int64_t v)
 }
 
 /* ---- Sync: Mutex & Condition ---- */
+
+static pthread_mutex_t *mutex_of_value(int64_t value)
+{
+    return (pthread_mutex_t *)(uintptr_t)unbox_custom_i64(value);
+}
+
+static pthread_cond_t *condition_of_value(int64_t value)
+{
+    return (pthread_cond_t *)(uintptr_t)unbox_custom_i64(value);
+}
+
+static int pause_mutator(void)
+{
+    int active = tls_os_mutator_active;
+    arc_mutator_leave(active);
+    return active;
+}
+
+static void resume_mutator(int active)
+{
+    if (active)
+        (void)arc_mutator_enter();
+}
+
+static int64_t pthread_unit(int error)
+{
+    if (error != 0)
+        raise_sys_error_errno(error);
+    return 1;
+}
 
 int64_t caml_ml_mutex_new(int64_t ignored)
 {
@@ -1785,31 +1633,21 @@ int64_t caml_ml_mutex_new(int64_t ignored)
 
 int64_t caml_ml_mutex_lock(int64_t m_val)
 {
-    void *m = (void *)(uintptr_t)unbox_custom_i64(m_val);
-    int entered = tls_os_mutator_active;
-    if (entered)
-        arc_mutator_leave(1);
-    int rc = ocamlcc_c_mutex_lock(m);
-    if (entered)
-        (void)arc_mutator_enter();
-    if (rc != 0)
-        raise_sys_error_errno(rc);
-    return 1;
+    pthread_mutex_t *m = mutex_of_value(m_val);
+    int entered = pause_mutator();
+    int rc = pthread_mutex_lock(m);
+    resume_mutator(entered);
+    return pthread_unit(rc);
 }
 
 int64_t caml_ml_mutex_try_lock(int64_t m_val)
 {
-    void *m = (void *)(uintptr_t)unbox_custom_i64(m_val);
-    return (ocamlcc_c_mutex_trylock(m) == 0) ? 3 : 1;
+    return pthread_mutex_trylock(mutex_of_value(m_val)) == 0 ? 3 : 1;
 }
 
 int64_t caml_ml_mutex_unlock(int64_t m_val)
 {
-    void *m = (void *)(uintptr_t)unbox_custom_i64(m_val);
-    int rc = ocamlcc_c_mutex_unlock(m);
-    if (rc != 0)
-        raise_sys_error_errno(rc);
-    return 1;
+    return pthread_unit(pthread_mutex_unlock(mutex_of_value(m_val)));
 }
 
 int64_t caml_ml_condition_new(int64_t ignored)
@@ -1822,30 +1660,23 @@ int64_t caml_ml_condition_new(int64_t ignored)
 
 int64_t caml_ml_condition_wait(int64_t c_val, int64_t m_val)
 {
-    void *c = (void *)(uintptr_t)unbox_custom_i64(c_val);
-    void *m = (void *)(uintptr_t)unbox_custom_i64(m_val);
-    int entered = tls_os_mutator_active;
-    if (entered)
-        arc_mutator_leave(1);
-    int rc = ocamlcc_c_cond_wait(c, m);
-    if (entered)
-        (void)arc_mutator_enter();
-    if (rc != 0)
-        raise_sys_error_errno(rc);
-    return 1;
+    pthread_cond_t *c = condition_of_value(c_val);
+    pthread_mutex_t *m = mutex_of_value(m_val);
+    int entered = pause_mutator();
+    int rc = pthread_cond_wait(c, m);
+    resume_mutator(entered);
+    return pthread_unit(rc);
 }
 
 int64_t caml_ml_condition_signal(int64_t c_val)
 {
-    void *c = (void *)(uintptr_t)unbox_custom_i64(c_val);
-    (void)ocamlcc_c_cond_signal(c);
+    (void)pthread_cond_signal(condition_of_value(c_val));
     return 1;
 }
 
 int64_t caml_ml_condition_broadcast(int64_t c_val)
 {
-    void *c = (void *)(uintptr_t)unbox_custom_i64(c_val);
-    (void)ocamlcc_c_cond_broadcast(c);
+    (void)pthread_cond_broadcast(condition_of_value(c_val));
     return 1;
 }
 
@@ -1927,16 +1758,13 @@ int64_t caml_ml_thread_spawn(int64_t fn)
 
 static int thread_join_ctx(OcamlccThreadCtx *ctx)
 {
-    int entered = tls_os_mutator_active;
-    if (entered)
-        arc_mutator_leave(1);
+    int entered = pause_mutator();
     int rc = pthread_join(ctx->tid, NULL);
-    if (entered)
-        (void)arc_mutator_enter();
+    resume_mutator(entered);
     return rc;
 }
 
-int64_t caml_ml_thread_join(int64_t t_val)
+static int64_t thread_join(int64_t t_val, bool propagate)
 {
     OcamlccThreadCtx *ctx = (OcamlccThreadCtx *)(uintptr_t)unbox_custom_i64(t_val);
     int rc = thread_join_ctx(ctx);
@@ -1944,36 +1772,26 @@ int64_t caml_ml_thread_join(int64_t t_val)
         raise_sys_error_errno(rc);
         return 0;
     }
-    /* Stock Thread.join does not propagate the outcome. */
-    if (ctx->result != 0) {
-        arc_release_val(ctx->result);
+    if (propagate) {
+        if (ctx->exn != 0) {
+            int64_t ex = ctx->exn;
+            ctx->exn = 0;
+            ocamlcc_set_exn(ex);
+            return 0;
+        }
+        int64_t result = ctx->result;
         ctx->result = 0;
+        return result;
     }
-    if (ctx->exn != 0) {
-        arc_release_val(ctx->exn);
-        ctx->exn = 0;
-    }
+    arc_release_val(ctx->result);
+    ctx->result = 0;
+    arc_release_val(ctx->exn);
+    ctx->exn = 0;
     return 1;
 }
 
-int64_t caml_ml_thread_join_value(int64_t t_val)
-{
-    OcamlccThreadCtx *ctx = (OcamlccThreadCtx *)(uintptr_t)unbox_custom_i64(t_val);
-    int rc = thread_join_ctx(ctx);
-    if (rc != 0) {
-        raise_sys_error_errno(rc);
-        return 0;
-    }
-    if (ctx->exn != 0) {
-        int64_t ex = ctx->exn;
-        ctx->exn = 0;
-        ocamlcc_set_exn(ex);
-        return 0;
-    }
-    int64_t r = ctx->result;
-    ctx->result = 0;
-    return r;
-}
+int64_t caml_ml_thread_join(int64_t t_val) { return thread_join(t_val, false); }
+int64_t caml_ml_thread_join_value(int64_t t_val) { return thread_join(t_val, true); }
 
 int64_t caml_ml_thread_self(int64_t unit)
 {
@@ -2023,13 +1841,10 @@ int64_t caml_ml_thread_delay_us(int64_t us_val)
     struct timespec ts;
     ts.tv_sec = (time_t)(us / 1000000);
     ts.tv_nsec = (long)(us % 1000000) * 1000;
-    int entered = tls_os_mutator_active;
-    if (entered)
-        arc_mutator_leave(1);
+    int entered = pause_mutator();
     while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
     }
-    if (entered)
-        (void)arc_mutator_enter();
+    resume_mutator(entered);
     return 1;
 }
 
@@ -2098,18 +1913,12 @@ static inline uint16_t map_ocaml_tag_to_arc(int64_t ocaml_tag)
 
 int64_t caml_lazy_make_block(int64_t fn_val)
 {
-    int64_t *blk = (int64_t *)arc_alloc((uint16_t)ARC_TAG_LAZY, 1u, 8u);
-    arc_retain_val(fn_val);
-    blk[0] = fn_val;
-    return (int64_t)(uintptr_t)blk;
+    return make_single_field_block(ARC_TAG_LAZY, fn_val);
 }
 
 int64_t caml_lazy_make_forward(int64_t v_val)
 {
-    int64_t *blk = (int64_t *)arc_alloc((uint16_t)ARC_TAG_FORWARD, 1u, 8u);
-    arc_retain_val(v_val);
-    blk[0] = v_val;
-    return (int64_t)(uintptr_t)blk;
+    return make_single_field_block(ARC_TAG_FORWARD, v_val);
 }
 
 int64_t caml_lazy_update_to_forcing(int64_t blk_val)
@@ -2123,22 +1932,21 @@ int64_t caml_lazy_update_to_forcing(int64_t blk_val)
     return tag_int(0);
 }
 
+static int64_t set_lazy_tag(int64_t blk_val, uint16_t tag)
+{
+    if (is_heap_ptr(blk_val))
+        (((ArcHeader *)(uintptr_t)blk_val) - 1)->tag = tag;
+    return 1;
+}
+
 int64_t caml_lazy_reset_to_lazy(int64_t blk_val)
 {
-    if (is_heap_ptr(blk_val)) {
-        ArcHeader *hdr = (ArcHeader *)(uintptr_t)blk_val - 1;
-        hdr->tag = (uint16_t)ARC_TAG_LAZY;
-    }
-    return 1;
+    return set_lazy_tag(blk_val, ARC_TAG_LAZY);
 }
 
 int64_t caml_lazy_update_to_forward(int64_t blk_val)
 {
-    if (is_heap_ptr(blk_val)) {
-        ArcHeader *hdr = (ArcHeader *)(uintptr_t)blk_val - 1;
-        hdr->tag = (uint16_t)ARC_TAG_FORWARD;
-    }
-    return 1;
+    return set_lazy_tag(blk_val, ARC_TAG_FORWARD);
 }
 
 int64_t caml_obj_block(int64_t tag_val, int64_t size_val)
@@ -2175,81 +1983,44 @@ int64_t dup_with_tag(int64_t v, int override_tag, uint16_t new_atag)
     const ArcHeader *hdr = (const ArcHeader *)(uintptr_t)v - 1;
     uint16_t src_tag = hdr->tag;
 
-    if (src_tag == (uint16_t)ARC_TAG_STRING) {
-        char *s = (char *)arc_alloc_bytes((uint64_t)hdr->reserved);
-        if (hdr->reserved > 0u)
-            pal_memcpy(s, (const void *)(uintptr_t)v, (size_t)hdr->reserved);
-        return (int64_t)(uintptr_t)s;
-    }
+    if (src_tag == (uint16_t)ARC_TAG_STRING)
+        return copy_bytes((const void *)(uintptr_t)v, hdr->reserved);
     if (src_tag == (uint16_t)ARC_TAG_FLOAT)
         return ocamlcc_alloc_float(unbox_float(v));
-    if (src_tag == (uint16_t)ARC_TAG_FLOAT_ARRAY) {
-        uint16_t tag = override_tag ? new_atag : src_tag;
-        double *p = (double *)arc_alloc(tag, 0u, hdr->byte_size);
-        if (hdr->byte_size > 0u)
-            pal_memcpy(p, (const void *)(uintptr_t)v, hdr->byte_size);
-        return (int64_t)(uintptr_t)p;
-    }
-    if (src_tag == (uint16_t)ARC_TAG_CUSTOM) {
-        if (hdr->reserved == ARC_CUSTOM_INT32 ||
-            hdr->reserved == ARC_CUSTOM_INT64 ||
-            hdr->reserved == ARC_CUSTOM_NATIVEINT) {
-            return ocamlcc_alloc_custom(hdr->reserved,
-                                        *(const uint64_t *)(uintptr_t)v);
-        }
-        /* Mutex, Cond, BLAKE2, Bigarray, and Bigarray buffers own external
-         * resources or intrusive state; return a retained alias instead of
-         * shallow-duplicating handles. */
+    if (src_tag == ARC_TAG_CUSTOM && is_boxed_integer(hdr->reserved))
+        return ocamlcc_alloc_custom(hdr->reserved, *(const uint64_t *)(uintptr_t)v);
+    if (src_tag == ARC_TAG_CUSTOM || src_tag == ARC_TAG_WEAK || src_tag == ARC_TAG_FIBER) {
+        /* These objects own resources or intrusive state. Share the handle. */
         arc_retain_val(v);
         return v;
-    }
-    if (src_tag == (uint16_t)ARC_TAG_WEAK ||
-        src_tag == (uint16_t)ARC_TAG_FIBER) {
-        /* Runtime-managed objects hold intrusive list links, OS stacks, or
-         * synchronization primitives that cannot be shallow-copied. */
-        arc_retain_val(v);
-        return v;
-    }
-    if (src_tag == (uint16_t)ARC_TAG_CLOSURE) {
-        uint16_t n = arc_scan_count(hdr);
-        ArcClosure *dst =
-            (ArcClosure *)arc_alloc(src_tag, n, hdr->byte_size);
-        if (hdr->byte_size > 0u)
-            pal_memcpy(dst, (const void *)(uintptr_t)v, hdr->byte_size);
-        for (uint16_t i = 0u; i < n; i++)
-            arc_retain_val((int64_t)dst->env[i]);
-        return (int64_t)(uintptr_t)dst;
-    }
-    if (src_tag == (uint16_t)ARC_TAG_PAP) {
-        ArcPap *dst =
-            (ArcPap *)arc_alloc(src_tag, arc_scan_count(hdr), hdr->byte_size);
-        if (hdr->byte_size > 0u)
-            pal_memcpy(dst, (const void *)(uintptr_t)v, hdr->byte_size);
-        arc_retain_val((int64_t)(uintptr_t)dst->orig);
-        for (uint64_t i = 0u; i < dst->n_applied; i++)
-            arc_retain_val(dst->args[i]);
-        return (int64_t)(uintptr_t)dst;
     }
 
     uint16_t tag = override_tag ? new_atag : src_tag;
-    /* Only allow Obj.with_tag to target ordinary blocks or arrays. */
-    if (override_tag &&
-        tag != (uint16_t)ARC_TAG_ARRAY &&
-        tag != 248u &&
-        tag >= 245u) {
-        tag = src_tag;
+    void *dst;
+    if (src_tag == ARC_TAG_FLOAT_ARRAY) {
+        dst = arc_alloc(tag, 0u, hdr->byte_size);
+    } else if (src_tag == ARC_TAG_CLOSURE || src_tag == ARC_TAG_PAP) {
+        dst = arc_alloc(src_tag, arc_scan_count(hdr), hdr->byte_size);
+    } else {
+        /* Obj.with_tag on a word block can target an ordinary block or array. */
+        if (tag >= 245u && tag != ARC_TAG_ARRAY && tag != 248u)
+            tag = src_tag;
+        uint32_t count = src_tag == ARC_TAG_ARRAY ? hdr->byte_size / 8u : arc_scan_count(hdr);
+        uint32_t pointers = src_tag == ARC_TAG_ARRAY ? array_pointer_slots(hdr) : count;
+        uint16_t scan = tag == ARC_TAG_ARRAY ? (uint16_t)(pointers != 0u)
+            : (count > UINT16_MAX ? UINT16_MAX : (uint16_t)count);
+        dst = alloc_object(tag, scan, hdr->byte_size);
     }
-    uint32_t nf = (src_tag == (uint16_t)ARC_TAG_ARRAY)
-                      ? (hdr->byte_size / 8u)
-                      : (uint32_t)arc_scan_count(hdr);
-    uint32_t pointers = src_tag == ARC_TAG_ARRAY ? array_pointer_slots(hdr) : nf;
-    uint16_t scan = tag == ARC_TAG_ARRAY ? (uint16_t)(pointers != 0u)
-        : (nf > UINT16_MAX ? UINT16_MAX : (uint16_t)nf);
-    int64_t *dst = alloc_object(tag, scan, hdr->byte_size);
     if (hdr->byte_size > 0u)
         pal_memcpy(dst, (const void *)(uintptr_t)v, hdr->byte_size);
-    for (uint32_t i = 0u; i < pointers; i++)
-        arc_retain_val(dst[i]);
+    if (src_tag == ARC_TAG_PAP) {
+        const ArcPap *pap = dst;
+        arc_retain_val((int64_t)(uintptr_t)pap->orig);
+        for (uint64_t i = 0; i < pap->n_applied; i++)
+            arc_retain_val(pap->args[i]);
+    } else {
+        arc_retain_word_children(hdr, dst);
+    }
     return (int64_t)(uintptr_t)dst;
 }
 
@@ -2279,104 +2050,41 @@ int64_t caml_obj_add_offset(int64_t v, int64_t off_val)
     return (int64_t)((uintptr_t)v + (intptr_t)off);
 }
 
-static int rw_visited_insert(uintptr_t **tab, size_t *cap, size_t *alloc_bytes,
-                             size_t *used, uintptr_t key)
-{
-    if (*tab == NULL || (*used + 1u) * 2u >= *cap) {
-        size_t new_bytes = (*alloc_bytes == 0u) ? (size_t)LARGE_PAGE_ALIGN : (*alloc_bytes * 2u);
-        uintptr_t *nt = (uintptr_t *)pal_page_alloc(new_bytes);
-        if (nt == NULL)
-            return -1;
-        pal_memset(nt, 0, new_bytes);
-        size_t ncap = new_bytes / sizeof(uintptr_t);
-        if (*tab != NULL) {
-            for (size_t i = 0; i < *cap; i++) {
-                if ((*tab)[i] != 0u) {
-                    size_t idx = (size_t)((*tab)[i] >> 4) & (ncap - 1u);
-                    while (nt[idx] != 0u)
-                        idx = (idx + 1u) & (ncap - 1u);
-                    nt[idx] = (*tab)[i];
-                }
-            }
-            pal_page_free(*tab, *alloc_bytes);
-        }
-        *tab = nt;
-        *alloc_bytes = new_bytes;
-        *cap = ncap;
-    }
-    size_t mask = *cap - 1u;
-    size_t idx = (size_t)(key >> 4) & mask;
-    while ((*tab)[idx] != 0u) {
-        if ((*tab)[idx] == key)
-            return 0;
-        idx = (idx + 1u) & mask;
-    }
-    (*tab)[idx] = key;
-    (*used)++;
-    return 1;
-}
+typedef struct ReachableWords {
+    CCVec work;
+    ArcPointerSet visited;
+} ReachableWords;
 
-static void rw_push_val(CCVec *work, uintptr_t **tab, size_t *cap,
-                        size_t *alloc_bytes, size_t *used, int64_t val)
+static void rw_push_val(int64_t val, void *ctx)
 {
+    ReachableWords *walk = ctx;
     if (!is_heap_ptr(val))
         return;
-    ArcHeader *h = (ArcHeader *)(uintptr_t)val - 1;
-    if (atomic_load_explicit(&h->refcount, memory_order_relaxed) == ARC_IMMORTAL)
-        return;
-    if (rw_visited_insert(tab, cap, alloc_bytes, used, (uintptr_t)h) == 1)
-        ccvec_push(work, h);
+    ArcHeader *hdr = (ArcHeader *)(uintptr_t)val - 1;
+    if (atomic_load_explicit(&hdr->refcount, memory_order_relaxed) != ARC_IMMORTAL &&
+        pointer_set_insert(&walk->visited, (uintptr_t)hdr, LARGE_PAGE_ALIGN / sizeof(uintptr_t), false) == 1)
+        ccvec_push(&walk->work, hdr);
 }
 
 int64_t caml_obj_reachable_words(int64_t v)
 {
-    if (!is_heap_ptr(v))
-        return tag_int(0);
-    ArcHeader *root = (ArcHeader *)(uintptr_t)v - 1;
-    if (atomic_load_explicit(&root->refcount, memory_order_relaxed) == ARC_IMMORTAL)
-        return tag_int(0);
-
-    CCVec work = { NULL, 0, 0, 0 };
-    uintptr_t *tab = NULL;
-    size_t cap = 0, alloc_bytes = 0, used = 0;
-    if (rw_visited_insert(&tab, &cap, &alloc_bytes, &used, (uintptr_t)root) == 1)
-        ccvec_push(&work, root);
-
+    ReachableWords walk = {0};
+    rw_push_val(v, &walk);
     uint64_t words = 0u;
-    while (work.len > 0u) {
-        ArcHeader *cur = work.data[--work.len];
+    while (walk.work.len > 0u) {
+        ArcHeader *cur = walk.work.data[--walk.work.len];
         words += (uint64_t)((cur->byte_size + 7u) / 8u + 2u);
-        uint16_t tag = cur->tag;
-        if (tag == (uint16_t)ARC_TAG_CLOSURE) {
-            ArcClosure *c = (ArcClosure *)(cur + 1);
-            for (uint16_t i = 0; i < arc_scan_count(cur); i++)
-                rw_push_val(&work, &tab, &cap, &alloc_bytes, &used, (int64_t)c->env[i]);
-        } else if (tag == (uint16_t)ARC_TAG_PAP) {
-            ArcPap *p = (ArcPap *)(cur + 1);
-            rw_push_val(&work, &tab, &cap, &alloc_bytes, &used, (int64_t)(uintptr_t)p->orig);
-            for (uint64_t i = 0; i < p->n_applied; i++)
-                rw_push_val(&work, &tab, &cap, &alloc_bytes, &used, p->args[i]);
-        } else if (tag == (uint16_t)ARC_TAG_ARRAY) {
-            int64_t *arr = (int64_t *)(cur + 1);
-            uint32_t n = array_pointer_slots(cur);
-            for (uint32_t i = 0; i < n; i++)
-                rw_push_val(&work, &tab, &cap, &alloc_bytes, &used, arr[i]);
-        } else if (tag == (uint16_t)ARC_TAG_CUSTOM &&
-                   cur->reserved == ARC_CUSTOM_BIGARRAY) {
-            ArcBigarray *a = (ArcBigarray *)(cur + 1);
-            rw_push_val(&work, &tab, &cap, &alloc_bytes, &used,
-                        (int64_t)(uintptr_t)a->backing);
-        } else if (!is_unscanned_leaf_tag(tag) &&
-                   tag != (uint16_t)ARC_TAG_FIBER) {
-            int64_t *fields = (int64_t *)(cur + 1);
-            for (uint16_t i = 0; i < arc_scan_count(cur); i++)
-                rw_push_val(&work, &tab, &cap, &alloc_bytes, &used, fields[i]);
+        if (cur->tag == ARC_TAG_CUSTOM && cur->reserved == ARC_CUSTOM_BIGARRAY) {
+            ArcBigarray *array = (ArcBigarray *)(cur + 1);
+            rw_push_val((int64_t)(uintptr_t)array->backing, &walk);
+        } else if (cur->tag != ARC_TAG_FIBER) {
+            cc_visit_children(cur, rw_push_val, &walk);
         }
     }
 
-    ccvec_free(&work);
-    if (tab != NULL)
-        pal_page_free(tab, alloc_bytes);
+    ccvec_free(&walk.work);
+    if (walk.visited.keys != NULL)
+        pal_page_free(walk.visited.keys, walk.visited.capacity * sizeof(uintptr_t));
     return tag_int((int64_t)words);
 }
 
@@ -2402,24 +2110,6 @@ int64_t caml_memprof_start(int64_t rate, int64_t sz, int64_t tracker)
     return 1;
 }
 
-int64_t caml_memprof_is_sampling(int64_t ignored)
-{
-    (void)ignored;
-    return 1;
-}
-
-int64_t caml_memprof_stop(int64_t ignored)
-{
-    (void)ignored;
-    return 1;
-}
-
-int64_t caml_memprof_discard(int64_t t)
-{
-    (void)t;
-    return 1;
-}
-
 int64_t caml_ml_gc_ramp_up(int64_t fn)
 {
     arc_retain_val(fn);
@@ -2432,56 +2122,60 @@ int64_t caml_ml_gc_ramp_up(int64_t fn)
     return (int64_t)(uintptr_t)pair;
 }
 
-int64_t caml_ml_gc_ramp_down(int64_t w)
-{
-    (void)w;
-    return 1;
-}
+/* Keep the compatibility symbols for operations with no ARC implementation. */
+#define IGNORED_VALUE(name) int64_t name __attribute__((unused))
+#define UNUSED_STUB(name, ...) \
+    int64_t caml_##name(__VA_ARGS__) { return 1; }
+#define EPHEMERON_STUB(name, ...) \
+    int64_t caml_ephe_##name(__VA_ARGS__) \
+    { \
+        raise_failure_cstr("Ephemeron: unsupported", 22u); \
+        return 1; \
+    }
 
-int64_t caml_gc_tweak_set(int64_t k, int64_t v)
-{
-    (void)k; (void)v;
-    return 1;
-}
+UNUSED_STUB(memprof_is_sampling, IGNORED_VALUE(unit))
+UNUSED_STUB(memprof_stop, IGNORED_VALUE(unit))
+UNUSED_STUB(memprof_discard, IGNORED_VALUE(tracker))
+UNUSED_STUB(ml_gc_ramp_down, IGNORED_VALUE(words))
+UNUSED_STUB(gc_tweak_set, IGNORED_VALUE(key), IGNORED_VALUE(value))
+UNUSED_STUB(gc_tweak_get, IGNORED_VALUE(key))
+UNUSED_STUB(gc_tweak_list_active, IGNORED_VALUE(unit))
+EPHEMERON_STUB(create, IGNORED_VALUE(count))
+EPHEMERON_STUB(get_key, IGNORED_VALUE(ephe), IGNORED_VALUE(index))
+EPHEMERON_STUB(get_key_copy, IGNORED_VALUE(ephe), IGNORED_VALUE(index))
+EPHEMERON_STUB(set_key, IGNORED_VALUE(ephe), IGNORED_VALUE(index), IGNORED_VALUE(key))
+EPHEMERON_STUB(unset_key, IGNORED_VALUE(ephe), IGNORED_VALUE(index))
+EPHEMERON_STUB(check_key, IGNORED_VALUE(ephe), IGNORED_VALUE(index))
+EPHEMERON_STUB(blit_key, IGNORED_VALUE(src), IGNORED_VALUE(src_pos),
+               IGNORED_VALUE(dst), IGNORED_VALUE(dst_pos), IGNORED_VALUE(count))
+EPHEMERON_STUB(get_data, IGNORED_VALUE(ephe))
+EPHEMERON_STUB(get_data_copy, IGNORED_VALUE(ephe))
+EPHEMERON_STUB(set_data, IGNORED_VALUE(ephe), IGNORED_VALUE(data))
+EPHEMERON_STUB(unset_data, IGNORED_VALUE(ephe))
+EPHEMERON_STUB(check_data, IGNORED_VALUE(ephe))
+EPHEMERON_STUB(blit_data, IGNORED_VALUE(src), IGNORED_VALUE(dst))
+#undef EPHEMERON_STUB
+#undef UNUSED_STUB
+#undef IGNORED_VALUE
 
-int64_t caml_gc_tweak_get(int64_t k)
+static const int64_t *method_table(int64_t obj, size_t min_words)
 {
-    (void)k;
-    return tag_int(0);
+    if (!is_heap_ptr(obj))
+        return NULL;
+    const int64_t *self = (const int64_t *)(uintptr_t)obj;
+    const ArcHeader *object = (const ArcHeader *)self - 1;
+    if (object->tag != ARC_TAG_OBJECT || object->byte_size < min_words * sizeof *self ||
+        !is_heap_ptr(self[0]))
+        return NULL;
+    return (const int64_t *)(uintptr_t)self[0];
 }
-
-int64_t caml_gc_tweak_list_active(int64_t ignored)
-{
-    (void)ignored;
-    return 1;
-}
-
-int64_t caml_ephe_create(int64_t n) { (void)n; raise_failure_cstr("Ephemeron: unsupported", 22u); return 1; }
-int64_t caml_ephe_get_key(int64_t e, int64_t i) { (void)e; (void)i; raise_failure_cstr("Ephemeron: unsupported", 22u); return 1; }
-int64_t caml_ephe_get_key_copy(int64_t e, int64_t i) { (void)e; (void)i; raise_failure_cstr("Ephemeron: unsupported", 22u); return 1; }
-int64_t caml_ephe_set_key(int64_t e, int64_t i, int64_t k) { (void)e; (void)i; (void)k; raise_failure_cstr("Ephemeron: unsupported", 22u); return 1; }
-int64_t caml_ephe_unset_key(int64_t e, int64_t i) { (void)e; (void)i; raise_failure_cstr("Ephemeron: unsupported", 22u); return 1; }
-int64_t caml_ephe_check_key(int64_t e, int64_t i) { (void)e; (void)i; raise_failure_cstr("Ephemeron: unsupported", 22u); return 1; }
-int64_t caml_ephe_blit_key(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e) { (void)a; (void)b; (void)c; (void)d; (void)e; raise_failure_cstr("Ephemeron: unsupported", 22u); return 1; }
-int64_t caml_ephe_get_data(int64_t e) { (void)e; raise_failure_cstr("Ephemeron: unsupported", 22u); return 1; }
-int64_t caml_ephe_get_data_copy(int64_t e) { (void)e; raise_failure_cstr("Ephemeron: unsupported", 22u); return 1; }
-int64_t caml_ephe_set_data(int64_t e, int64_t d) { (void)e; (void)d; raise_failure_cstr("Ephemeron: unsupported", 22u); return 1; }
-int64_t caml_ephe_unset_data(int64_t e) { (void)e; raise_failure_cstr("Ephemeron: unsupported", 22u); return 1; }
-int64_t caml_ephe_check_data(int64_t e) { (void)e; raise_failure_cstr("Ephemeron: unsupported", 22u); return 1; }
-int64_t caml_ephe_blit_data(int64_t a, int64_t b) { (void)a; (void)b; raise_failure_cstr("Ephemeron: unsupported", 22u); return 1; }
 
 int64_t caml_get_public_method(int64_t obj, int64_t tag)
 {
-    if (!is_heap_ptr(obj))
+    const int64_t *methods = method_table(obj, 2);
+    if (methods == NULL)
         return 0;
-    const int64_t *self = (const int64_t *)(uintptr_t)obj;
-    const ArcHeader *object = (const ArcHeader *)self - 1;
-    if (object->tag != ARC_TAG_OBJECT || object->byte_size < 2 * sizeof *self ||
-        !is_heap_ptr(self[0]))
-        return 0;
-
     /* The public prefix is [count; cache mask; method; label; ...]. */
-    const int64_t *methods = (const int64_t *)(uintptr_t)self[0];
     const ArcHeader *table = (const ArcHeader *)methods - 1;
     size_t words = table->byte_size / sizeof *methods;
     if ((table->tag != ARC_TAG_ARRAY && table->tag != 0) || words < 2)
@@ -2517,14 +2211,9 @@ int64_t ocamlcc_public_method(int64_t obj, int64_t tag)
 
 int64_t ocamlcc_self_method(int64_t obj, int64_t label)
 {
-    if (!is_heap_ptr(obj))
+    const int64_t *methods = method_table(obj, 1);
+    if (methods == NULL)
         return 0;
-    const int64_t *self = (const int64_t *)(uintptr_t)obj;
-    const ArcHeader *object = (const ArcHeader *)self - 1;
-    if (object->tag != ARC_TAG_OBJECT || object->byte_size < sizeof *self ||
-        !is_heap_ptr(self[0]))
-        return 0;
-    const int64_t *methods = (const int64_t *)(uintptr_t)self[0];
     const ArcHeader *table = (const ArcHeader *)methods - 1;
     size_t words = table->byte_size / sizeof *methods;
     size_t slot = (size_t)((uint64_t)label >> 1);
@@ -2556,23 +2245,6 @@ int64_t ocamlcc_marshal_kind(int64_t v)
         return tag_int(-1);
     const ArcHeader *h = (const ArcHeader *)(uintptr_t)v - 1;
     uint16_t tag = h->tag;
-    if (tag == (uint16_t)ARC_TAG_CLOSURE || tag == (uint16_t)ARC_TAG_PAP)
-        return tag_int(247);
-    if (tag == (uint16_t)ARC_TAG_FORCING || tag == (uint16_t)ARC_TAG_WEAK ||
-        tag == (uint16_t)ARC_TAG_FIBER)
-        return tag_int(251);
-    if (tag == (uint16_t)ARC_TAG_ARRAY)
-        return tag_int(0);
-    if (tag == (uint16_t)ARC_TAG_LAZY)
-        return tag_int(246);
-    if (tag == (uint16_t)ARC_TAG_FORWARD)
-        return tag_int(250);
-    if (tag == (uint16_t)ARC_TAG_STRING)
-        return tag_int(252);
-    if (tag == (uint16_t)ARC_TAG_FLOAT)
-        return tag_int(253);
-    if (tag == (uint16_t)ARC_TAG_FLOAT_ARRAY)
-        return tag_int(254);
     if (tag == (uint16_t)ARC_TAG_CUSTOM) {
         if (h->reserved == ARC_CUSTOM_INT32) return tag_int(300);
         if (h->reserved == ARC_CUSTOM_INT64) return tag_int(301);
@@ -2580,9 +2252,10 @@ int64_t ocamlcc_marshal_kind(int64_t v)
         if (h->reserved == ARC_CUSTOM_BIGARRAY) return tag_int(306);
         return tag_int(251);
     }
-    if (tag > 250u)
-        return tag_int(251);
-    return tag_int((int64_t)tag);
+    if (tag <= ARC_TAG_OBJECT || tag == ARC_TAG_LAZY || tag == ARC_TAG_FORWARD ||
+        (tag >= ARC_TAG_STRING && tag <= ARC_TAG_FLOAT_ARRAY))
+        return tag_int(ocaml_object_tag(tag));
+    return tag_int(251); /* Abstract_tag */
 }
 
 #include "caml_compat.inc"

@@ -27,13 +27,9 @@ void ccvec_push(CCVec *v, ArcHeader *h)
 
 void ccvec_free(CCVec *v)
 {
-    if (v->data != NULL) {
+    if (v->data != NULL)
         pal_page_free(v->data, v->alloc_bytes);
-        v->data = NULL;
-        v->len = 0;
-        v->cap = 0;
-        v->alloc_bytes = 0;
-    }
+    *v = (CCVec){0};
 }
 
 __attribute__((noinline)) void cc_roots_add_slow(ArcHeader *hdr)
@@ -81,29 +77,18 @@ void cc_roots_remove_locked(ArcHeader *hdr)
 void cc_visit_children(ArcHeader *hdr, CcChildFn fn, void *ctx)
 {
     uint16_t tag = hdr->tag;
-    if (tag == (uint16_t)ARC_TAG_CLOSURE) {
-        ArcClosure *c = (ArcClosure *)(hdr + 1);
-        uint32_t n = arc_scan_count(hdr);
-        for (uint32_t i = 0; i < n; i++)
-            fn((int64_t)c->env[i], ctx);
-    } else if (tag == (uint16_t)ARC_TAG_PAP) {
+    if (tag == ARC_TAG_PAP) {
         ArcPap *p = (ArcPap *)(hdr + 1);
         fn((int64_t)(uintptr_t)p->orig, ctx);
         uint64_t n = p->n_applied;
         for (uint64_t i = 0; i < n; i++)
             fn(p->args[i], ctx);
-    } else if (tag == (uint16_t)ARC_TAG_ARRAY) {
-        int64_t *arr = (int64_t *)(hdr + 1);
-        uint32_t n = array_pointer_slots(hdr);
-        for (uint32_t i = 0; i < n; i++)
-            fn(arr[i], ctx);
     } else if (tag == (uint16_t)ARC_TAG_FIBER) {
         fiber_visit_owned_values((Fiber *)(hdr + 1), fn, ctx);
-    } else if (!is_unscanned_leaf_tag(tag)) {
-        int64_t *fields = (int64_t *)(hdr + 1);
-        uint32_t n = arc_scan_count(hdr);
-        for (uint32_t i = 0; i < n; i++)
-            fn(fields[i], ctx);
+    } else {
+        ArcWordChildren children = arc_word_children(hdr, hdr + 1);
+        for (uint32_t i = 0; i < children.count; i++)
+            fn(children.words[i], ctx);
     }
 }
 
@@ -139,10 +124,8 @@ typedef struct TrialMap {
 #define CC_SCRATCH_MAX_BYTES (4u * 1024u * 1024u)
 
 static TrialMap g_cc_tm;
-static CCVec    g_cc_work;
-static CCVec    g_cc_black_work;
-static CCVec    g_cc_dead;
-static CCVec    g_cc_leaves;
+enum ScratchList { SCAN, BLACK, DEAD, LEAVES, SCRATCH_LISTS };
+static CCVec scratch[SCRATCH_LISTS];
 
 static void trial_reset(TrialMap *tm)
 {
@@ -154,15 +137,6 @@ static void trial_reset(TrialMap *tm)
         if (tm->entries != NULL)
             pal_memset(tm->entries, 0, tm->alloc_bytes);
     }
-}
-
-static inline size_t trial_hash(const ArcHeader *h)
-{
-    uint64_t x = (uint64_t)(uintptr_t)h;
-    x ^= x >> 33;
-    x *= 0xff51afd7ed558ccdULL;
-    x ^= x >> 33;
-    return (size_t)x;
 }
 
 static void trial_reserve(TrialMap *tm, size_t entries)
@@ -184,7 +158,7 @@ static void trial_reserve(TrialMap *tm, size_t entries)
     if (tm->entries != NULL) {
         for (size_t i = 0; i < tm->cap; i++) {
             if (tm->entries[i].gen == tm->gen) {
-                size_t j = trial_hash(tm->entries[i].hdr) & (new_cap - 1u);
+                size_t j = arc_pointer_hash((uintptr_t)tm->entries[i].hdr) & (new_cap - 1u);
                 while (ne[j].gen == tm->gen)
                     j = (j + 1u) & (new_cap - 1u);
                 ne[j] = tm->entries[i];
@@ -202,7 +176,7 @@ static TrialEntry *trial_get(TrialMap *tm, ArcHeader *h)
     if (tm->entries == NULL || (tm->len + 1u) * 3u > tm->cap * 2u)
         trial_reserve(tm, tm->len + 1u);
     size_t mask = tm->cap - 1u;
-    size_t j = trial_hash(h) & mask;
+    size_t j = arc_pointer_hash((uintptr_t)h) & mask;
     while (tm->entries[j].gen == tm->gen) {
         if (tm->entries[j].hdr == h)
             return &tm->entries[j];
@@ -219,69 +193,39 @@ static TrialEntry *trial_get(TrialMap *tm, ArcHeader *h)
 
 static void trial_free(TrialMap *tm)
 {
-    if (tm->entries != NULL) {
+    if (tm->entries != NULL)
         pal_page_free(tm->entries, tm->alloc_bytes);
-        tm->entries = NULL;
-        tm->cap = 0;
-        tm->len = 0;
-        tm->alloc_bytes = 0;
-    }
 }
 
 typedef struct CCTrialCtx {
     TrialMap *tm;
     CCVec    *work;
+    uint32_t  color;
+    int       delta;
 } CCTrialCtx;
 
-static void cc_mark_gray_cb(int64_t val, void *ctx)
+static void cc_recolor_child(int64_t val, void *ctx)
 {
-    CCTrialCtx *tc = (CCTrialCtx *)ctx;
-    ArcHeader *chdr = cc_trial_child(val, tc->tm->include_leaves);
-    if (chdr == NULL)
+    CCTrialCtx *trial = ctx;
+    ArcHeader *child = cc_trial_child(val, trial->tm->include_leaves);
+    if (child == NULL)
         return;
-    TrialEntry *e = trial_get(tc->tm, chdr);
-    e->rc--;
-    if (e->color != CC_COLOR_GRAY) {
-        e->color = CC_COLOR_GRAY;
-        ccvec_push(tc->work, chdr);
+    TrialEntry *entry = trial_get(trial->tm, child);
+    entry->rc += trial->delta;
+    if (entry->color != trial->color) {
+        entry->color = trial->color;
+        ccvec_push(trial->work, child);
     }
 }
 
-static void cc_mark_gray(TrialMap *tm, CCVec *work, ArcHeader *start)
+static void cc_recolor(TrialMap *tm, CCVec *work, ArcHeader *root, uint32_t color, int delta)
 {
-    TrialEntry *se = trial_get(tm, start);
-    se->color = CC_COLOR_GRAY;
-    ccvec_push(work, start);
-    CCTrialCtx tc = { tm, work };
+    trial_get(tm, root)->color = color;
+    ccvec_push(work, root);
+    CCTrialCtx ctx = { tm, work, color, delta };
     while (work->len > 0u) {
-        ArcHeader *cur = work->data[--work->len];
-        cc_visit_children(cur, cc_mark_gray_cb, &tc);
-    }
-}
-
-static void cc_scan_black_cb(int64_t val, void *ctx)
-{
-    CCTrialCtx *tc = (CCTrialCtx *)ctx;
-    ArcHeader *chdr = cc_trial_child(val, tc->tm->include_leaves);
-    if (chdr == NULL)
-        return;
-    TrialEntry *e = trial_get(tc->tm, chdr);
-    e->rc++;
-    if (e->color != CC_COLOR_BLACK) {
-        e->color = CC_COLOR_BLACK;
-        ccvec_push(tc->work, chdr);
-    }
-}
-
-static void cc_scan_black(TrialMap *tm, CCVec *work, ArcHeader *start)
-{
-    TrialEntry *se = trial_get(tm, start);
-    se->color = CC_COLOR_BLACK;
-    ccvec_push(work, start);
-    CCTrialCtx tc = { tm, work };
-    while (work->len > 0u) {
-        ArcHeader *cur = work->data[--work->len];
-        cc_visit_children(cur, cc_scan_black_cb, &tc);
+        ArcHeader *current = work->data[--work->len];
+        cc_visit_children(current, cc_recolor_child, &ctx);
     }
 }
 
@@ -302,14 +246,14 @@ static void cc_scan(TrialMap *tm, CCVec *scan_work, CCVec *black_work,
     if (trial_get(tm, start)->color != CC_COLOR_GRAY)
         return;
     ccvec_push(scan_work, start);
-    CCTrialCtx tc = { tm, scan_work };
+    CCTrialCtx tc = { .tm = tm, .work = scan_work };
     while (scan_work->len > 0u) {
         ArcHeader *cur = scan_work->data[--scan_work->len];
         TrialEntry *e = trial_get(tm, cur);
         if (e->color != CC_COLOR_GRAY)
             continue;
         if (e->rc > 0) {
-            cc_scan_black(tm, black_work, cur);
+            cc_recolor(tm, black_work, cur, CC_COLOR_BLACK, 1);
         } else {
             e->color = CC_COLOR_WHITE;
             cc_visit_children(cur, cc_scan_cb, &tc);
@@ -359,8 +303,13 @@ static void finalizers_mark(TrialMap *tm, CCVec *work)
         TrialEntry *e = trial_get(tm, finalizer_target(f));
         e->rc--;
         if (e->color == CC_COLOR_BLACK)
-            cc_mark_gray(tm, work, finalizer_target(f));
+            cc_recolor(tm, work, finalizer_target(f), CC_COLOR_GRAY, -1);
     }
+}
+
+static bool unreachable_target(Finalizer *f, void *context)
+{
+    return trial_get(context, finalizer_target(f))->color == CC_COLOR_WHITE;
 }
 
 /* Preserve registration order in the ready list. Snapshot eligibility for
@@ -370,22 +319,10 @@ static void finalizers_claim(TrialMap *tm, CCVec *work, CCVec *black_work)
     for (Finalizer *f = finalizers; f != NULL; f = f->next)
         cc_scan(tm, work, black_work, finalizer_target(f));
 
-    Finalizer *ready = NULL;
-    Finalizer **tail = &ready;
-    for (Finalizer **link = &finalizers; *link != NULL;) {
-        Finalizer *f = *link;
-        if (trial_get(tm, finalizer_target(f))->color == CC_COLOR_WHITE) {
-            *link = f->next;
-            *tail = f;
-            tail = &f->next;
-        } else {
-            link = &f->next;
-        }
-    }
-    *tail = NULL;
+    Finalizer *ready = claim_finalizers(&finalizers, unreachable_target, tm);
     for (Finalizer *f = ready; f != NULL; f = f->next) {
         if (trial_get(tm, finalizer_target(f))->color == CC_COLOR_WHITE)
-            cc_scan_black(tm, black_work, finalizer_target(f));
+            cc_recolor(tm, black_work, finalizer_target(f), CC_COLOR_BLACK, 1);
     }
     append_pending(ready);
 }
@@ -454,37 +391,32 @@ int64_t collect_cycles(int discover_finalizers)
             }
         }
     }
-    g_cc_work.len = 0;
-    g_cc_black_work.len = 0;
-    g_cc_dead.len = 0;
-    g_cc_leaves.len = 0;
-
     for (size_t i = 0; i < g_cc_roots.len; i++) {
         ArcHeader *r = g_cc_roots.data[i];
         if (trial_get(&g_cc_tm, r)->color == CC_COLOR_BLACK)
-            cc_mark_gray(&g_cc_tm, &g_cc_work, r);
+            cc_recolor(&g_cc_tm, &scratch[SCAN], r, CC_COLOR_GRAY, -1);
     }
 
     if (discover_finalizers)
-        finalizers_mark(&g_cc_tm, &g_cc_work);
+        finalizers_mark(&g_cc_tm, &scratch[SCAN]);
 
     for (size_t i = 0; i < g_cc_roots.len; i++)
-        cc_scan(&g_cc_tm, &g_cc_work, &g_cc_black_work, g_cc_roots.data[i]);
+        cc_scan(&g_cc_tm, &scratch[SCAN], &scratch[BLACK], g_cc_roots.data[i]);
 
     if (discover_finalizers)
-        finalizers_claim(&g_cc_tm, &g_cc_work, &g_cc_black_work);
+        finalizers_claim(&g_cc_tm, &scratch[SCAN], &scratch[BLACK]);
 
     for (size_t i = 0; i < g_cc_roots.len; i++) {
         ArcHeader *r = g_cc_roots.data[i];
         if (trial_get(&g_cc_tm, r)->color == CC_COLOR_WHITE)
-            cc_collect_white(&g_cc_tm, &g_cc_work, &g_cc_dead, r);
+            cc_collect_white(&g_cc_tm, &scratch[SCAN], &scratch[DEAD], r);
         atomic_fetch_and_explicit(&r->reserved, CC_COLOR_MASK, memory_order_relaxed);
     }
     g_cc_roots.len = 0;
 
-    OutgoingEdges outgoing = { &g_cc_tm, &g_cc_leaves };
-    for (size_t i = 0; i < g_cc_dead.len; i++) {
-        ArcHeader *w = g_cc_dead.data[i];
+    OutgoingEdges outgoing = { &g_cc_tm, &scratch[LEAVES] };
+    for (size_t i = 0; i < scratch[DEAD].len; i++) {
+        ArcHeader *w = scratch[DEAD].data[i];
         if (might_be_weak_target(w))
             clear_weak_target(w);
         if (w->tag == ARC_TAG_FIBER)
@@ -497,51 +429,36 @@ int64_t collect_cycles(int discover_finalizers)
     arc_unlock(&g_cc_lock);
 
     defer_foreign_releases();
-    for (size_t i = 0; i < g_cc_leaves.len; i++)
-        arc_release((void *)g_cc_leaves.data[i]);
-    for (size_t i = 0; i < g_cc_dead.len; i++) {
+    for (size_t i = 0; i < scratch[LEAVES].len; i++)
+        arc_release((void *)scratch[LEAVES].data[i]);
+    for (size_t i = 0; i < scratch[DEAD].len; i++) {
         account_objects(&g_live_objects, -1);
-        slab_free(g_cc_dead.data[i]);
+        slab_free(scratch[DEAD].data[i]);
     }
 
-    int64_t reclaimed = (int64_t)g_cc_dead.len;
-    g_cc_work.len = 0;
-    g_cc_black_work.len = 0;
-    g_cc_dead.len = 0;
-    g_cc_leaves.len = 0;
+    int64_t reclaimed = (int64_t)scratch[DEAD].len;
 
     /* Detach oversized scratch mappings before releasing the collector lock
      * so munmap runs outside the stop-the-world pause. */
     TrialMap drop_tm = {0};
-    CCVec drop_work = {0}, drop_black = {0}, drop_dead = {0}, drop_leaves = {0};
+    CCVec drop[SCRATCH_LISTS] = {0};
     if (g_cc_tm.alloc_bytes > CC_SCRATCH_MAX_BYTES) {
         drop_tm = g_cc_tm;
         g_cc_tm = (TrialMap){0};
     }
-    if (g_cc_work.alloc_bytes > CC_SCRATCH_MAX_BYTES) {
-        drop_work = g_cc_work;
-        g_cc_work = (CCVec){0};
-    }
-    if (g_cc_black_work.alloc_bytes > CC_SCRATCH_MAX_BYTES) {
-        drop_black = g_cc_black_work;
-        g_cc_black_work = (CCVec){0};
-    }
-    if (g_cc_dead.alloc_bytes > CC_SCRATCH_MAX_BYTES) {
-        drop_dead = g_cc_dead;
-        g_cc_dead = (CCVec){0};
-    }
-    if (g_cc_leaves.alloc_bytes > CC_SCRATCH_MAX_BYTES) {
-        drop_leaves = g_cc_leaves;
-        g_cc_leaves = (CCVec){0};
+    for (size_t i = 0; i < SCRATCH_LISTS; i++) {
+        scratch[i].len = 0;
+        if (scratch[i].alloc_bytes > CC_SCRATCH_MAX_BYTES) {
+            drop[i] = scratch[i];
+            scratch[i] = (CCVec){0};
+        }
     }
 
     atomic_store_explicit(&g_cc_waiting, 0, memory_order_release);
     arc_unlock(&g_cc_collect_lock);
     trial_free(&drop_tm);
-    ccvec_free(&drop_work);
-    ccvec_free(&drop_black);
-    ccvec_free(&drop_dead);
-    ccvec_free(&drop_leaves);
+    for (size_t i = 0; i < SCRATCH_LISTS; i++)
+        ccvec_free(&drop[i]);
     resume_foreign_releases();
     return reclaimed;
 }

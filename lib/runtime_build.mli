@@ -1,15 +1,4 @@
-module Request : sig
-  type t = {
-    single_thread : bool;
-    prefer_prebuilt : bool;
-    include_main : bool;
-    prebuilt_dir : string option;
-    source_dir : string option;
-    work_dir : string;
-    toolchain : Target.Toolchain.t;
-    verbose : bool;
-  }
-end
+module Request : module type of struct include Native_build_types.Runtime end
 
 val link_inputs :
   ?parallel:((string * (unit -> (string, string) result)) list -> (string list, string) result) ->

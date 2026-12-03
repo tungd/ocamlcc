@@ -8,29 +8,10 @@ staged basename.
 """
 
 import argparse
-import hashlib
-import json
 import sys
 from pathlib import Path
 
-
-def tree_hash(root: Path) -> str:
-    rows = []
-
-    def walk(prefix: str, path: Path) -> None:
-        for name in sorted(path.iterdir(), key=lambda p: p.name):
-            rel = prefix + name.name
-            stat = name.lstat()
-            if name.is_dir() and not name.is_symlink():
-                walk(rel + "/", name)
-            elif name.is_file() and not name.is_symlink():
-                digest = hashlib.sha256(name.read_bytes()).hexdigest()
-                rows.append([rel, (stat.st_mode & 0o111) != 0, digest])
-            else:
-                raise SystemExit(f"stage-package: unsupported entry: {name}")
-
-    walk("", root)
-    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
+from package_source import render_recipe, tree_hash
 
 
 def main() -> None:
@@ -56,35 +37,26 @@ def main() -> None:
     if not root.is_dir():
         raise SystemExit(f"stage-package: not a directory: {root}")
 
-    lines = [f"pkg {args.name} {args.version}"]
     if args.local:
-        lines.append(f"  local {args.local}")
+        fields = [("local", args.local)]
     else:
         if not args.url or not args.archive_sha256:
             raise SystemExit("stage-package: --url and --archive-sha256 (or --local) required")
-        lines.append(f"  url {args.url}")
-        lines.append(f"  sha256 {args.archive_sha256}")
+        fields = [("url", args.url), ("sha256", args.archive_sha256)]
         if args.archive_root:
-            lines.append(f"  root {args.archive_root}")
-    lines.append(f"  tree {tree_hash(root)}")
-    for dep in args.dep:
-        lines.append(f"  dep {dep}")
-    lines.append(f"  wrapped {args.wrapped}" if args.wrapped else "  wrapped false")
+            fields.append(("root", args.archive_root))
+    fields.append(("tree", tree_hash(root)))
+    fields.extend(("dep", name) for name in args.dep)
+    fields.append(("wrapped", args.wrapped or "false"))
     if args.license:
-        lines.append(f"  license \"{args.license}\"")
-    for name in args.export:
-        lines.append(f"  export {name}")
+        fields.append(("license", f'"{args.license}"'))
+    fields.extend(("export", name) for name in args.export)
+    files = []
     for spec in args.module:
         staged, sep, source = spec.partition("<=")
-        if not sep:
-            source = staged
-            staged = Path(source).name
-        lines.append(f"  file {staged} <= {source}")
-    for flag in args.cflag:
-        lines.append(f"  cflag {flag}")
-    for flag in args.ldflag:
-        lines.append(f"  ldflag {flag}")
-    sys.stdout.write("\n".join(lines) + "\n")
+        files.append((staged, source) if sep else (Path(staged).name, staged))
+    flags = [(kind, flag) for kind in ("cflag", "ldflag") for flag in getattr(args, kind)]
+    sys.stdout.write(render_recipe(args.name, args.version, fields, files, flags))
 
 
 if __name__ == "__main__":

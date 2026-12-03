@@ -29,16 +29,17 @@ cc -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
   $ZSTD_LIBS -lm -pthread -o "$OUT/compiler_stubs_test_asan"
 "$OUT/compiler_stubs_test_asan" "$HOST_CMI"
 
-# 2. Native + ASan test of bootstrap/unix/ compiled by ocamlcc against stdlib_compat
+# 2. Native + ASan test of ARC Unix compiled by ocamlcc against stdlib_compat
 STDLIB_DIR="$ROOT/build/stdlib"
+ARC_UNIX="$ROOT/packages/ports/arc-unix"
 "$ROOT/build/bin/occ" compile-mli --nostdlib -I "$STDLIB_DIR" \
-  "$ROOT/bootstrap/unix/unix.mli" -o "$OUT/unix.cmi"
+  "$ARC_UNIX/unix.mli" -o "$OUT/unix.cmi"
 "$ROOT/build/bin/occ" compile --nostdlib --mod -I "$STDLIB_DIR" -I "$OUT" \
-  "$ROOT/bootstrap/unix/unix.ml" -o "$OUT/unix.ssa"
+  "$ARC_UNIX/unix.ml" -o "$OUT/unix.ssa"
 "$ROOT/build/qbe/qbe" "$OUT/unix.ssa" > "$OUT/unix.s"
 cc -c "$OUT/unix.s" -o "$OUT/unix.o"
 cc -std=c11 -O2 -g -Wall -Wextra -Werror -I"$ROOT/runtime" \
-  -c "$ROOT/bootstrap/unix/unix_stubs.c" -o "$OUT/unix_stubs.o"
+  -c "$ARC_UNIX/unix_stubs.c" -o "$OUT/unix_stubs.o"
 
 "$ROOT/build/bin/occ" compile-mli --nostdlib -I "$STDLIB_DIR" -I "$OUT" \
   "$ROOT/lib/sys_util.mli" -o "$OUT/sys_util.cmi"
@@ -59,7 +60,7 @@ cc "$OUT/bootstrap_unix_test.o" "$OUT/sys_util.o" "$OUT/unix.o" "$OUT/unix_stubs
 
 cc -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
   -Wall -Wextra -Werror -I"$ROOT/runtime" \
-  -c "$ROOT/bootstrap/unix/unix_stubs.c" -o "$OUT/unix_stubs_asan.o"
+  -c "$ARC_UNIX/unix_stubs.c" -o "$OUT/unix_stubs_asan.o"
 cc -fsanitize=address,undefined -fno-sanitize-recover=all \
   "$OUT/bootstrap_unix_test.o" "$OUT/sys_util.o" "$OUT/unix.o" "$OUT/unix_stubs_asan.o" \
   "$STDLIB_DIR/libocamlstdlib.a" "$ROOT/build/asan/rt/libocamlrt.a" \

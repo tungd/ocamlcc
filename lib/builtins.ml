@@ -23,36 +23,14 @@ let known_builtins : (string * builtin) list =
     ("exit", { symbol = "ocamlcc_exit"; arg_kind = Int_arg }) ]
 
 let value_slots lookup signature =
-  let rec go idx acc = function
-    | [] -> List.rev acc
-    | item :: rest -> (
-        match item with
-        | Types.Sig_value (id, vd, _) ->
-            let is_prim =
-              match vd.Types.val_kind with
-              | Types.Val_prim _ -> true
-              | _ -> false
-            in
-            if is_prim then go idx acc rest
-            else
-              let acc =
-                match lookup (Ident.name id) with
-                | Some b -> (idx, b) :: acc
-                | None -> acc
-              in
-              go (idx + 1) acc rest
-        | Types.Sig_module (_, _, md, _, _) ->
-            let has_runtime =
-              match md.Types.md_type with
-              | Types.Mty_alias _ -> false
-              | _ -> true
-            in
-            go (if has_runtime then idx + 1 else idx) acc rest
-        | Types.Sig_typext _ | Types.Sig_class _ -> go (idx + 1) acc rest
-        | Types.Sig_type _ | Types.Sig_modtype _ | Types.Sig_class_type _ ->
-            go idx acc rest)
-  in
-  go 0 [] signature
+  let entries = ref [] in
+  Frontend.iter_signature_slots (fun item slot ->
+    match item, slot with
+    | Types.Sig_value (id, _, _), Some slot ->
+        Option.iter (fun builtin -> entries := (slot, builtin) :: !entries)
+          (lookup (Ident.name id))
+    | _ -> ()) signature;
+  List.rev !entries
 
 let slots_of_cmi path : table =
   let cmi = Cmi_format.read_cmi path in

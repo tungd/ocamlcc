@@ -15,28 +15,36 @@ type t = {
   arch : string;
 }
 
+let targets =
+  [ ["arm64_apple"; "macos-arm64"], ("arm64_apple", Darwin, "arm64");
+    ["amd64_apple"; "macos-amd64"], ("amd64_apple", Darwin, "x86_64");
+    ["arm64"; "linux-arm64"], ("arm64", Linux, "arm64");
+    ["amd64_sysv"; "linux-amd64"], ("amd64_sysv", Linux, "x86_64");
+    ["rv64"; "linux-rv64"], ("rv64", Linux, "riscv64");
+    ["amd64_win"], ("amd64_win", Windows, "x86_64");
+    ["ios-arm64"; "ios-xcframework"], ("arm64_apple", Ios, "arm64");
+    ["ios-sim-arm64"], ("arm64_apple", Ios_sim, "arm64");
+    ["android-arm64"], ("arm64", Android, "arm64");
+    ["android-x86_64"], ("amd64_sysv", Android, "x86_64") ]
+
+let find_target name key =
+  List.find_map (fun (aliases, (qbe_target, os, arch)) ->
+    if List.mem key aliases then Some { name; qbe_target; os; arch } else None) targets
+
 let host_target = lazy (
-  let os_s, arch_s =
-    match capture_cmd "uname" ["-sm"] with
-    | Ok value ->
-        (match String.split_on_char ' ' value with
-         | [os; arch] -> os, arch
-         | _ -> "Linux", "x86_64")
-    | Error _ -> "Linux", "x86_64"
+  let key =
+    match capture_cmd "uname" ["-sm"] |> Result.map (String.split_on_char ' ') with
+    | Ok ["Darwin"; ("arm64" | "aarch64")] -> "arm64_apple"
+    | Ok ["Darwin"; _] -> "amd64_apple"
+    | Ok [_; ("arm64" | "aarch64")] -> "arm64"
+    | Ok [_; "riscv64"] -> "rv64"
+    | _ -> "amd64_sysv"
   in
-  match (os_s, arch_s) with
-  | "Darwin", ("arm64" | "aarch64") ->
-      { name = "arm64_apple"; qbe_target = "arm64_apple"; os = Darwin; arch = "arm64" }
-  | "Darwin", _ ->
-      { name = "amd64_apple"; qbe_target = "amd64_apple"; os = Darwin; arch = "x86_64" }
-  | _, ("arm64" | "aarch64") ->
-      { name = "arm64"; qbe_target = "arm64"; os = Linux; arch = "arm64" }
-  | _, "riscv64" ->
-      { name = "rv64"; qbe_target = "rv64"; os = Linux; arch = "riscv64" }
-  | _ ->
-      { name = "amd64_sysv"; qbe_target = "amd64_sysv"; os = Linux; arch = "x86_64" })
+  Option.get (find_target key key))
 
 let detect_host_target () = Lazy.force host_target
+
+let pic_flags target = if target.os = Windows then [] else ["-fPIC"]
 
 let max_tailcall_args t ~incoming_arity =
   match t.qbe_target with
@@ -46,56 +54,25 @@ let max_tailcall_args t ~incoming_arity =
   | "amd64_win" -> 4
   | _ -> 0
 
-let resolve (s : string) : (t, string) result =
-  match String.lowercase_ascii (String.trim s) with
+let resolve name =
+  let key = String.lowercase_ascii (String.trim name) in
+  match key with
   | "host" | "" -> Ok (detect_host_target ())
-  | "arm64_apple" | "macos-arm64" ->
-      Ok { name = s; qbe_target = "arm64_apple"; os = Darwin; arch = "arm64" }
-  | "amd64_apple" | "macos-amd64" ->
-      Ok { name = s; qbe_target = "amd64_apple"; os = Darwin; arch = "x86_64" }
-  | "arm64" | "linux-arm64" ->
-      Ok { name = s; qbe_target = "arm64"; os = Linux; arch = "arm64" }
-  | "amd64_sysv" | "linux-amd64" ->
-      Ok { name = s; qbe_target = "amd64_sysv"; os = Linux; arch = "x86_64" }
-  | "rv64" | "linux-rv64" ->
-      Ok { name = s; qbe_target = "rv64"; os = Linux; arch = "riscv64" }
-  | "amd64_win" ->
-      Ok { name = s; qbe_target = "amd64_win"; os = Windows; arch = "x86_64" }
-  | "ios-arm64" ->
-      Ok { name = s; qbe_target = "arm64_apple"; os = Ios; arch = "arm64" }
-  | "ios-sim-arm64" ->
-      Ok { name = s; qbe_target = "arm64_apple"; os = Ios_sim; arch = "arm64" }
-  | "ios-xcframework" ->
-      Ok { name = s; qbe_target = "arm64_apple"; os = Ios; arch = "arm64" }
-  | "android-arm64" ->
-      Ok { name = s; qbe_target = "arm64"; os = Android; arch = "arm64" }
-  | "android-x86_64" ->
-      Ok { name = s; qbe_target = "amd64_sysv"; os = Android; arch = "x86_64" }
-  | other -> Error ("unsupported target: " ^ other)
-
-let canonical path =
-  try Unix.realpath path with Unix.Unix_error _ -> path
+  | _ -> find_target name key |> Option.to_result ~none:("unsupported target: " ^ key)
 
 (* Installed tools share their resources relative to the executable prefix. *)
 let installed_toolchain () =
-  let exe = Sys.executable_name in
-  let exe =
-    if Filename.is_implicit exe then Option.value (find_in_path exe) ~default:exe
-    else exe
-  in
-  let exe = canonical exe in
+  let exe = realpath_or_self (executable_path ()) in
   let prefix = Filename.dirname (Filename.dirname exe) in
   ["lib/occ"; "lib/ocamlcc"]
   |> List.map (Filename.concat prefix)
   |> List.find_opt (fun dir -> Sys.file_exists (Filename.concat dir "qbe"))
 
 let search_upwards rel_path =
-  let starts =
-    [ Sys.getcwd (); canonical (Filename.dirname Sys.executable_name) ]
-  in
+  let starts = [Sys.getcwd (); realpath_or_self (Filename.dirname Sys.executable_name)] in
   let rec up dir =
-    let cand = Filename.concat dir rel_path in
-    if Sys.file_exists cand then Some (canonical cand)
+    let candidate = Filename.concat dir rel_path in
+    if Sys.file_exists candidate then Some (realpath_or_self candidate)
     else
       let parent = Filename.dirname dir in
       if parent = dir then None else up parent
@@ -103,93 +80,89 @@ let search_upwards rel_path =
   List.find_map up starts
 
 let executable_root () =
-  Filename.dirname (Filename.dirname (canonical Sys.executable_name))
+  Filename.dirname (Filename.dirname (realpath_or_self Sys.executable_name))
+
+let from_tool_layout ~installed ~checkout =
+  match installed_toolchain () with
+  | Some dir -> installed dir
+  | None -> checkout ()
+
+let checkout_resource probe relative =
+  let sibling = Filename.concat (executable_root ()) relative in
+  match probe sibling with
+  | Some _ as found -> found
+  | None -> search_upwards (Filename.concat "build" relative)
+
+let existing path = if Sys.file_exists path then Some path else None
+
+let environment_resource name probe fallback =
+  match Option.bind (Sys.getenv_opt name) probe with
+  | Some _ as found -> found
+  | None -> fallback ()
 
 let qbe override =
   match override with
-  | Some p -> Ok p
-  | None -> (
-      match Sys.getenv_opt "OCAMLCC_QBE" with
-      | Some p when Sys.file_exists p -> Ok (canonical p)
-      | _ -> (match installed_toolchain () with
-        | Some dir -> Ok (Filename.concat dir "qbe")
-        | None ->
-          let sibling = Filename.concat (executable_root ()) "qbe/qbe" in
-          if Sys.file_exists sibling then Ok sibling
-          else
-            match search_upwards "build/qbe/qbe" with
-            | Some p -> Ok p
-            | None -> (
-                match find_in_path "qbe" with
-                | Some p -> Ok (canonical p)
-                | None ->
-                    Error "cannot locate qbe binary (pass --qbe or set OCAMLCC_QBE)")))
+  | Some path -> Ok path
+  | None ->
+      environment_resource "OCAMLCC_QBE" (fun path -> Option.map realpath_or_self (existing path))
+        (fun () ->
+          from_tool_layout
+            ~installed:(fun dir -> Some (Filename.concat dir "qbe"))
+            ~checkout:(fun () ->
+              match checkout_resource existing "qbe/qbe" with
+              | Some _ as found -> found
+              | None -> Option.map realpath_or_self (find_in_path "qbe")))
+      |> Option.to_result ~none:"cannot locate qbe binary (pass --qbe or set OCAMLCC_QBE)"
 
 let runtime_sources override =
   match override with
-  | Some d -> Some d
-  | None -> (
-      match Sys.getenv_opt "OCAMLCC_RUNTIME_DIR" with
-      | Some d when Sys.file_exists d -> Some (canonical d)
-      | _ -> (match installed_toolchain () with
-              | Some dir -> ["rt-src"; "runtime"]
-                            |> List.map (Filename.concat dir)
-                            |> List.find_opt Sys.file_exists
-              | None -> search_upwards "runtime"))
+  | Some _ -> override
+  | None ->
+      environment_resource "OCAMLCC_RUNTIME_DIR" (fun path -> Option.map realpath_or_self (existing path))
+        (fun () ->
+          from_tool_layout
+            ~installed:(fun dir -> List.find_map (fun name -> existing (Filename.concat dir name)) ["rt-src"; "runtime"])
+            ~checkout:(fun () -> search_upwards "runtime"))
 
 let prebuilt_runtime ~single_thread override =
   match override with
-  | Some dir -> Some dir
+  | Some _ -> override
   | None ->
-      match installed_toolchain () with
-      | Some dir ->
+      from_tool_layout
+        ~installed:(fun dir ->
           let runtime = Filename.concat dir "rt" in
           let archive = if single_thread then "libocamlrt_st.a" else "libocamlrt.a" in
-          if Sys.file_exists (Filename.concat runtime archive) then Some runtime else None
-      | None ->
-          let dir = if single_thread then "rt-single" else "rt" in
-          let sibling = Filename.concat (executable_root ()) dir in
-          if Sys.file_exists sibling then Some sibling
-          else search_upwards (Filename.concat "build" dir)
+          if Sys.file_exists (Filename.concat runtime archive) then Some runtime else None)
+        ~checkout:(fun () -> checkout_resource existing (if single_thread then "rt-single" else "rt"))
 
 let stdlib_sources override =
   let bundle directory = Filename.concat directory "stdlib.sources" in
-  let existing path =
-    if Sys.file_exists path && not (Sys.is_directory path) then Some (canonical path) else None
+  let file path =
+    if Sys.file_exists path && not (Sys.is_directory path) then Some (realpath_or_self path) else None
   in
   let at path =
     if Sys.file_exists path && Sys.is_directory path then
-      List.find_map existing [bundle path; bundle (Filename.dirname path)]
-    else existing path
+      List.find_map file [bundle path; bundle (Filename.dirname path)]
+    else file path
   in
   match override with
   | Some path -> at path
-  | None -> (
-      match Option.bind (Sys.getenv_opt "OCAMLCC_STDLIB_DIR") at with
-      | Some _ as sources -> sources
-      | _ -> (match installed_toolchain () with
-              | Some dir -> ["stdlib-src"; "stdlib"]
-                            |> List.find_map (fun name -> at (Filename.concat dir name))
-              | None ->
-                  let sibling = bundle (executable_root ()) in
-                  match existing sibling with
-                  | Some _ as sources -> sources
-                  | None -> search_upwards "build/stdlib.sources"))
+  | None ->
+      environment_resource "OCAMLCC_STDLIB_DIR" at (fun () ->
+        from_tool_layout
+          ~installed:(fun dir -> List.find_map (fun name -> at (Filename.concat dir name)) ["stdlib-src"; "stdlib"])
+          ~checkout:(fun () -> checkout_resource file "stdlib.sources"))
 
 let prebuilt_stdlib override =
+  let prebuilt directory =
+    if Sys.file_exists (Filename.concat directory "libocamlstdlib.a") then Some (realpath_or_self directory)
+    else None
+  in
   match override with
-  | Some d -> Some d
+  | Some _ -> override
   | None ->
-      let prebuilt directory =
-        if Sys.file_exists (Filename.concat directory "libocamlstdlib.a") then Some (canonical directory) else None
-      in
-      match installed_toolchain () with
-      | Some dir -> prebuilt (Filename.concat dir "stdlib")
-      | None ->
-          let sibling = Filename.concat (executable_root ()) "stdlib" in
-          match prebuilt sibling with
-          | Some _ as found -> found
-          | None -> search_upwards "build/stdlib"
+      from_tool_layout ~installed:(fun dir -> prebuilt (Filename.concat dir "stdlib"))
+        ~checkout:(fun () -> checkout_resource prebuilt "stdlib")
 
 let resolve_ndk_cc arch =
   let ndk_opt =
@@ -254,90 +227,37 @@ let toolchain ?cc_path ?ar_path ?sysroot (t : t) : (Toolchain.t, string) result 
             Option.value derived ~default:"ar"
         | None -> "ar")
   in
+  let select ?(args = []) cc_prog = Ok { cc_prog; cc_base_args = args; ar_prog } in
+  let sysroot_flag = Option.to_list (Option.map (fun path -> "--sysroot=" ^ path) sysroot) in
+  let apple_tool sdk arch deployment =
+    let sysroot = Option.fold ~none:[] ~some:(fun path -> ["-isysroot"; path]) sysroot in
+    select ~args:(["--sdk"; sdk; "clang"; "-arch"; arch] @ deployment @ sysroot) "xcrun"
+  in
   match cc_path with
-  | Some cc ->
-      let sysroot_args =
-        match sysroot with
-        | Some s -> [ "--sysroot=" ^ s ]
-        | None -> []
-      in
-      Ok { cc_prog = cc; cc_base_args = sysroot_args; ar_prog }
-  | None -> (
+  | Some cc -> select ~args:sysroot_flag cc
+  | None ->
       let host = detect_host_target () in
       match t.os with
-      | Darwin ->
-          if host.os = Darwin && host.arch = t.arch && sysroot = None then
-            Ok { cc_prog = "cc"; cc_base_args = []; ar_prog }
-          else
-            let sdk_args =
-              match sysroot with
-              | Some s -> [ "-isysroot"; s ]
-              | None -> []
-            in
-            Ok
-              { cc_prog = "xcrun";
-                cc_base_args = [ "--sdk"; "macosx"; "clang"; "-arch"; t.arch ] @ sdk_args;
-                ar_prog }
-      | Ios ->
-          let sdk_args =
-            match sysroot with
-            | Some s -> [ "-isysroot"; s ]
-            | None -> []
-          in
-          Ok
-            { cc_prog = "xcrun";
-              cc_base_args =
-                [ "--sdk"; "iphoneos"; "clang"; "-arch"; "arm64";
-                  "-miphoneos-version-min=14.0" ]
-                @ sdk_args;
-              ar_prog }
-      | Ios_sim ->
-          let sdk_args =
-            match sysroot with
-            | Some s -> [ "-isysroot"; s ]
-            | None -> []
-          in
-          Ok
-            { cc_prog = "xcrun";
-              cc_base_args =
-                [ "--sdk"; "iphonesimulator"; "clang"; "-arch"; "arm64";
-                  "-mios-simulator-version-min=14.0" ]
-                @ sdk_args;
-              ar_prog }
-      | Android -> (
-          match resolve_ndk_cc t.arch with
-          | Some cc ->
-              let sysroot_args =
-                match sysroot with
-                | Some s -> [ "--sysroot=" ^ s ]
-                | None -> []
-              in
-              Ok { cc_prog = cc; cc_base_args = sysroot_args; ar_prog }
-          | None ->
-              Error
-                ("cannot locate Android NDK clang for " ^ t.name
-               ^ " (pass --cc or set ANDROID_NDK_HOME)"))
+      | Darwin when host.os = Darwin && host.arch = t.arch && sysroot = None -> select "cc"
+      | Darwin -> apple_tool "macosx" t.arch []
+      | Ios -> apple_tool "iphoneos" "arm64" ["-miphoneos-version-min=14.0"]
+      | Ios_sim -> apple_tool "iphonesimulator" "arm64" ["-mios-simulator-version-min=14.0"]
+      | Android ->
+          (match resolve_ndk_cc t.arch with
+           | Some cc -> select ~args:sysroot_flag cc
+           | None -> Error ("cannot locate Android NDK clang for " ^ t.name
+                           ^ " (pass --cc or set ANDROID_NDK_HOME)"))
+      | Linux when host.os = Linux && host.arch = t.arch -> select "cc"
       | Linux ->
-          if host.os = Linux && host.arch = t.arch then
-            Ok { cc_prog = "cc"; cc_base_args = []; ar_prog }
-          else
-            let gcc_name =
-              match t.arch with
-              | "arm64" -> "aarch64-linux-gnu-gcc"
-              | "x86_64" -> "x86_64-linux-gnu-gcc"
-              | "riscv64" -> "riscv64-linux-gnu-gcc"
-              | a -> a ^ "-linux-gnu-gcc"
-            in
-            (match find_in_path gcc_name with
-            | Some p -> Ok { cc_prog = p; cc_base_args = []; ar_prog }
-            | None ->
-                Error
-                  ("cannot locate cross-compiler " ^ gcc_name
-                 ^ " (pass --cc)") )
-      | Windows -> (
-          match find_in_path "x86_64-w64-mingw32-gcc" with
-          | Some p -> Ok { cc_prog = p; cc_base_args = []; ar_prog }
-          | None -> Error "cannot locate x86_64-w64-mingw32-gcc (pass --cc)"))
+          let arch = if t.arch = "arm64" then "aarch64" else t.arch in
+          let gcc_name = arch ^ "-linux-gnu-gcc" in
+          (match find_in_path gcc_name with
+           | Some cc -> select cc
+           | None -> Error ("cannot locate cross-compiler " ^ gcc_name ^ " (pass --cc)"))
+      | Windows ->
+          (match find_in_path "x86_64-w64-mingw32-gcc" with
+           | Some cc -> select cc
+           | None -> Error "cannot locate x86_64-w64-mingw32-gcc (pass --cc)")
 
 let is_host t =
   let host = detect_host_target () in

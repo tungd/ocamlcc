@@ -4,14 +4,10 @@ open Codegen_ctx
 open Qbe_il
 
 let load_double b (v : t) : t =
-  let d = fresh_temp b "fval" in
-  emit b (Load (Loadd, Double, d, v));
-  d
+  emit_load b "fval" Loadd Double v
 
 let box_double b (d : t) : t =
-  let dst = fresh_temp b "fbox" in
-  emit b
-    (Call (Long, dst, { fn = Global "ocamlcc_alloc_float"; args = [ (Double, d) ] }));
+  let dst = emit_call b "fbox" Long { fn = Global "ocamlcc_alloc_float"; args = [ (Double, d) ] } in
   mark_heap b dst
 
 let bint_spec : Lambda.boxed_integer -> ty * int32 * int64 = function
@@ -22,92 +18,84 @@ let bint_spec : Lambda.boxed_integer -> ty * int32 * int64 = function
 let unbox_bint b bi (v : t) : t =
   let ty, _, _ = bint_spec bi in
   let op = match ty with Word -> Loadw | Long | Double -> Loadl in
-  let dst = fresh_temp b "bi" in
-  emit b (Load (op, ty, dst, v));
-  dst
+  emit_load b "bi" op ty v
 
 let box_bint b bi (raw : t) : t =
   let ty, kind, _ = bint_spec bi in
   let bits =
     match ty with
     | Word ->
-        let ext = fresh_temp b "bext" in
-        emit b (Extsw (ext, raw));
-        ext
+        define_temp b "bext" (fun dst -> Extsw (dst, raw))
     | Long | Double -> raw
   in
-  let dst = fresh_temp b "bbox" in
-  emit b
-    (Call
-       ( Long,
-         dst,
-         { fn = Global "ocamlcc_alloc_custom";
-           args = [ (Long, Int (Int64.of_int32 kind)); (Long, bits) ] } ));
+  let dst =
+    define_temp b "bbox" (fun dst -> Call (Long, dst, { fn = Global "ocamlcc_alloc_custom";
+           args = [ (Long, Int (Int64.of_int32 kind)); (Long, bits) ] })) in
   mark_heap b dst
 
-let compile_bint_div_mod b ~boxed bi qop ua uc : t =
-  let ty, _, _ = bint_spec bi in
-  let wrap raw = if boxed then box_bint b bi raw else raw in
-  let result_ty = if boxed then Long else ty in
-  let failure = if boxed then unit_const else Int 0L in
-  let lok = fresh_label b "bdiv_ok" in
-  let lcheck = fresh_label b "bdiv_chk" in
-  let lneg1 = fresh_label b "bdiv_m1" in
-  let lzero = fresh_label b "bdiv_zero" in
-  let ldone = fresh_label b "bdiv_done" in
-  let nz = fresh_temp b "bdiv_nz" in
-  emit b (Cmp (Ne, ty, nz, uc, Int 0L));
-  close_block b (Br (nz, lcheck, lzero));
-  start_block b lcheck;
-  let is_m1 = fresh_temp b "ism1" in
-  emit b (Cmp (Eq, ty, is_m1, uc, Int (-1L)));
-  close_block b (Br (is_m1, lneg1, lok));
-  start_block b lok;
-  let raw_ok = fresh_temp b "bdivr" in
-  emit b (Binop (qop, ty, raw_ok, ua, uc));
-  let res_ok = wrap raw_ok in
-  let lok_end = open_label b in
-  close_block b (Jmp ldone);
-  start_block b lneg1;
-  let res_m1 =
-    match qop with
-    | Binop.Div ->
-        let neg_a = fresh_temp b "bdivneg" in
-        emit b (Binop (Binop.Sub, ty, neg_a, Int 0L, ua));
-        wrap neg_a
-    | _ -> wrap (Int 0L)
+let guarded_div_mod b ~boxed_width ~operand_ty ~result_ty ~wrap ~failure qop lhs rhs =
+  let prefix = if boxed_width then "bdiv" else "div" in
+  let ok = fresh_label b (prefix ^ "_ok") in
+  let signed_overflow =
+    if boxed_width then
+      let check = fresh_label b "bdiv_chk" in
+      let negative_one = fresh_label b "bdiv_m1" in
+      Some (check, negative_one)
+    else None
   in
-  let lm1_end = open_label b in
-  close_block b (Jmp ldone);
-  start_block b lzero;
-  let ex = fresh_temp b "divex" in
-  emit b (Load (Loadl, Long, ex, Global "ocamlcc_global_Division_by_zero"));
-  emit b (Call_void { fn = Global "ocamlcc_set_exn"; args = [ (Long, ex) ] });
-  let lzero_end = open_label b in
-  close_block b (Jmp ldone);
-  start_block b ldone;
-  let dst = fresh_temp b "bdivv" in
-  emit b
-    (Phi
-       ( result_ty,
-         dst,
-         [ (lok_end, res_ok); (lm1_end, res_m1); (lzero_end, failure) ] ));
-  dst
+  let zero = fresh_label b (prefix ^ "_zero") in
+  let done_ = fresh_label b (prefix ^ "_done") in
+  let nonzero = emit_cmp b (prefix ^ "_nz") Ne operand_ty rhs (Int 0L) in
+  let nonzero_label = Option.fold ~none:ok ~some:fst signed_overflow in
+  close_block b (Br (nonzero, nonzero_label, zero));
+  Option.iter (fun (check, negative_one) ->
+    start_block b check;
+    let minus_one = emit_cmp b "ism1" Eq operand_ty rhs (Int (-1L)) in
+    close_block b (Br (minus_one, negative_one, ok))) signed_overflow;
+  let result label emit_result =
+    start_block b label;
+    let value = emit_result () in
+    let exit = open_label b in
+    close_block b (Jmp done_);
+    exit, value
+  in
+  let success = result ok (fun () -> wrap (emit_binop b (prefix ^ "r") qop operand_ty lhs rhs)) in
+  let overflow = Option.map (fun (_, label) ->
+    result label (fun () ->
+      let raw = match qop with
+        | Binop.Div -> emit_binop b "bdivneg" Sub operand_ty (Int 0L) lhs
+        | _ -> Int 0L
+      in
+      wrap raw)) signed_overflow in
+  let error = result zero (fun () ->
+    let ex = emit_load b "divex" Loadl Long (Global "ocamlcc_global_Division_by_zero") in
+    emit b (Call_void { fn = Global "ocamlcc_set_exn"; args = [Long, ex] });
+    failure) in
+  start_block b done_;
+  emit_phi b (prefix ^ "v") result_ty (success :: Option.to_list overflow @ [error])
+
+let tagged_div_mod b qop lhs rhs =
+  let left = untag b lhs in
+  let right = untag b rhs in
+  match rhs with
+  | Int n when n <> 1L -> retag b (emit_binop b "divr" qop Long left right)
+  | _ ->
+      guarded_div_mod b ~boxed_width:false ~operand_ty:Long ~result_ty:Long
+        ~wrap:(retag b) ~failure:unit_const qop left right
+
+let compile_bint_div_mod b bi qop lhs rhs =
+  let ty, _, _ = bint_spec bi in
+  guarded_div_mod b ~boxed_width:true ~operand_ty:ty ~result_ty:ty
+    ~wrap:Fun.id ~failure:(Int 0L) qop lhs rhs
 
 let compile_raw_bint_shift b bi qop ua cv : t =
   let ty, _, mask = bint_spec bi in
   let uc = untag b cv in
-  let shw = fresh_temp b "shw" in
-  emit b (Copy (Word, shw, uc));
-  let shm = fresh_temp b "shm" in
-  emit b (Binop (And, Word, shm, shw, Int mask));
-  let res = fresh_temp b "bsh" in
-  emit b (Binop (qop, ty, res, ua, shm));
-  res
+  let shw = define_temp b "shw" (fun dst -> Copy (Word, dst, uc)) in
+  let shm = define_temp b "shm" (fun dst -> Binop (And, Word, dst, shw, Int mask)) in
+  emit_binop b "bsh" qop ty ua shm
 
-let float_compare b ~boxed (cmp : Lambda.float_comparison) lhs rhs =
-  let da = if boxed then load_double b lhs else lhs in
-  let db = if boxed then load_double b rhs else rhs in
+let float_compare b (cmp : Lambda.float_comparison) lhs rhs =
   let fop, negate =
     match cmp with
     | CFeq -> (Fcmp.Feq, false)
@@ -121,25 +109,18 @@ let float_compare b ~boxed (cmp : Lambda.float_comparison) lhs rhs =
     | CFngt -> (Fcmp.Fgt, true)
     | CFnge -> (Fcmp.Fge, true)
   in
-  let raw = fresh_temp b "fcmp" in
-  emit b (Fcmp (fop, Long, raw, da, db));
+  let raw = define_temp b "fcmp" (fun dst -> Fcmp (fop, Long, dst, lhs, rhs)) in
   let fin =
     if not negate then raw
     else
-      let inv = fresh_temp b "fninv" in
-      emit b (Binop (Xor, Long, inv, raw, Int 1L));
-      inv
+      emit_binop b "fninv" Xor Long raw (Int 1L)
   in
   retag b fin
 
-let integer_compare b ~boxed kind relation lhs rhs =
-  let lhs = if boxed then unbox_bint b kind lhs else lhs in
-  let rhs = if boxed then unbox_bint b kind rhs else rhs in
+let integer_compare b kind relation lhs rhs =
   let ty, _, _ = bint_spec kind in
   let compare op =
-    let raw = fresh_temp b "bcmp" in
-    emit b (Cmp (op, ty, raw, lhs, rhs));
-    raw
+    emit_cmp b "bcmp" op ty lhs rhs
   in
   let raw =
     match relation with
@@ -147,17 +128,12 @@ let integer_compare b ~boxed kind relation lhs rhs =
     | Three_way ->
         let gt = compare Sgt in
         let lt = compare Slt in
-        let diff = fresh_temp b "bcdiff" in
-        emit b (Binop (Sub, Word, diff, gt, lt));
-        diff
+        emit_binop b "bcdiff" Sub Word gt lt
   in
-  let extended = fresh_temp b "bcmp_l" in
-  emit b (Extsw (extended, raw));
+  let extended = define_temp b "bcmp_l" (fun dst -> Extsw (dst, raw)) in
   retag b extended
 
-let float_binop b ~boxed op lhs rhs =
-  let left = if boxed then load_double b lhs else lhs in
-  let right = if boxed then load_double b rhs else rhs in
+let float_binop b op lhs rhs =
   let qop =
     match op with
     | Anf.Addf -> Binop.Add
@@ -165,9 +141,7 @@ let float_binop b ~boxed op lhs rhs =
     | Mulf -> Binop.Mul
     | Divf -> Binop.Div
   in
-  let result = fresh_temp b "fop" in
-  emit b (Binop (qop, Double, result, left, right));
-  if boxed then box_double b result else result
+  emit_binop b "fop" qop Double lhs rhs
 
 let qbe_integer_arithmetic : Anf.integer_arithmetic -> Binop.t = function
   | Add_int -> Add | Sub_int -> Sub | Mul_int -> Mul
@@ -178,14 +152,10 @@ let qbe_integer_shift : Anf.integer_shift -> Binop.t = function
   | Left_shift -> Shl | Logical_right -> Shr | Arithmetic_right -> Sar
 
 let narrow_integer b raw =
-  let word = fresh_temp b "int_word" in
-  emit b (Copy (Word, word, raw));
-  word
+  define_temp b "int_word" (fun dst -> Copy (Word, dst, raw))
 
 let extend_integer b raw =
-  let long = fresh_temp b "int_long" in
-  emit b (Extsw (long, raw));
-  long
+  define_temp b "int_long" (fun dst -> Extsw (dst, raw))
 
 let integer_of_int b kind value =
   let raw = untag b value in
@@ -208,29 +178,20 @@ let convert_integer b (src : Lambda.boxed_integer) (dst : Lambda.boxed_integer) 
 
 let float_of_int b value =
   let raw = untag b value in
-  let dst = fresh_temp b "fofint" in
-  emit b (Sltof (Double, dst, raw));
-  dst
+  define_temp b "fofint" (fun dst -> Sltof (Double, dst, raw))
 
 let int_of_float b value =
-  let raw = fresh_temp b "ioff" in
-  emit b (Dtosi (Long, raw, value));
+  let raw = define_temp b "ioff" (fun dst -> Dtosi (Long, dst, value)) in
   retag b raw
 
 let float_sign b op value =
   match op with
   | `Neg ->
-      let dst = fresh_temp b "fneg" in
-      emit b (Neg (Double, dst, value));
-      dst
+      define_temp b "fneg" (fun dst -> Neg (Double, dst, value))
   | `Abs ->
-      let bits = fresh_temp b "fbits" in
-      emit b (Cast (Long, bits, value));
-      let masked = fresh_temp b "fabsm" in
-      emit b (Binop (And, Long, masked, bits, Int 0x7fffffffffffffffL));
-      let dst = fresh_temp b "fabsd" in
-      emit b (Cast (Double, dst, masked));
-      dst
+      let bits = define_temp b "fbits" (fun dst -> Cast (Long, dst, value)) in
+      let masked = emit_binop b "fabsm" And Long bits (Int 0x7fffffffffffffffL) in
+      define_temp b "fabsd" (fun dst -> Cast (Double, dst, masked))
 
 let scalar_access_symbol op (access : Anf.bigarray_access) =
   let kind =
@@ -253,44 +214,24 @@ let scalar_store = function
   | Long -> Storel
 
 let compare_floats b lhs rhs =
-  let result = fresh_temp b "fcmp_v" in
-  emit b (Call (Long, result,
-    { fn = Global "caml_compare"; args = [(Long, lhs); (Long, rhs)] }));
-  result
+  emit_call b "fcmp_v" Long { fn = Global "caml_compare"; args = [(Long, lhs); (Long, rhs)] }
 
-let integer_binop b ~boxed kind arithmetic lhs rhs =
-  let lhs = if boxed then unbox_bint b kind lhs else lhs in
-  let rhs = if boxed then unbox_bint b kind rhs else rhs in
+let integer_binop b kind arithmetic lhs rhs =
   let qop = qbe_integer_arithmetic arithmetic in
   match arithmetic with
-  | Anf.Div_int | Rem_int -> compile_bint_div_mod b ~boxed kind qop lhs rhs
+  | Anf.Div_int | Rem_int -> compile_bint_div_mod b kind qop lhs rhs
   | Add_int | Sub_int | Mul_int | And_int | Or_int | Xor_int ->
-      let dst = fresh_temp b (if boxed then "bop" else "integer_op") in
-      emit b (Binop (qop, scalar_type (Integer_scalar kind), dst, lhs, rhs));
-      if boxed then box_bint b kind dst else dst
+      emit_binop b "integer_op" qop (scalar_type (Integer_scalar kind)) lhs rhs
 
-let integer_shift b ~boxed kind shift lhs count =
-  let lhs = if boxed then unbox_bint b kind lhs else lhs in
-  let value = compile_raw_bint_shift b kind (qbe_integer_shift shift) lhs count in
-  if boxed then box_bint b kind value else value
+let integer_shift b kind shift lhs count =
+  compile_raw_bint_shift b kind (qbe_integer_shift shift) lhs count
 
-let integer_neg b ~boxed kind value =
-  let value = if boxed then unbox_bint b kind value else value in
-  let dst = fresh_temp b (if boxed then "bneg" else "integer_neg") in
-  let ty = scalar_type (Integer_scalar kind) in
-  if boxed then begin
-    emit b (Neg (ty, dst, value));
-    box_bint b kind dst
-  end else begin
-    emit b (Binop (Sub, ty, dst, Int 0L, value));
-    dst
-  end
+let integer_neg b kind value =
+  emit_binop b "integer_neg" Sub (scalar_type (Integer_scalar kind)) (Int 0L) value
 
 let load_bigarray b access args =
   let ty = scalar_type (Option.get (Anf.scalar_rep access.Anf.kind)) in
-  let dst = fresh_temp b "scalar_load" in
-  emit b (Call (ty, dst, { fn = Global (scalar_access_symbol "get" access); args }));
-  dst
+  define_temp b "scalar_load" (fun dst -> Call (ty, dst, { fn = Global (scalar_access_symbol "get" access); args }))
 
 let store_bigarray b access args rep value =
   emit b (Call_void { fn = Global (scalar_access_symbol "set" access);

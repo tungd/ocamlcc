@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,126 +23,17 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
+from stdlib_compat import dependency_order, dependency_rows
+
 OCAML_VERSION = "5.5.0"
 TARBALL_URL = "https://github.com/ocaml/ocaml/releases/download/5.5.0/ocaml-5.5.0.tar.gz"
 TARBALL_SHA256 = "c018052c8264a3791a8f54f84179e6bcc78ed82eb889bacc2773df445259aed3"
 TARBALL_PREFIX = f"ocaml-{OCAML_VERSION}"
 
-# Exact topological link order of the 104 compiler-libs.common modules in
-# ocamlcc's transitive closure (extracted from ocamlcommon.cmxa).
-COMPILER_LIBS_MODULES: list[str] = [
-    "Config",
-    "Build_path_prefix_map",
-    "Format_doc",
-    "Misc",
-    "Identifiable",
-    "Numbers",
-    "Arg_helper",
-    "Local_store",
-    "Load_path",
-    "Clflags",
-    "Profile",
-    "Terminfo",
-    "Ccomp",
-    "Warnings",
-    "Consistbl",
-    "Int_replace_polymorphic_compare",
-    "Lazy_backtrack",
-    "Diffing",
-    "Diffing_with_keys",
-    "Stable_matching",
-    "Compression",
-    "Location",
-    "Unit_info",
-    "Asttypes",
-    "Longident",
-    "Docstrings",
-    "Syntaxerr",
-    "Ast_helper",
-    "Ast_iterator",
-    "Builtin_attributes",
-    "CamlinternalMenhirLib",
-    "Parser",
-    "Lexer",
-    "Pprintast",
-    "Parse",
-    "Ast_mapper",
-    "Attr_helper",
-    "Depend",
-    "Ident",
-    "Path",
-    "Primitive",
-    "Type_immediacy",
-    "Shape",
-    "Types",
-    "Data_types",
-    "Rawprinttyp",
-    "Btype",
-    "Oprint",
-    "Subst",
-    "Predef",
-    "Datarepr",
-    "Cmi_format",
-    "Persistent_env",
-    "Env",
-    "Errortrace",
-    "Typedtree",
-    "Signature_group",
-    "Ctype",
-    "Out_type",
-    "Printtyp",
-    "Errortrace_report",
-    "Includeclass",
-    "Mtype",
-    "Envaux",
-    "Includecore",
-    "Tast_iterator",
-    "Tast_mapper",
-    "Stypes",
-    "Shape_reduce",
-    "Cmt_format",
-    "Cmt2annot",
-    "Untypeast",
-    "Includemod",
-    "Signature_matching",
-    "Includemod_errorprinter",
-    "Typetexp",
-    "Printpat",
-    "Patterns",
-    "Parmatch",
-    "Typedecl_properties",
-    "Typedecl_variance",
-    "Typedecl_unboxed",
-    "Typedecl_immediacy",
-    "Typedecl_separability",
-    "Typeopt",
-    "Typedecl",
-    "Value_rec_check",
-    "Typecore",
-    "Typeclass",
-    "Typemod",
-    "Debuginfo",
-    "Lambda",
-    "Printlambda",
-    "Switch",
-    "Matching",
-    "Value_rec_compiler",
-    "Translobj",
-    "Translattribute",
-    "Translprim",
-    "Translcore",
-    "Translclass",
-    "Translmod",
-    "Compenv",
-    "Compmisc",
-]
-
-MLI_ONLY_MODULES: list[str] = [
-    "Annot",
-    "Outcometree",
-    "Parsetree",
-    "Value_rec_types",
-]
+# Derive the compiler closure from the pinned release's Makefile and .depend.
+# This fingerprint also validates the cached module order without reopening the tarball.
+COMPILER_ROOTS = ("Compmisc", "Depend", "Translmod")
+INVENTORY_SHA256 = "777d4638c13b3517081ffe9b51f0448186f27039352e9f654a14d7c90f89fb97"
 
 SEARCH_DIRS: list[str] = [
     "utils",
@@ -171,10 +63,7 @@ MAGIC_NUMBERS: dict[str, str] = {
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
-        while True:
-            chunk = f.read(1 << 20)
-            if not chunk:
-                break
+        for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
 
@@ -224,10 +113,11 @@ def resolve_tarball(explicit: Path | None, cache_dir: Path) -> Path:
 
 
 def read_member(tf: tarfile.TarFile, member_name: str) -> bytes:
-    f = tf.extractfile(member_name)
-    if f is None:
+    entry = tf.extractfile(member_name)
+    if entry is None:
         raise RuntimeError(f"missing member in tarball: {member_name}")
-    return f.read()
+    with entry:
+        return entry.read()
 
 
 def find_member(names: set[str], basename: str) -> str:
@@ -245,7 +135,6 @@ def generate_config_ml(tf: tarfile.TarFile) -> bytes:
         common = common.replace(placeholder, value)
     if "@" in common:
         # Check specifically for leftover @VAR@ placeholders.
-        import re
         leftover = re.findall(r"@[A-Za-z0-9_]+@", common)
         if leftover:
             raise RuntimeError(f"unsubstituted placeholders in config.common.ml.in: {leftover}")
@@ -269,46 +158,83 @@ def generate_lexer_ml(tf: tarfile.TarFile, dest: Path) -> None:
             raise RuntimeError(f"ocamllex failed: {res.stdout}{res.stderr}")
 
 
-def compute_mli_order(tf: tarfile.TarFile) -> list[str]:
-    all_mods = COMPILER_LIBS_MODULES + MLI_ONLY_MODULES
-    low_to_mod = {m[0].lower() + m[1:]: m for m in all_mods}
-    dep_txt = read_member(tf, f"{TARBALL_PREFIX}/.depend").decode("utf-8")
-    joined = dep_txt.replace("\\\n", " ")
-    deps: dict[str, list[str]] = {m: [] for m in all_mods}
-    for line in joined.splitlines():
-        if ":" not in line:
-            continue
-        lhs, rhs = line.split(":", 1)
-        lhs = lhs.strip()
-        if not lhs.endswith(".cmi"):
-            continue
-        target = low_to_mod.get(os.path.basename(lhs)[:-4])
-        if target is None:
-            continue
-        for tok in rhs.split():
-            if tok.endswith(".cmi"):
-                dm = low_to_mod.get(os.path.basename(tok)[:-4])
-                if dm is not None and dm != target and dm not in deps[target]:
-                    deps[target].append(dm)
+def inventory_matches(modules, mli_only, mli_order) -> bool:
+    data = json.dumps([modules, mli_only, mli_order]).encode()
+    return hashlib.sha256(data).hexdigest() == INVENTORY_SHA256
 
-    order: list[str] = []
-    state: dict[str, int] = {}
 
-    def visit(u: str) -> None:
-        st = state.get(u, 0)
-        if st == 2:
-            return
-        if st == 1:
-            raise RuntimeError(f"cyclic .mli dependency involving {u}")
-        state[u] = 1
-        for d in deps[u]:
-            visit(d)
-        state[u] = 2
-        order.append(u)
+def compute_inventory(tf: tarfile.TarFile) -> tuple[list[str], list[str], list[str]]:
+    def text(member):
+        return read_member(tf, f"{TARBALL_PREFIX}/{member}").decode()
 
-    for m in all_mods:
-        visit(m)
-    return order
+    def module(stem):
+        return stem[0].upper() + stem[1:]
+
+    make = text("Makefile").replace("\\\n", " ")
+    implementations = {}
+    for group in ("utils", "parsing", "typing", "lambda", "comp"):
+        sources = re.search(rf"^{group}_SOURCES = (.*)$", make, re.MULTILINE)[1]
+        for stem, ext in re.findall(r"\b(\w+)\.(mli|mll|mly|ml)\b", sources):
+            mod = module(stem)
+            implementations[mod] = implementations.get(mod, False) or ext != "mli"
+
+    deps = {mod: set() for mod in implementations}
+    interfaces = {mod: [] for mod in implementations}
+    for lhs, references in dependency_rows(text(".depend")):
+        target, ext = os.path.splitext(os.path.basename(lhs))
+        mod = module(target)
+        if mod not in deps or ext not in (".cmi", ".cmx"):
+            continue
+        for item in references:
+            dep, dep_ext = os.path.splitext(os.path.basename(item))
+            need = module(dep)
+            if need == mod or need not in deps or dep_ext not in (".cmi", ".cmx"):
+                continue
+            deps[mod].add(need)
+            if ext == dep_ext == ".cmi" and need not in interfaces[mod]:
+                interfaces[mod].append(need)
+
+    needed = set(dependency_order(COMPILER_ROOTS, deps))
+    modules = [mod for mod in implementations if mod in needed and implementations[mod]]
+    mli_only = sorted(needed.difference(modules))
+    mli_order = dependency_order(modules + mli_only, interfaces, "cyclic .mli dependency involving {}")
+    return modules, mli_only, mli_order
+
+
+def replace_checked(source: str, old: str, new: str, label: str) -> str:
+    if old not in source:
+        raise RuntimeError(f"{label} patch did not match")
+    return source.replace(old, new)
+
+
+def patch_implementation(mod: str, raw: bytes) -> bytes:
+    if mod == "Parser":
+        return raw.replace(b"MenhirLib", b"CamlinternalMenhirLib")
+    if mod in ("Misc", "Terminfo"):
+        return replace_checked(raw.decode("utf-8"),
+            'external isatty : out_channel -> bool = "caml_sys_isatty"',
+            "let isatty = Out_channel.isatty", f"{mod} isatty").encode("utf-8")
+    if mod == "Compression":
+        source = replace_checked(
+            raw.decode("utf-8"),
+            "let compression_supported = zstd_initialize ()",
+            'external ocamlcc_zstd_compress_bytes : bytes -> bytes -> int = "ocamlcc_zstd_compress_bytes"\n'
+            'external ocamlcc_zstd_decompress_bytes : bytes -> int -> int -> bytes -> int = "ocamlcc_zstd_decompress_bytes"\n\n'
+            "let compression_supported =\n"
+            "  let ok = zstd_initialize () in\n"
+            "  if ok then\n"
+            "    CamlinternalMarshal.register_codec\n"
+            "      ~compress:(fun src _len dst -> ocamlcc_zstd_compress_bytes src dst)\n"
+            "      ~decompress:ocamlcc_zstd_decompress_bytes;\n"
+            "  ok",
+            "Compression codec hook",
+        )
+        return replace_checked(source,
+            'external to_channel: out_channel -> \'a -> extern_flags list -> unit\n'
+            '                   = "caml_output_value"',
+            "let to_channel = CamlinternalMarshal.to_channel",
+            "Compression output_value").encode("utf-8")
+    return raw
 
 
 def extract_sources(tarball: Path, out_dir: Path) -> dict:
@@ -319,88 +245,30 @@ def extract_sources(tarball: Path, out_dir: Path) -> dict:
     comp_dir.mkdir(parents=True, exist_ok=True)
 
     with tarfile.open(tarball, "r:gz") as tf:
+        modules, mli_only, mli_order = compute_inventory(tf)
+        if not inventory_matches(modules, mli_only, mli_order):
+            raise RuntimeError("compiler-libs inventory differs from the pinned release")
         names = set(tf.getnames())
+        source_paths = {
+            "Config": "utils/config", "CamlinternalMenhirLib": "boot/menhir/menhirLib",
+            "Parser": "boot/menhir/parser", "Lexer": "parsing/lexer",
+        }
 
-        for mod in COMPILER_LIBS_MODULES:
+        for mod in modules + mli_only:
             base = mod[0].lower() + mod[1:]
-            if mod == "Config":
-                (comp_dir / "config.mli").write_bytes(
-                    read_member(tf, f"{TARBALL_PREFIX}/utils/config.mli")
-                )
-                (comp_dir / "config.ml").write_bytes(generate_config_ml(tf))
-            elif mod == "CamlinternalMenhirLib":
-                (comp_dir / "camlinternalMenhirLib.mli").write_bytes(
-                    read_member(tf, f"{TARBALL_PREFIX}/boot/menhir/menhirLib.mli")
-                )
-                (comp_dir / "camlinternalMenhirLib.ml").write_bytes(
-                    read_member(tf, f"{TARBALL_PREFIX}/boot/menhir/menhirLib.ml")
-                )
-            elif mod == "Parser":
-                for ext in ("mli", "ml"):
-                    raw = read_member(
-                        tf, f"{TARBALL_PREFIX}/boot/menhir/parser.{ext}"
-                    ).decode("utf-8")
-                    rewritten = raw.replace("MenhirLib", "CamlinternalMenhirLib")
-                    (comp_dir / f"parser.{ext}").write_text(rewritten, encoding="utf-8")
-            elif mod == "Lexer":
-                (comp_dir / "lexer.mli").write_bytes(
-                    read_member(tf, f"{TARBALL_PREFIX}/parsing/lexer.mli")
-                )
-                generate_lexer_ml(tf, comp_dir / "lexer.ml")
-            elif mod == "Compression":
-                mli_member = find_member(names, f"{base}.mli")
-                ml_member = find_member(names, f"{base}.ml")
-                (comp_dir / f"{base}.mli").write_bytes(read_member(tf, mli_member))
-                raw = read_member(tf, ml_member).decode("utf-8")
-                updated = raw.replace(
-                    "let compression_supported = zstd_initialize ()",
-                    'external ocamlcc_zstd_compress_bytes : bytes -> bytes -> int = "ocamlcc_zstd_compress_bytes"\n'
-                    'external ocamlcc_zstd_decompress_bytes : bytes -> int -> int -> bytes -> int = "ocamlcc_zstd_decompress_bytes"\n\n'
-                    "let compression_supported =\n"
-                    "  let ok = zstd_initialize () in\n"
-                    "  if ok then\n"
-                    "    CamlinternalMarshal.register_codec\n"
-                    "      ~compress:(fun src _len dst -> ocamlcc_zstd_compress_bytes src dst)\n"
-                    "      ~decompress:ocamlcc_zstd_decompress_bytes;\n"
-                    "  ok",
-                )
-                if updated == raw:
-                    raise RuntimeError("Compression codec hook patch did not match")
-                old_out = (
-                    'external to_channel: out_channel -> \'a -> extern_flags list -> unit\n'
-                    '                   = "caml_output_value"'
-                )
-                updated2 = updated.replace(
-                    old_out,
-                    "let to_channel = CamlinternalMarshal.to_channel",
-                )
-                if updated2 == updated:
-                    raise RuntimeError("Compression output_value patch did not match")
-                (comp_dir / f"{base}.ml").write_text(updated2, encoding="utf-8")
-            elif mod in ("Misc", "Terminfo"):
-                mli_member = find_member(names, f"{base}.mli")
-                ml_member = find_member(names, f"{base}.ml")
-                (comp_dir / f"{base}.mli").write_bytes(read_member(tf, mli_member))
-                raw = read_member(tf, ml_member).decode("utf-8")
-                old = 'external isatty : out_channel -> bool = "caml_sys_isatty"'
-                if old not in raw:
-                    raise RuntimeError(f"{mod} isatty patch did not match")
-                (comp_dir / f"{base}.ml").write_text(
-                    raw.replace(old, "let isatty = Out_channel.isatty"),
-                    encoding="utf-8",
-                )
-            else:
-                mli_member = find_member(names, f"{base}.mli")
-                ml_member = find_member(names, f"{base}.ml")
-                (comp_dir / f"{base}.mli").write_bytes(read_member(tf, mli_member))
-                (comp_dir / f"{base}.ml").write_bytes(read_member(tf, ml_member))
-
-        for mod in MLI_ONLY_MODULES:
-            base = mod[0].lower() + mod[1:]
-            mli_member = find_member(names, f"{base}.mli")
-            (comp_dir / f"{base}.mli").write_bytes(read_member(tf, mli_member))
-
-        mli_order = compute_mli_order(tf)
+            override = source_paths.get(mod)
+            extensions = ("mli",) if mod in mli_only else ("mli", "ml")
+            for ext in extensions:
+                dest = comp_dir / f"{base}.{ext}"
+                if (mod, ext) == ("Lexer", "ml"):
+                    generate_lexer_ml(tf, dest)
+                elif (mod, ext) == ("Config", "ml"):
+                    dest.write_bytes(generate_config_ml(tf))
+                else:
+                    member = (find_member(names, dest.name) if override is None
+                              else f"{TARBALL_PREFIX}/{override}.{ext}")
+                    raw = read_member(tf, member)
+                    dest.write_bytes(patch_implementation(mod, raw) if ext == "ml" or mod == "Parser" else raw)
 
     manifest = {
         "recipe": 1,
@@ -408,8 +276,8 @@ def extract_sources(tarball: Path, out_dir: Path) -> dict:
         "url": TARBALL_URL,
         "sha256": TARBALL_SHA256,
         "tarball": str(tarball),
-        "modules": COMPILER_LIBS_MODULES,
-        "mli_only": MLI_ONLY_MODULES,
+        "modules": modules,
+        "mli_only": mli_only,
         "mli_order": mli_order,
     }
     (staging / "MANIFEST.json").write_text(
@@ -457,21 +325,20 @@ def main() -> int:
         try:
             existing = json.loads(manifest_path.read_text(encoding="utf-8"))
             compiler_libs = args.out / "compiler-libs"
+            modules = existing["modules"]
+            mli_only = existing["mli_only"]
             if (
                 existing.get("recipe") == 1
                 and existing.get("version") == OCAML_VERSION
                 and existing.get("sha256") == TARBALL_SHA256
-                and len(existing.get("modules", [])) == len(COMPILER_LIBS_MODULES)
-                and len(existing.get("mli_order", []))
-                == len(COMPILER_LIBS_MODULES) + len(MLI_ONLY_MODULES)
+                and inventory_matches(modules, mli_only, existing["mli_order"])
                 and all((compiler_libs / f"{mod[0].lower()}{mod[1:]}{ext}").is_file()
-                        for ext, modules in ((".ml", COMPILER_LIBS_MODULES),
-                                             (".mli", COMPILER_LIBS_MODULES + MLI_ONLY_MODULES))
-                        for mod in modules)
+                        for ext, units in ((".ml", modules), (".mli", modules + mli_only))
+                        for mod in units)
             ):
                 print(
                     f"compiler-libs {OCAML_VERSION} already extracted at {args.out} "
-                    f"({len(COMPILER_LIBS_MODULES)} modules, sha256 verified)."
+                    f"({len(modules)} modules, sha256 verified)."
                 )
                 return 0
         except Exception:

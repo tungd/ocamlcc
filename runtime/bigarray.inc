@@ -174,6 +174,16 @@ static ArcBigarrayBuffer *ba_backing(void)
     return b;
 }
 
+static ArcBigarrayBuffer *ba_allocate_backing(size_t bytes)
+{
+    ArcBigarrayBuffer *b = ba_backing();
+    b->owner = NULL;
+    b->bytes = bytes != 0 ? bytes : 1;
+    b->data = pal_page_alloc(b->bytes);
+    if (b->data == NULL) pal_abort();
+    return b;
+}
+
 OcamlccBigarrayView *ocamlcc_bigarray_view_import(const OcamlccBigarrayInfo *src,
     OcamlccBigarrayRelease release, void *context)
 {
@@ -207,11 +217,7 @@ OcamlccBigarrayView *ocamlcc_bigarray_view_import(const OcamlccBigarrayInfo *src
    C_STUB-facing equivalent of Bigarray.create + blit). */
 int64_t ocamlcc_ba_uint8_copy(const void *data, uintnat len)
 {
-    ArcBigarrayBuffer *b = ba_backing();
-    b->owner = NULL;
-    b->bytes = len ? len : 1;
-    b->data = pal_page_alloc(b->bytes);
-    if (b->data == NULL) pal_abort();
+    ArcBigarrayBuffer *b = ba_allocate_backing(len);
     if (len) pal_memcpy(b->data, data, len);
     int64_t dims[1] = {(int64_t)len};
     /* kind 3 = int8_unsigned, layout 0 = C layout */
@@ -234,12 +240,7 @@ int64_t caml_ba_create(int64_t kind, int64_t layout, int64_t dimensions)
         count *= (size_t)dim;
         dims[i] = dim;
     }
-    ArcBigarrayBuffer *b = ba_backing();
-    b->owner = NULL;
-    b->bytes = count * ba_sizes[k];
-    if (b->bytes == 0) b->bytes = 1;
-    b->data = pal_page_alloc(b->bytes);
-    if (b->data == NULL) pal_abort();
+    ArcBigarrayBuffer *b = ba_allocate_backing(count * ba_sizes[k]);
     return (int64_t)(uintptr_t)ba_wrap(b, b->data, k, l, n, dims);
 }
 
@@ -319,198 +320,59 @@ static int64_t ba_set(int64_t v, int n, const int64_t *idx, int64_t value)
 }
 int64_t caml_ba_get_generic(int64_t a, int64_t idx) { return ba_get(a, arr_len_of(idx), (void *)(uintptr_t)idx); }
 int64_t caml_ba_set_generic(int64_t a, int64_t idx, int64_t v) { return ba_set(a, arr_len_of(idx), (void *)(uintptr_t)idx, v); }
-/* Internal typed ABI. The compiler proves the element kind. Use the same
- * index and exception conventions as the boxed get/set primitives. */
-double ocamlcc_ba_get_float64_1(int64_t value, int64_t index)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    size_t offset;
-    return ba_offset(a, 1, &index, &offset) ? ((const double *)a->data)[offset] : 0.0;
-}
+/* The compiler proves the element kind for scalar accesses. Both ABIs
+ * use ba_offset for indexing and exceptions, for each fixed rank. */
+#define BA_PARAMETERS_1 int64_t i
+#define BA_PARAMETERS_2 BA_PARAMETERS_1, int64_t j
+#define BA_PARAMETERS_3 BA_PARAMETERS_2, int64_t k
+#define BA_INDICES_1 {i}
+#define BA_INDICES_2 {i, j}
+#define BA_INDICES_3 {i, j, k}
 
-void ocamlcc_ba_set_float64_1(int64_t value, int64_t index, double x)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    size_t offset;
-    if (ba_offset(a, 1, &index, &offset)) ((double *)a->data)[offset] = x;
-}
+#define BA_SCALAR(rank, kind, abi, element) \
+    abi ocamlcc_ba_get_##kind##_##rank(int64_t value, BA_PARAMETERS_##rank) \
+    { \
+        ArcBigarray *a = (void *)(uintptr_t)value; \
+        const int64_t idx[] = BA_INDICES_##rank; \
+        size_t offset; \
+        return ba_offset(a, rank, idx, &offset) ? (abi)((const element *)a->data)[offset] : (abi)0; \
+    } \
+    void ocamlcc_ba_set_##kind##_##rank(int64_t value, BA_PARAMETERS_##rank, abi x) \
+    { \
+        ArcBigarray *a = (void *)(uintptr_t)value; \
+        const int64_t idx[] = BA_INDICES_##rank; \
+        size_t offset; \
+        if (ba_offset(a, rank, idx, &offset)) \
+            ((element *)a->data)[offset] = (element)x; \
+    }
 
-double ocamlcc_ba_get_float32_1(int64_t value, int64_t index)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    size_t offset;
-    return ba_offset(a, 1, &index, &offset) ? (double)((const float *)a->data)[offset] : 0.0;
-}
+#define BA_ACCESSORS(rank) \
+    BA_SCALAR(rank, float64, double, double) \
+    BA_SCALAR(rank, float32, double, float) \
+    BA_SCALAR(rank, int32, int32_t, int32_t) \
+    BA_SCALAR(rank, int64, int64_t, int64_t) \
+    int64_t caml_ba_get_##rank(int64_t a, BA_PARAMETERS_##rank) \
+    { \
+        const int64_t idx[] = BA_INDICES_##rank; \
+        return ba_get(a, rank, idx); \
+    } \
+    int64_t caml_ba_set_##rank(int64_t a, BA_PARAMETERS_##rank, int64_t v) \
+    { \
+        const int64_t idx[] = BA_INDICES_##rank; \
+        return ba_set(a, rank, idx, v); \
+    }
 
-void ocamlcc_ba_set_float32_1(int64_t value, int64_t index, double x)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    size_t offset;
-    if (ba_offset(a, 1, &index, &offset)) ((float *)a->data)[offset] = (float)x;
-}
-
-int32_t ocamlcc_ba_get_int32_1(int64_t value, int64_t index)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    size_t offset;
-    return ba_offset(a, 1, &index, &offset) ? ((const int32_t *)a->data)[offset] : 0;
-}
-
-void ocamlcc_ba_set_int32_1(int64_t value, int64_t index, int32_t x)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    size_t offset;
-    if (ba_offset(a, 1, &index, &offset)) ((int32_t *)a->data)[offset] = x;
-}
-
-int64_t ocamlcc_ba_get_int64_1(int64_t value, int64_t index)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    size_t offset;
-    return ba_offset(a, 1, &index, &offset) ? ((const int64_t *)a->data)[offset] : 0;
-}
-
-void ocamlcc_ba_set_int64_1(int64_t value, int64_t index, int64_t x)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    size_t offset;
-    if (ba_offset(a, 1, &index, &offset)) ((int64_t *)a->data)[offset] = x;
-}
-
-double ocamlcc_ba_get_float64_2(int64_t value, int64_t i, int64_t j)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[2] = {i, j};
-    size_t offset;
-    return ba_offset(a, 2, idx, &offset) ? ((const double *)a->data)[offset] : 0.0;
-}
-
-void ocamlcc_ba_set_float64_2(int64_t value, int64_t i, int64_t j, double x)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[2] = {i, j};
-    size_t offset;
-    if (ba_offset(a, 2, idx, &offset)) ((double *)a->data)[offset] = x;
-}
-
-double ocamlcc_ba_get_float32_2(int64_t value, int64_t i, int64_t j)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[2] = {i, j};
-    size_t offset;
-    return ba_offset(a, 2, idx, &offset) ? (double)((const float *)a->data)[offset] : 0.0;
-}
-
-void ocamlcc_ba_set_float32_2(int64_t value, int64_t i, int64_t j, double x)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[2] = {i, j};
-    size_t offset;
-    if (ba_offset(a, 2, idx, &offset)) ((float *)a->data)[offset] = (float)x;
-}
-
-int32_t ocamlcc_ba_get_int32_2(int64_t value, int64_t i, int64_t j)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[2] = {i, j};
-    size_t offset;
-    return ba_offset(a, 2, idx, &offset) ? ((const int32_t *)a->data)[offset] : 0;
-}
-
-void ocamlcc_ba_set_int32_2(int64_t value, int64_t i, int64_t j, int32_t x)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[2] = {i, j};
-    size_t offset;
-    if (ba_offset(a, 2, idx, &offset)) ((int32_t *)a->data)[offset] = x;
-}
-
-int64_t ocamlcc_ba_get_int64_2(int64_t value, int64_t i, int64_t j)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[2] = {i, j};
-    size_t offset;
-    return ba_offset(a, 2, idx, &offset) ? ((const int64_t *)a->data)[offset] : 0;
-}
-
-void ocamlcc_ba_set_int64_2(int64_t value, int64_t i, int64_t j, int64_t x)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[2] = {i, j};
-    size_t offset;
-    if (ba_offset(a, 2, idx, &offset)) ((int64_t *)a->data)[offset] = x;
-}
-
-double ocamlcc_ba_get_float64_3(int64_t value, int64_t i, int64_t j, int64_t k)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[3] = {i, j, k};
-    size_t offset;
-    return ba_offset(a, 3, idx, &offset) ? ((const double *)a->data)[offset] : 0.0;
-}
-
-void ocamlcc_ba_set_float64_3(int64_t value, int64_t i, int64_t j, int64_t k, double x)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[3] = {i, j, k};
-    size_t offset;
-    if (ba_offset(a, 3, idx, &offset)) ((double *)a->data)[offset] = x;
-}
-
-double ocamlcc_ba_get_float32_3(int64_t value, int64_t i, int64_t j, int64_t k)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[3] = {i, j, k};
-    size_t offset;
-    return ba_offset(a, 3, idx, &offset) ? (double)((const float *)a->data)[offset] : 0.0;
-}
-
-void ocamlcc_ba_set_float32_3(int64_t value, int64_t i, int64_t j, int64_t k, double x)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[3] = {i, j, k};
-    size_t offset;
-    if (ba_offset(a, 3, idx, &offset)) ((float *)a->data)[offset] = (float)x;
-}
-
-int32_t ocamlcc_ba_get_int32_3(int64_t value, int64_t i, int64_t j, int64_t k)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[3] = {i, j, k};
-    size_t offset;
-    return ba_offset(a, 3, idx, &offset) ? ((const int32_t *)a->data)[offset] : 0;
-}
-
-void ocamlcc_ba_set_int32_3(int64_t value, int64_t i, int64_t j, int64_t k, int32_t x)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[3] = {i, j, k};
-    size_t offset;
-    if (ba_offset(a, 3, idx, &offset)) ((int32_t *)a->data)[offset] = x;
-}
-
-int64_t ocamlcc_ba_get_int64_3(int64_t value, int64_t i, int64_t j, int64_t k)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[3] = {i, j, k};
-    size_t offset;
-    return ba_offset(a, 3, idx, &offset) ? ((const int64_t *)a->data)[offset] : 0;
-}
-
-void ocamlcc_ba_set_int64_3(int64_t value, int64_t i, int64_t j, int64_t k, int64_t x)
-{
-    ArcBigarray *a = (void *)(uintptr_t)value;
-    int64_t idx[3] = {i, j, k};
-    size_t offset;
-    if (ba_offset(a, 3, idx, &offset)) ((int64_t *)a->data)[offset] = x;
-}
-
-int64_t caml_ba_get_1(int64_t a, int64_t i) { return ba_get(a, 1, &i); }
-int64_t caml_ba_get_2(int64_t a, int64_t i, int64_t j) { int64_t idx[] = {i,j}; return ba_get(a, 2, idx); }
-int64_t caml_ba_get_3(int64_t a, int64_t i, int64_t j, int64_t k) { int64_t idx[] = {i,j,k}; return ba_get(a, 3, idx); }
-int64_t caml_ba_set_1(int64_t a, int64_t i, int64_t v) { return ba_set(a, 1, &i, v); }
-int64_t caml_ba_set_2(int64_t a, int64_t i, int64_t j, int64_t v) { int64_t idx[] = {i,j}; return ba_set(a, 2, idx, v); }
-int64_t caml_ba_set_3(int64_t a, int64_t i, int64_t j, int64_t k, int64_t v) { int64_t idx[] = {i,j,k}; return ba_set(a, 3, idx, v); }
+BA_ACCESSORS(1)
+BA_ACCESSORS(2)
+BA_ACCESSORS(3)
+#undef BA_ACCESSORS
+#undef BA_SCALAR
+#undef BA_PARAMETERS_1
+#undef BA_PARAMETERS_2
+#undef BA_PARAMETERS_3
+#undef BA_INDICES_1
+#undef BA_INDICES_2
+#undef BA_INDICES_3
 
 static uint8_t *bigstring_address(int64_t buffer, int64_t index,
                                   int64_t width, int64_t checked)
@@ -660,11 +522,7 @@ int64_t caml_ba_blit(int64_t src, int64_t dst)
     for (int i = 0; i < s->ndims; i++) if (s->dims[i] != d->dims[i])
         return ba_invalid("Bigarray.blit: dimension mismatch");
     size_t n = ba_count(s) * ba_sizes[s->kind];
-    if ((uintptr_t)d->data > (uintptr_t)s->data) {
-        for (size_t i = n; i > 0; i--) d->data[i - 1] = s->data[i - 1];
-    } else {
-        for (size_t i = 0; i < n; i++) d->data[i] = s->data[i];
-    }
+    if (n != 0) pal_memmove(d->data, s->data, n);
     return 1;
 }
 
@@ -751,11 +609,7 @@ int64_t ocamlcc_ba_info(int64_t ba_val)
 int64_t ocamlcc_ba_read_bytes(int64_t ba_val)
 {
     const ArcBigarray *a = (const ArcBigarray *)(uintptr_t)ba_val;
-    size_t n = ba_count(a) * (size_t)ba_sizes[a->kind];
-    char *buf = (char *)arc_alloc_bytes((uint64_t)n);
-    if (n > 0u)
-        pal_memcpy(buf, a->data, n);
-    return (int64_t)(uintptr_t)buf;
+    return copy_bytes(a->data, ba_count(a) * (size_t)ba_sizes[a->kind]);
 }
 
 int64_t ocamlcc_ba_of_bytes(int64_t kind_val, int64_t layout_val, int64_t dims_val, int64_t raw_val)
@@ -779,49 +633,43 @@ static int ba_channel_range(int64_t ba, int64_t offset, int64_t length)
 {
     ArcBigarray *a = (void *)(uintptr_t)ba;
     int64_t o = offset >> 1, n = length >> 1;
-    if (a->ndims != 1 || a->layout || ba_sizes[a->kind] != 1 || o < 0 || n < 0
-        || (uint64_t)o > ba_count(a) || (uint64_t)n > ba_count(a) - o) {
+    if (a->ndims != 1 || a->layout || ba_sizes[a->kind] != 1 ||
+        !slice_in_bounds(o, n, ba_count(a))) {
         ba_invalid("Bigarray channel I/O: invalid range"); return 0;
     }
     return 1;
 }
 
-int64_t ocamlcc_ba_to_bytes(int64_t ba_val, int64_t bofs_val,
-                            int64_t bytes_val, int64_t ofs_val, int64_t len_val)
+static int64_t ba_transfer_bytes(int64_t ba_val, int64_t bofs_val,
+                                 int64_t bytes_val, int64_t ofs_val, int64_t len_val,
+                                 bool to_bytes)
 {
     if (!ba_channel_range(ba_val, bofs_val, len_val))
         return 1;
     int64_t o = ofs_val >> 1, n = len_val >> 1;
     const ArcHeader *bh = (const ArcHeader *)(uintptr_t)bytes_val - 1;
-    if (o < 0 || n < 0 || (uint64_t)o > (uint64_t)bh->reserved ||
-        (uint64_t)n > (uint64_t)bh->reserved - (uint64_t)o) {
+    if (!slice_in_bounds(o, n, bh->reserved)) {
         ba_invalid("Bigarray channel I/O: invalid bytes range");
         return 1;
     }
     if (n > 0) {
         const ArcBigarray *a = (const ArcBigarray *)(uintptr_t)ba_val;
-        pal_memcpy((uint8_t *)(uintptr_t)bytes_val + o,
-                   (const uint8_t *)(uintptr_t)a->data + (bofs_val >> 1), (size_t)n);
+        uint8_t *bytes = (uint8_t *)(uintptr_t)bytes_val + o;
+        uint8_t *array = a->data + (bofs_val >> 1);
+        if (to_bytes)
+            pal_memcpy(bytes, array, (size_t)n);
+        else
+            pal_memcpy(array, bytes, (size_t)n);
     }
     return 1;
 }
 
-int64_t ocamlcc_ba_of_bytes_slice(int64_t ba_val, int64_t bofs_val,
-                                  int64_t bytes_val, int64_t ofs_val, int64_t len_val)
+int64_t ocamlcc_ba_to_bytes(int64_t ba, int64_t ba_ofs, int64_t bytes, int64_t ofs, int64_t len)
 {
-    if (!ba_channel_range(ba_val, bofs_val, len_val))
-        return 1;
-    int64_t o = ofs_val >> 1, n = len_val >> 1;
-    const ArcHeader *bh = (const ArcHeader *)(uintptr_t)bytes_val - 1;
-    if (o < 0 || n < 0 || (uint64_t)o > (uint64_t)bh->reserved ||
-        (uint64_t)n > (uint64_t)bh->reserved - (uint64_t)o) {
-        ba_invalid("Bigarray channel I/O: invalid bytes range");
-        return 1;
-    }
-    if (n > 0) {
-        const ArcBigarray *a = (const ArcBigarray *)(uintptr_t)ba_val;
-        pal_memcpy((uint8_t *)(uintptr_t)a->data + (bofs_val >> 1),
-                   (const uint8_t *)(uintptr_t)bytes_val + o, (size_t)n);
-    }
-    return 1;
+    return ba_transfer_bytes(ba, ba_ofs, bytes, ofs, len, true);
+}
+
+int64_t ocamlcc_ba_of_bytes_slice(int64_t ba, int64_t ba_ofs, int64_t bytes, int64_t ofs, int64_t len)
+{
+    return ba_transfer_bytes(ba, ba_ofs, bytes, ofs, len, false);
 }

@@ -1,21 +1,4 @@
-external raise : exn -> 'a = "%raise"
-external ignore : 'a -> unit = "%ignore"
-external ( = ) : 'a -> 'a -> bool = "%equal"
-external ( <> ) : 'a -> 'a -> bool = "%notequal"
-external ( == ) : 'a -> 'a -> bool = "%eq"
-external ( < ) : 'a -> 'a -> bool = "%lessthan"
-external ( > ) : 'a -> 'a -> bool = "%greaterthan"
-external ( <= ) : 'a -> 'a -> bool = "%lessequal"
-external ( >= ) : 'a -> 'a -> bool = "%greaterequal"
-external not : bool -> bool = "%boolnot"
-external ( && ) : bool -> bool -> bool = "%sequand"
-external ( || ) : bool -> bool -> bool = "%sequor"
-external ( + ) : int -> int -> int = "%addint"
-external ( - ) : int -> int -> int = "%subint"
-external ( * ) : int -> int -> int = "%mulint"
-external ( / ) : int -> int -> int = "%divint"
-
-external array_make : int -> 'a -> 'a array = "caml_array_make"
+open CamlinternalPrimitives
 
 type ('a, 'b) coro
 
@@ -38,9 +21,6 @@ external pipe : unit -> int * int = "ocamlcc_pipe"
 external fd_read : int -> bytes -> int -> int -> int = "ocamlcc_fd_read"
 external fd_write : int -> bytes -> int -> int -> int = "ocamlcc_fd_write"
 external fd_close : int -> unit = "ocamlcc_fd_close"
-
-external array_get : 'a array -> int -> 'a = "%array_unsafe_get"
-external array_set : 'a array -> int -> 'a -> unit = "%array_unsafe_set"
 
 module Deadline : sig
   type t
@@ -167,20 +147,22 @@ module Condition_key = struct
   let create () : t = array_make 1 ()
 end
 
-module Condition_wait = struct
-  module Progress = struct
-    type t = { mutable result : Wait_result.t option }
-  end
-
-  type t = {
-    key : Condition_key.t;
+module Wait = struct
+  type ('key, 'state) t = {
+    key : 'key;
     owner : Wait_owner.t;
     options : Wait_options.t;
-    progress : Progress.t;
+    mutable state : 'state;
   }
 
+  let create key owner options state = { key; owner; options; state }
+  let deadline entry = entry.options.deadline
   let cancellation entry = Wait_options.cancellation entry.options
   let expiry ~now entry = Wait_options.expiry ~now entry.options
+end
+
+module Condition_wait = struct
+  type t = (Condition_key.t, Wait_result.t option) Wait.t
 end
 
 module Registration = struct
@@ -188,48 +170,34 @@ module Registration = struct
     type t = Queued | Watching | Completed of Wait_result.t | Invalid_fd
   end
 
-  module Progress = struct
-    type t = { mutable state : State.t }
+  type request = { token : int; fd : int; direction : Direction.t }
+  type t = (request, State.t) Wait.t
 
-    let pending t =
-      match t.state with Queued | Watching -> true | Completed _ | Invalid_fd -> false
-  end
-
-  type t = {
-    token : int;
-    fd : int;
-    direction : Direction.t;
-    owner : Wait_owner.t;
-    options : Wait_options.t;
-    progress : Progress.t;
-  }
+  let pending (wait : t) =
+    match wait.state with Queued | Watching -> true | Completed _ | Invalid_fd -> false
 
   let batch_size = 64
 
-  let stage requests i wait =
+  let stage requests i (wait : t) =
+    let { token; fd; direction } = wait.key in
     let offset = i * 3 in
-    array_set requests offset wait.fd;
-    array_set requests (offset + 1) (Direction.events wait.direction);
-    array_set requests (offset + 2) wait.token;
-    wait.progress.state <- Watching
+    array_unsafe_set requests offset fd;
+    array_unsafe_set requests (offset + 1) (Direction.events direction);
+    array_unsafe_set requests (offset + 2) token;
+    wait.state <- Watching
 
-  let cancellation entry = Wait_options.cancellation entry.options
-
-  let expiry ~now entry =
-    match entry.progress.state with
-    | Watching -> Wait_options.expiry ~now entry.options
+  let expiry ~now (entry : t) =
+    match entry.state with
+    | Watching -> Wait.expiry ~now entry
     | _ -> None
 
-  let unregister wait =
-    match wait.progress.state with
-    | Watching -> raw_poller_unwatch wait.fd (Direction.events wait.direction) wait.token
+  let unregister (wait : t) =
+    match wait.state with
+    | Watching ->
+        let { fd; direction; token } = wait.key in
+        raw_poller_unwatch fd (Direction.events direction) token
     | Queued | Completed _ | Invalid_fd -> ()
 end
-
-let rec rev_append xs acc =
-  match xs with
-  | [] -> acc
-  | x :: tl -> rev_append tl (x :: acc)
 
 module Scheduler = struct
   type t = {
@@ -352,9 +320,8 @@ let next_deadline ?until (s : Scheduler.t) =
         earliest deadline_of next rest
   in
   let earliest_timer = earliest (fun (t : Timer.t) -> Some t.deadline) until s.timers in
-  let earliest_io =
-    earliest (fun (t : Registration.t) -> t.options.deadline) earliest_timer s.io_waiters in
-  earliest (fun (t : Condition_wait.t) -> t.options.deadline) earliest_io s.condition_waiters
+  let earliest_io = earliest Wait.deadline earliest_timer s.io_waiters in
+  earliest Wait.deadline earliest_io s.condition_waiters
 
 let next_timer_timeout_ms ?until s =
   match next_deadline ?until s with
@@ -364,19 +331,15 @@ let next_timer_timeout_ms ?until s =
 let rec remove_io_waiter tok acc (waits : Registration.t list) = match waits with
   | [] -> (None, acc)
   | e :: rest ->
-      if e.token = tok then (Some e, rev_append acc rest)
+      if e.key.token = tok then (Some e, rev_append acc rest)
       else remove_io_waiter tok (e :: acc) rest
 
 let wake_owner s = function
   | Wait_owner.Main -> ()
   | Task task -> Scheduler.push s task
 
-let complete_wait s (entry : Registration.t) state =
-  entry.progress.state <- state;
-  wake_owner s entry.owner
-
-let complete_condition s (entry : Condition_wait.t) result =
-  entry.progress.result <- Some result;
+let complete_wait s entry state =
+  entry.Wait.state <- state;
   wake_owner s entry.owner
 
 let drop_waiters decide resolve waits =
@@ -404,7 +367,7 @@ let drop_io (s : Scheduler.t) decide =
   | Some remaining -> s.io_waiters <- remaining; true
 
 let drop_conditions (s : Scheduler.t) decide =
-  match drop_waiters decide (complete_condition s) s.condition_waiters with
+  match drop_waiters decide (fun entry result -> complete_wait s entry (Some result)) s.condition_waiters with
   | None -> false
   | Some remaining -> s.condition_waiters <- remaining; true
 
@@ -414,7 +377,7 @@ let poll_watches (s : Scheduler.t) timeout_ms =
     | [] -> count, []
     | _ when count = Registration.batch_size -> count, queued
     | entry :: rest ->
-        match entry.progress.state with
+        match entry.state with
         | Queued ->
             Registration.stage s.watch_buf count entry;
             stage (count + 1) rest
@@ -433,8 +396,8 @@ let poll_watches (s : Scheduler.t) timeout_ms =
 let sched_poll (s : Scheduler.t) timeout_ms =
   s.steps_since_poll <- 0;
   drain_timers s;
-  let removed_io = drop_io s Registration.cancellation in
-  let removed_conditions = drop_conditions s Condition_wait.cancellation in
+  let removed_io = drop_io s Wait.cancellation in
+  let removed_conditions = drop_conditions s Wait.cancellation in
   let removed = removed_io || removed_conditions in
   let timeout_ms = if removed || Scheduler.has_ready s then 0 else timeout_ms in
   let n = poll_watches s timeout_ms in
@@ -455,7 +418,7 @@ let sched_poll (s : Scheduler.t) timeout_ms =
     | _ ->
         let now = raw_monotonic_ns () in
         let io = drop_io s (Registration.expiry ~now) in
-        let conditions = drop_conditions s (Condition_wait.expiry ~now) in
+        let conditions = drop_conditions s (Wait.expiry ~now) in
         io || conditions in
   drain_timers s;
   removed || n > 0 || expired
@@ -514,20 +477,42 @@ let spawn (fn : unit -> 'a) : 'a t =
   Scheduler.push s task.handle;
   task
 
+let wait_owner (s : Scheduler.t) =
+  match s.active with
+  | Some task -> Wait_owner.Task task
+  | None when raw_is_main () -> Wait_owner.Main
+  | None -> Scheduler.release_if_idle s; raise_invalid ()
+
+let wait_main ?until ?(on_idle = fun () -> ()) s pending =
+  while pending () do
+    if not (sched_step ?until s) then on_idle ()
+  done
+
+let park_waiter ?until ?on_idle s owner command pending =
+  match owner with
+  | Wait_owner.Task _ -> ignore (raw_suspend command)
+  | Main ->
+      wait_main ?until ?on_idle s pending;
+      Scheduler.release_if_idle s
+
+let begin_wait ~invalid_timeout timeout_ms cancel register =
+  raw_can_yield ();
+  let options = Wait_options.create ~invalid_timeout timeout_ms cancel in
+  let s = Scheduler.current () in
+  let owner = wait_owner s in
+  match Wait_options.cancellation options with
+  | Some result -> Scheduler.release_if_idle s; result
+  | None -> register s owner options
+
 let yield () =
   raw_can_yield ();
   let s = Scheduler.current () in
-  match s.active with
-  | Some _ -> ignore (raw_suspend Command.Yield)
-  | None ->
-      if not (raw_is_main ()) then begin
-        Scheduler.release_if_idle s;
-        raise_invalid ()
-      end else begin
-        ignore (sched_poll s 0);
-        ignore (run_one_ready s);
-        Scheduler.release_if_idle s
-      end
+  match wait_owner s with
+  | Wait_owner.Task _ -> ignore (raw_suspend Command.Yield)
+  | Main ->
+      ignore (sched_poll s 0);
+      ignore (run_one_ready s);
+      Scheduler.release_if_idle s
 
 let sleep_ms ms =
   raw_can_yield ();
@@ -535,61 +520,25 @@ let sleep_ms ms =
   else
     let s = Scheduler.current () in
     let deadline = Deadline.after_ms ms in
-    match s.active with
-    | Some _ -> ignore (raw_suspend (Command.Sleep deadline))
-    | None ->
-        if not (raw_is_main ()) then begin
-          Scheduler.release_if_idle s;
-          raise_invalid ()
-        end else begin
-          let rec loop () =
-            if not (Deadline.reached ~now:(raw_monotonic_ns ()) deadline) then begin
-              ignore (sched_step ~until:deadline s);
-              loop ()
-            end
-          in
-          loop ();
-          Scheduler.release_if_idle s
-        end
-
-let wait_owner (s : Scheduler.t) =
-  match s.active with
-  | Some task -> Wait_owner.Task task
-  | None when raw_is_main () -> Wait_owner.Main
-  | None -> Scheduler.release_if_idle s; raise_invalid ()
+    park_waiter ~until:deadline s (wait_owner s) (Command.Sleep deadline)
+      (fun () -> not (Deadline.reached ~now:(raw_monotonic_ns ()) deadline))
 
 let fd_wait ?timeout_ms ?cancel fd direction =
-  raw_can_yield ();
-  let options = Wait_options.create ~invalid_timeout:"Fiber.fd_wait: negative timeout"
-      timeout_ms cancel in
-  let s = Scheduler.current () in
-  let owner = wait_owner s in
-  if Wait_options.cancellation options <> None then begin
-    Scheduler.release_if_idle s;
-    Wait_result.Cancelled
-  end else begin
-    if fd < 0 || fd > 0x7fffffff then begin
-      Scheduler.release_if_idle s;
-      raise_invalid ()
-    end;
-    let tok = s.next_tok in
-    s.next_tok <- tok + 1;
-    let progress : Registration.Progress.t = { state = Queued } in
-    let wait : Registration.t =
-      { token = tok; fd; direction; owner; options; progress } in
-    s.io_waiters <- wait :: s.io_waiters;
-    s.queued_watches <- wait :: s.queued_watches;
-    (match owner with
-     | Task _ -> ignore (raw_suspend Command.Wait_fd)
-     | Main ->
-         while Registration.Progress.pending progress do
-           ignore (sched_step s)
-         done;
-         Scheduler.release_if_idle s);
-    match progress.state with
-    | Completed result -> result
-    | Invalid_fd | Queued | Watching -> raise_invalid ()
-  end
+  begin_wait ~invalid_timeout:"Fiber.fd_wait: negative timeout" timeout_ms cancel
+    (fun s owner options ->
+      if fd < 0 || fd > 0x7fffffff then begin
+        Scheduler.release_if_idle s;
+        raise_invalid ()
+      end;
+      let tok = s.next_tok in
+      s.next_tok <- tok + 1;
+      let wait = Wait.create { Registration.token = tok; fd; direction } owner options Registration.State.Queued in
+      s.io_waiters <- wait :: s.io_waiters;
+      s.queued_watches <- wait :: s.queued_watches;
+      park_waiter s owner Command.Wait_fd (fun () -> Registration.pending wait);
+      match wait.state with
+      | Completed result -> result
+      | Invalid_fd | Queued | Watching -> raise_invalid ())
 
 let fd_wait_read fd = ignore (fd_wait fd Direction.Read)
 let fd_wait_write fd = ignore (fd_wait fd Direction.Write)
@@ -600,31 +549,18 @@ module Condition = struct
   let create = Condition_key.create
 
   let wait ?timeout_ms ?cancel key =
-    raw_can_yield ();
-    let options =
-      Wait_options.create ~invalid_timeout:"Fiber.Condition.wait: negative timeout"
-        timeout_ms cancel in
-    let s = Scheduler.current () in
-    let owner = wait_owner s in
-    match Wait_options.cancellation options with
-    | Some result -> Scheduler.release_if_idle s; result
-    | None ->
-        let progress : Condition_wait.Progress.t = { result = None } in
-        let entry : Condition_wait.t = { key; owner; options; progress } in
+    begin_wait ~invalid_timeout:"Fiber.Condition.wait: negative timeout" timeout_ms cancel
+      (fun s owner options ->
+        let entry = Wait.create key owner options None in
         s.condition_waiters <- entry :: s.condition_waiters;
-        (match owner with
-         | Task _ -> ignore (raw_suspend Command.Park)
-         | Main ->
-             while progress.result = None do
-               if not (sched_step s) then begin
-                 ignore (drop_conditions s (fun entry ->
-                   if entry.progress == progress then Some Wait_result.Cancelled else None));
-                 Scheduler.release_if_idle s;
-                 raise_invalid ()
-               end
-             done;
-             Scheduler.release_if_idle s);
-        match progress.result with Some result -> result | None -> raise_invalid ()
+        let on_idle () =
+          ignore (drop_conditions s (fun candidate ->
+            if candidate == entry then Some Wait_result.Cancelled else None));
+          Scheduler.release_if_idle s;
+          raise_invalid ()
+        in
+        park_waiter ~on_idle s owner Command.Park (fun () -> entry.state = None);
+        match entry.state with Some result -> result | None -> raise_invalid ())
 
   let notify ~all key =
     match Scheduler.existing () with
@@ -632,7 +568,7 @@ module Condition = struct
     | Some s ->
         let matches (entry : Condition_wait.t) = entry.key == key in
         ignore (drop_conditions s (fun entry ->
-          if matches entry then Condition_wait.cancellation entry else None));
+          if matches entry then Wait.cancellation entry else None));
         if all then
           ignore (drop_conditions s (fun entry ->
             if matches entry then Some Wait_result.Ready else None))
@@ -657,8 +593,8 @@ let await (target : 'a t) : 'a =
   let s = Scheduler.current () in
   (match Task.outcome target with
    | Pending -> (
-       match s.active with
-       | Some cur ->
+       match wait_owner s with
+       | Wait_owner.Task cur ->
            let handle = target.handle in
            if handle == cur then raise_invalid ();
            let rec has_cycle (waiting : Task.Handle.t option) = match waiting with
@@ -669,18 +605,9 @@ let await (target : 'a t) : 'a =
            cur.awaiting <- Some handle;
            handle.waiters <- cur :: handle.waiters;
            ignore (raw_suspend Command.Park)
-       | None ->
-           if not (raw_is_main ()) then begin
-             Scheduler.release_if_idle s;
-             raise_invalid ()
-           end else begin
-             while Task.is_pending target do
-               if not (sched_step s) then begin
-                 Scheduler.release_if_idle s;
-                 raise_invalid ()
-               end
-             done
-           end)
+       | Main ->
+           let on_idle () = Scheduler.release_if_idle s; raise_invalid () in
+           wait_main ~on_idle s (fun () -> Task.is_pending target))
    | Returned _ | Raised _ -> ());
   Scheduler.release_if_idle s;
   match Task.outcome target with

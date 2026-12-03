@@ -1,40 +1,35 @@
 open Sys_util
 open Result_syntax
 
-type mode = Static | Executable | Shared of string list option
-
-module Request = struct
-  type t = {
-    mode : mode;
-    target : Target.t;
-    toolchain : Target.Toolchain.t;
-    work_dir : string;
-    output : string;
-    user_objects : string list;
-    internal_objects : string list;
-    extra_ldflags : string list;
-    verbose : bool;
-  }
-end
+include Native_build_types.Link
 
 let compile_source ~verbose (tc : Target.Toolchain.t) extra_flags src obj =
   let args = tc.cc_base_args @ extra_flags @ ["-c"; src; "-o"; obj] in
   run_cmd ~verbose tc.cc_prog args
 
-let compile_many ~verbose ~work_dir toolchain flags sources =
-  let rec compile objects index = function
-    | [] -> Ok (List.rev objects)
-    | source :: rest ->
+let emit_assembly ~verbose ?(trace_embedded = false) ~qbe (target : Target.t) ~ssa ~asm =
+  match qbe with
+  | Some program -> run_cmd ~verbose ~stdout_file:asm program ["-t"; target.qbe_target; ssa]
+  | None ->
+      if verbose && trace_embedded then
+        Printf.eprintf "+ [qbe-embed] -t %s %s > %s\n%!" target.qbe_target ssa asm;
+      Qbe_embed.compile ~target:target.qbe_target ~ssa_path:ssa ~asm_path:asm
+
+let compile_many ?(run = Result_list.map (fun task -> task ()))
+    ~verbose ~work_dir toolchain flags sources =
+  let tasks = List.mapi (fun index source () ->
         let base = Filename.chop_extension (Filename.basename source) in
         let object_file = Filename.concat work_dir (Printf.sprintf "u_%d_%s.o" index base) in
-        let* () = compile_source ~verbose toolchain flags source object_file in
-        compile (object_file :: objects) (index + 1) rest
-  in
-  compile [] 0 sources
+        let+ () = compile_source ~verbose toolchain flags source object_file in
+        object_file) sources in
+  run tasks
 
-let archive ~verbose (tc : Target.Toolchain.t) output objects =
-  if Sys.file_exists output then Sys.remove output;
+let update_archive ~verbose (tc : Target.Toolchain.t) output objects =
   run_cmd ~verbose tc.ar_prog (["rcs"; output] @ objects)
+
+let archive ~verbose tc output objects =
+  if Sys.file_exists output then Sys.remove output;
+  update_archive ~verbose tc output objects
 
 let write_lines path lines = write_file path (String.concat "\n" lines ^ "\n")
 
@@ -101,7 +96,7 @@ let link (request : Request.t) =
       link_c_driver ["-shared"] objects flags
 
 module Xcframework_slice = struct
-  type t = { library : string; headers : string option }
+  include Native_build_types.Xcframework_slice
 
   let arguments {library; headers} =
     ["-library"; library] @ Option.fold ~none:[] ~some:(fun dir -> ["-headers"; dir]) headers

@@ -2,14 +2,7 @@
  * fiber.c — Wren-style stackful coroutine context, shadow stack, and minimal
  * PAL TLS/poller bridge (scheduler, timers & fd waiters live in Stdlib__fiber).
  */
-#include "fiber.h"
-
-#include "arc.h"
-
-#ifndef OCAMLCC_SINGLE_THREAD_RC
-#include <pthread.h>
-#endif
-#include <stdbool.h>
+#include "arc_internal.h"
 #include <stdlib.h>
 
 #define FIBER_GUARD_BYTES (16u * 1024u)
@@ -48,44 +41,37 @@ static pthread_key_t  g_fiber_tls_key;
 static int            g_fiber_tls_key_ok = 0;
 #endif
 
+static int64_t take_value(int64_t *slot)
+{
+    int64_t value = *slot;
+    *slot = 0;
+    return value;
+}
+
 static void fiber_drain_reuse(Fiber *f)
 {
-    if (f->reuse_base != NULL) {
-        while (f->reuse_sp > f->reuse_base)
-            arc_free_reuse(*--f->reuse_sp);
+    if (f->reuse.base != NULL)
+        while (f->reuse.next > f->reuse.base)
+            arc_free_reuse((void *)(uintptr_t)*--f->reuse.next);
+}
+
+static void free_shadow_stack(FiberShadowStack *stack)
+{
+    if (stack->base != NULL) {
+        size_t bytes = (size_t)(stack->end - stack->base) * sizeof(*stack->base);
+        pal_page_free(stack->base, bytes);
+        *stack = (FiberShadowStack){0};
     }
-}
-
-static void fiber_free_reuse_buffer(Fiber *f)
-{
-    if (f->reuse_base == NULL)
-        return;
-    size_t bytes = (size_t)(f->reuse_end - f->reuse_base) * sizeof(*f->reuse_base);
-    pal_page_free(f->reuse_base, bytes);
-    f->reuse_base = NULL;
-    f->reuse_sp = NULL;
-    f->reuse_end = NULL;
-}
-
-static void fiber_free_shadow_buffer(Fiber *f)
-{
-    if (f->shadow_base == NULL)
-        return;
-    size_t bytes = (size_t)(f->shadow_end - f->shadow_base) * sizeof(*f->shadow_base);
-    pal_page_free(f->shadow_base, bytes);
-    f->shadow_base = NULL;
-    f->shadow_sp = NULL;
-    f->shadow_end = NULL;
 }
 
 static void fiber_free_buffers(Fiber *f)
 {
     fiber_drain_reuse(f);
-    fiber_free_reuse_buffer(f);
-    if (f->shadow_base != NULL) {
-        while (f->shadow_sp > f->shadow_base)
-            arc_release_val((int64_t)*--f->shadow_sp);
-        fiber_free_shadow_buffer(f);
+    free_shadow_stack(&f->reuse);
+    if (f->values.base != NULL) {
+        while (f->values.next > f->values.base)
+            arc_release_val((int64_t)*--f->values.next);
+        free_shadow_stack(&f->values);
     }
 }
 
@@ -95,8 +81,7 @@ static void fiber_tls_cleanup(void *arg)
     FiberThreadState *s = (FiberThreadState *)arg;
     if (s == NULL)
         return;
-    int64_t sv = s->sched_val;
-    s->sched_val = 0;
+    int64_t sv = take_value(&s->sched_val);
     int entered = arc_mutator_enter();
     fiber_free_buffers(&s->main_fiber);
     /* Detach TLS pointers and release OCaml scheduler state afterwards so any
@@ -149,60 +134,39 @@ Fiber *arc_fiber_current(void)
     return current_fiber;
 }
 
-static inline int64_t tag_int(int64_t n)
+static void reserve_shadow_stack(FiberShadowStack *stack, size_t extra)
 {
-    return (int64_t)(((uint64_t)n << 1) | 1ull);
-}
-
-static void *grow_shadow(void *base, size_t used, size_t *capacity,
-                         size_t extra, size_t stride)
-{
-    size_t max_slots = SIZE_MAX / stride;
+    size_t used = 0, capacity = 0;
+    if (stack->base != NULL) {
+        if (extra <= (size_t)(stack->end - stack->next))
+            return;
+        used = (size_t)(stack->next - stack->base);
+        capacity = (size_t)(stack->end - stack->base);
+    }
+    const size_t stride = sizeof(*stack->base);
+    const size_t max_slots = SIZE_MAX / stride;
     if (extra > max_slots - used)
         pal_abort();
     size_t needed = used + extra;
-    size_t slots = *capacity == 0 ? SHADOW_INIT_BYTES / stride : *capacity;
+    size_t slots = capacity == 0 ? SHADOW_INIT_BYTES / stride : capacity;
     while (slots < needed)
         slots = slots <= max_slots / 2 ? slots * 2 : needed;
-    void *buffer = pal_page_alloc(slots * stride);
+    uint64_t *buffer = pal_page_alloc(slots * stride);
     if (buffer == NULL)
         pal_abort();
-    if (base != NULL) {
-        pal_memcpy(buffer, base, used * stride);
-        pal_page_free(base, *capacity * stride);
+    if (stack->base != NULL) {
+        pal_memcpy(buffer, stack->base, used * stride);
+        pal_page_free(stack->base, capacity * stride);
     }
-    *capacity = slots;
-    return buffer;
+    *stack = (FiberShadowStack){.base = buffer, .next = buffer + used, .end = buffer + slots};
 }
 
-static void reserve_values(Fiber *f, size_t n)
+static inline uint64_t *push_shadow_slots(FiberShadowStack *stack, size_t count)
 {
-    if (f->shadow_base != NULL && n <= (size_t)(f->shadow_end - f->shadow_sp))
-        return;
-    size_t used = 0, capacity = 0;
-    if (f->shadow_base != NULL) {
-        used = (size_t)(f->shadow_sp - f->shadow_base);
-        capacity = (size_t)(f->shadow_end - f->shadow_base);
-    }
-    f->shadow_base = grow_shadow(f->shadow_base, used, &capacity, n,
-                                 sizeof(*f->shadow_base));
-    f->shadow_sp = f->shadow_base + used;
-    f->shadow_end = f->shadow_base + capacity;
-}
-
-static void reserve_reuse(Fiber *f, size_t n)
-{
-    if (f->reuse_base != NULL && n <= (size_t)(f->reuse_end - f->reuse_sp))
-        return;
-    size_t used = 0, capacity = 0;
-    if (f->reuse_base != NULL) {
-        used = (size_t)(f->reuse_sp - f->reuse_base);
-        capacity = (size_t)(f->reuse_end - f->reuse_base);
-    }
-    f->reuse_base = grow_shadow(f->reuse_base, used, &capacity, n,
-                               sizeof(*f->reuse_base));
-    f->reuse_sp = f->reuse_base + used;
-    f->reuse_end = f->reuse_base + capacity;
+    reserve_shadow_stack(stack, count);
+    uint64_t *slots = stack->next;
+    stack->next += count;
+    return slots;
 }
 
 static inline Fiber *shadow_fiber(void)
@@ -213,52 +177,33 @@ static inline Fiber *shadow_fiber(void)
     return cur != NULL && cur->c_stack != NULL ? cur : NULL;
 }
 
-static inline uint64_t *push_value_slots(size_t count)
+static inline void push_values(Fiber *cur, const int64_t *roots, size_t count)
 {
-    Fiber *cur = shadow_fiber();
-    if (cur == NULL)
-        return NULL;
-    reserve_values(cur, count);
-    uint64_t *slots = cur->shadow_sp;
-    cur->shadow_sp += count;
-    return slots;
+    if (cur != NULL && count > 0) {
+        uint64_t *slots = push_shadow_slots(&cur->values, count);
+        for (size_t i = 0; i < count; i++)
+            slots[i] = (uint64_t)roots[i];
+    }
 }
 
 void arc_fiber_push(int64_t val)
 {
-    uint64_t *slots = push_value_slots(1);
-    if (slots != NULL)
-        slots[0] = (uint64_t)val;
+    push_values(shadow_fiber(), &val, 1);
 }
 
 void arc_fiber_push2(int64_t a, int64_t b)
 {
-    uint64_t *slots = push_value_slots(2);
-    if (slots == NULL)
-        return;
-    slots[0] = (uint64_t)a;
-    slots[1] = (uint64_t)b;
+    push_values(shadow_fiber(), (const int64_t[]){a, b}, 2);
 }
 
 void arc_fiber_push3(int64_t a, int64_t b, int64_t c)
 {
-    uint64_t *slots = push_value_slots(3);
-    if (slots == NULL)
-        return;
-    slots[0] = (uint64_t)a;
-    slots[1] = (uint64_t)b;
-    slots[2] = (uint64_t)c;
+    push_values(shadow_fiber(), (const int64_t[]){a, b, c}, 3);
 }
 
 void arc_fiber_push4(int64_t a, int64_t b, int64_t c, int64_t d)
 {
-    uint64_t *slots = push_value_slots(4);
-    if (slots == NULL)
-        return;
-    slots[0] = (uint64_t)a;
-    slots[1] = (uint64_t)b;
-    slots[2] = (uint64_t)c;
-    slots[3] = (uint64_t)d;
+    push_values(shadow_fiber(), (const int64_t[]){a, b, c, d}, 4);
 }
 
 void arc_fiber_push_reuse(void *tok)
@@ -266,8 +211,7 @@ void arc_fiber_push_reuse(void *tok)
     Fiber *cur = shadow_fiber();
     if (cur == NULL)
         return;
-    reserve_reuse(cur, 1);
-    *cur->reuse_sp++ = tok;
+    *push_shadow_slots(&cur->reuse, 1) = (uint64_t)(uintptr_t)tok;
 }
 
 void arc_fiber_push_batch(const int64_t *roots, size_t values, size_t tokens)
@@ -277,35 +221,28 @@ void arc_fiber_push_batch(const int64_t *roots, size_t values, size_t tokens)
     Fiber *cur = shadow_fiber();
     if (cur == NULL)
         return;
-    if (values > 0) {
-        reserve_values(cur, values);
-        for (size_t i = 0; i < values; i++)
-            cur->shadow_sp[i] = (uint64_t)roots[i];
-        cur->shadow_sp += values;
-    }
+    push_values(cur, roots, values);
     if (tokens > 0) {
-        reserve_reuse(cur, tokens);
+        uint64_t *slots = push_shadow_slots(&cur->reuse, tokens);
         for (size_t i = 0; i < tokens; i++)
-            cur->reuse_sp[i] = (void *)(uintptr_t)roots[values + i];
-        cur->reuse_sp += tokens;
+            slots[i] = (uint64_t)(uintptr_t)roots[values + i];
     }
+}
+
+static inline void pop_shadow_slots(FiberShadowStack *stack, size_t count)
+{
+    if (count == 0)
+        return;
+    if (stack->base == NULL || (size_t)(stack->next - stack->base) < count)
+        pal_abort();
+    stack->next -= count;
 }
 
 static inline void pop_shadow(Fiber *cur, size_t values, size_t tokens)
 {
-    if (cur == NULL)
-        return;
-    if (values > 0) {
-        if (cur->shadow_base == NULL ||
-            (size_t)(cur->shadow_sp - cur->shadow_base) < values)
-            pal_abort();
-        cur->shadow_sp -= values;
-    }
-    if (tokens > 0) {
-        if (cur->reuse_base == NULL ||
-            (size_t)(cur->reuse_sp - cur->reuse_base) < tokens)
-            pal_abort();
-        cur->reuse_sp -= tokens;
+    if (cur != NULL) {
+        pop_shadow_slots(&cur->values, values);
+        pop_shadow_slots(&cur->reuse, tokens);
     }
 }
 
@@ -350,8 +287,8 @@ static void fiber_visit_fields(Fiber *f, FiberValueVisitor visit, void *ctx,
 
 static void fiber_visit_shadow(const Fiber *f, FiberValueVisitor visit, void *ctx)
 {
-    if (f->shadow_base != NULL) {
-        for (const uint64_t *p = f->shadow_base; p < f->shadow_sp; p++)
+    if (f->values.base != NULL) {
+        for (const uint64_t *p = f->values.base; p < f->values.next; p++)
             visit((int64_t)*p, ctx);
     }
 }
@@ -377,8 +314,8 @@ void fiber_collect_dead(Fiber *f, FiberValueVisitor record, void *ctx)
     fiber_drain_reuse(f);
     fiber_visit_shadow(f, record, ctx);
     fiber_visit_fields(f, record, ctx, true);
-    fiber_free_shadow_buffer(f);
-    fiber_free_reuse_buffer(f);
+    free_shadow_stack(&f->values);
+    free_shadow_stack(&f->reuse);
     fiber_finish_destroy(f);
 }
 
@@ -421,10 +358,8 @@ static int ensure_poller(void)
 static void __attribute__((noreturn)) fiber_trampoline(void)
 {
     Fiber *self = arc_fiber_current();
-    int64_t clos = self->entry_closure;
-    int64_t arg = self->result;
-    self->result = 0;
-    self->entry_closure = 0;
+    int64_t arg = take_value(&self->result);
+    int64_t clos = take_value(&self->entry_closure);
 
     int64_t res = ocamlcc_apply1_raw(clos, arg);
 
@@ -459,7 +394,7 @@ int64_t ocamlcc_fiber_create(int64_t closure)
     pal_memset(f, 0, sizeof(*f));
     f->c_stack = cstack;
     f->c_stack_bytes = total_bytes;
-    reserve_values(f, 1);
+    reserve_shadow_stack(&f->values, 1);
     arc_retain_val(closure);
     f->entry_closure = closure;
     f->state = FIBER_SUSPENDED;
@@ -486,8 +421,7 @@ static int64_t fiber_resume_owned(Fiber *f, int64_t send_val)
     fiber_swap_to(f);
 
     if (f->pending_exn != 0) {
-        int64_t ex = f->pending_exn;
-        f->pending_exn = 0;
+        int64_t ex = take_value(&f->pending_exn);
         if (f->result != 0) {
             arc_release_val(f->result);
             f->result = 0;
@@ -497,8 +431,7 @@ static int64_t fiber_resume_owned(Fiber *f, int64_t send_val)
         return 1;
     }
 
-    int64_t out = f->result;
-    f->result = 0;
+    int64_t out = take_value(&f->result);
     arc_release(f);
     return out;
 }
@@ -536,9 +469,7 @@ static int64_t fiber_suspend_owned(Fiber *cur, int64_t send_val,
     cur->caller = NULL;
     fiber_swap_to(target);
 
-    int64_t in = cur->result;
-    cur->result = 0;
-    return in;
+    return take_value(&cur->result);
 }
 
 int64_t ocamlcc_fiber_suspend(int64_t send_val)
@@ -581,10 +512,8 @@ int64_t ocamlcc_fiber_is_main(int64_t unit)
 int64_t ocamlcc_fiber_can_yield(int64_t unit)
 {
     (void)unit;
-    if (finalizer_owns_current_fiber()) {
+    if (finalizer_owns_current_fiber())
         ocamlcc_fiber_raise_invalid();
-        return 1;
-    }
     return 1;
 }
 
@@ -902,36 +831,25 @@ int64_t ocamlcc_pipe(int64_t unit)
     return (int64_t)(uintptr_t)blk;
 }
 
-int64_t ocamlcc_fd_read(int64_t fd_val, int64_t bytes_val,
-                        int64_t off_val, int64_t len_val)
+static int64_t fd_transfer(int64_t fd_val, int64_t bytes_val,
+                           int64_t off_val, int64_t len_val, bool writing)
 {
     int fd = (int)(fd_val >> 1);
-    int64_t off = off_val >> 1;
-    int64_t len = len_val >> 1;
-    ArcHeader *hdr = (ArcHeader *)(uintptr_t)bytes_val - 1;
-    if (off < 0 || len < 0 ||
-        (uint64_t)off + (uint64_t)len > (uint64_t)hdr->reserved) {
-        ocamlcc_raise_invalid_arg_oob();
+    size_t len;
+    uint8_t *buf = checked_bytes_slice(bytes_val, off_val, len_val, &len);
+    if (buf == NULL)
         return 1;
-    }
-    char *buf = (char *)(uintptr_t)bytes_val + off;
-    return tag_int(pal_fd_read(fd, buf, (size_t)len));
+    return tag_int(writing ? pal_fd_write(fd, buf, len) : pal_fd_read(fd, buf, len));
 }
 
-int64_t ocamlcc_fd_write(int64_t fd_val, int64_t bytes_val,
-                         int64_t off_val, int64_t len_val)
+int64_t ocamlcc_fd_read(int64_t fd, int64_t bytes, int64_t ofs, int64_t len)
 {
-    int fd = (int)(fd_val >> 1);
-    int64_t off = off_val >> 1;
-    int64_t len = len_val >> 1;
-    ArcHeader *hdr = (ArcHeader *)(uintptr_t)bytes_val - 1;
-    if (off < 0 || len < 0 ||
-        (uint64_t)off + (uint64_t)len > (uint64_t)hdr->reserved) {
-        ocamlcc_raise_invalid_arg_oob();
-        return 1;
-    }
-    const char *buf = (const char *)(uintptr_t)bytes_val + off;
-    return tag_int(pal_fd_write(fd, buf, (size_t)len));
+    return fd_transfer(fd, bytes, ofs, len, false);
+}
+
+int64_t ocamlcc_fd_write(int64_t fd, int64_t bytes, int64_t ofs, int64_t len)
+{
+    return fd_transfer(fd, bytes, ofs, len, true);
 }
 
 int64_t ocamlcc_fd_close(int64_t fd_val)

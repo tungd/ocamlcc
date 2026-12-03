@@ -7,15 +7,11 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <limits.h>
-#include <math.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -117,135 +113,6 @@ int ocamlcc_parse_double(const char *s, size_t len, double *out)
     return 1;
 }
 
-double ocamlcc_c_sqrt(double d) { return sqrt(d); }
-double ocamlcc_c_floor(double d) { return floor(d); }
-double ocamlcc_c_ceil(double d) { return ceil(d); }
-double ocamlcc_c_fmod(double a, double b) { return fmod(a, b); }
-double ocamlcc_c_copysign(double a, double b) { return copysign(a, b); }
-int    ocamlcc_c_fpclassify(double d)
-{
-    switch (fpclassify(d)) {
-    case FP_NORMAL:    return 0;
-    case FP_SUBNORMAL: return 1;
-    case FP_ZERO:      return 2;
-    case FP_INFINITE:  return 3;
-    default:           return 4; /* FP_NAN */
-    }
-}
-
-/* open_flag bitmasks passed from runtime/primitives.c:
- * 0x01=RD, 0x02=WR, 0x04=APPEND, 0x08=CREAT, 0x10=TRUNC, 0x20=EXCL, 0x40=NONBLOCK */
-int ocamlcc_c_sys_open(const char *path, int flags_mask, int perm, int *err_out)
-{
-    int oflags = 0;
-    if ((flags_mask & 0x03) == 0x03)
-        oflags |= O_RDWR;
-    else if (flags_mask & 0x02)
-        oflags |= O_WRONLY;
-    else
-        oflags |= O_RDONLY;
-    if (flags_mask & 0x04) oflags |= O_APPEND;
-    if (flags_mask & 0x08) oflags |= O_CREAT;
-    if (flags_mask & 0x10) oflags |= O_TRUNC;
-    if (flags_mask & 0x20) oflags |= O_EXCL;
-    if (flags_mask & 0x40) oflags |= O_NONBLOCK;
-    int fd;
-    do {
-        fd = open(path, oflags, (mode_t)perm);
-    } while (fd < 0 && errno == EINTR);
-    if (fd < 0) {
-        *err_out = errno;
-        return -1;
-    }
-    *err_out = 0;
-    return fd;
-}
-
-int64_t ocamlcc_c_fd_read_raw(int fd, void *buf, size_t len, int *err_out)
-{
-    if (len == 0) {
-        *err_out = 0;
-        return 0;
-    }
-    ssize_t r;
-    do {
-        r = read(fd, buf, len);
-    } while (r < 0 && errno == EINTR);
-    if (r < 0) {
-        *err_out = errno;
-        return -1;
-    }
-    *err_out = 0;
-    return (int64_t)r;
-}
-
-int ocamlcc_c_fd_write_all(int fd, const void *buf, size_t len, int *err_out)
-{
-    const uint8_t *p = (const uint8_t *)buf;
-    size_t rem = len;
-    while (rem > 0) {
-        ssize_t w = write(fd, p, rem);
-        if (w < 0) {
-            if (errno == EINTR)
-                continue;
-            *err_out = errno;
-            return -1;
-        }
-        p += (size_t)w;
-        rem -= (size_t)w;
-    }
-    *err_out = 0;
-    return 0;
-}
-
-int ocamlcc_c_fd_lseek(int fd, int64_t off, int whence, int64_t *pos_out, int *err_out)
-{
-    int w = (whence == 1) ? SEEK_CUR : (whence == 2 ? SEEK_END : SEEK_SET);
-    off_t p = lseek(fd, (off_t)off, w);
-    if (p == (off_t)-1) {
-        *err_out = errno;
-        return -1;
-    }
-    *pos_out = (int64_t)p;
-    *err_out = 0;
-    return 0;
-}
-
-int ocamlcc_c_fd_size(int fd, int64_t *size_out, int *err_out)
-{
-    struct stat st;
-    if (fstat(fd, &st) != 0) {
-        *err_out = errno;
-        return -1;
-    }
-    *size_out = (int64_t)st.st_size;
-    *err_out = 0;
-    return 0;
-}
-
-int ocamlcc_c_fd_close_raw(int fd, int *err_out)
-{
-    if (close(fd) != 0) {
-        *err_out = errno;
-        return -1;
-    }
-    *err_out = 0;
-    return 0;
-}
-
-void ocamlcc_c_fflush_stdio(int fd)
-{
-    if (fd == 1)
-        fflush(stdout);
-    else if (fd == 2)
-        fflush(stderr);
-}
-
-const char *ocamlcc_c_strerror(int err)
-{
-    return strerror(err);
-}
-
 int ocamlcc_c_hexstring_of_float(char *out, size_t cap, double d, int64_t prec, char sign)
 {
     int n;
@@ -260,74 +127,6 @@ int ocamlcc_c_hexstring_of_float(char *out, size_t cap, double d, int64_t prec, 
         return -1;
     return n;
 }
-
-/* ---- Sys / POSIX helpers ---- */
-
-int ocamlcc_c_file_exists(const char *path)
-{
-    return access(path, F_OK) == 0 ? 1 : 0;
-}
-
-int ocamlcc_c_stat_kind(const char *path, int *is_dir, int *is_reg, int *err_out)
-{
-    struct stat st;
-    if (stat(path, &st) != 0) {
-        *err_out = errno;
-        return -1;
-    }
-    *is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
-    *is_reg = S_ISREG(st.st_mode) ? 1 : 0;
-    *err_out = 0;
-    return 0;
-}
-
-int ocamlcc_c_unlink(const char *path, int *err_out)
-{
-    if (unlink(path) != 0) { *err_out = errno; return -1; }
-    *err_out = 0;
-    return 0;
-}
-
-int ocamlcc_c_rename(const char *oldp, const char *newp, int *err_out)
-{
-    if (rename(oldp, newp) != 0) { *err_out = errno; return -1; }
-    *err_out = 0;
-    return 0;
-}
-
-int ocamlcc_c_chdir(const char *path, int *err_out)
-{
-    if (chdir(path) != 0) { *err_out = errno; return -1; }
-    *err_out = 0;
-    return 0;
-}
-
-int ocamlcc_c_mkdir(const char *path, int mode, int *err_out)
-{
-    if (mkdir(path, (mode_t)mode) != 0) { *err_out = errno; return -1; }
-    *err_out = 0;
-    return 0;
-}
-
-int ocamlcc_c_rmdir(const char *path, int *err_out)
-{
-    if (rmdir(path) != 0) { *err_out = errno; return -1; }
-    *err_out = 0;
-    return 0;
-}
-
-char *ocamlcc_c_getcwd(int *err_out)
-{
-    char *p = getcwd(NULL, 0);
-    if (p == NULL) {
-        *err_out = errno;
-        return NULL;
-    }
-    *err_out = 0;
-    return p;
-}
-
-const char *ocamlcc_c_getenv(const char *name) { return getenv(name); }
 
 int ocamlcc_c_system(const char *cmd, int *err_out)
 {
@@ -352,12 +151,12 @@ int ocamlcc_c_system(const char *cmd, int *err_out)
 #endif
 }
 
-double ocamlcc_c_sys_time(void)
+void ocamlcc_c_readdir_free(char **names, size_t cnt)
 {
-    return (double)clock() / (double)CLOCKS_PER_SEC;
+    for (size_t i = 0; i < cnt; i++)
+        free(names[i]);
+    free(names);
 }
-
-int ocamlcc_c_isatty(int fd) { return isatty(fd) ? 1 : 0; }
 
 int ocamlcc_c_readdir_alloc(const char *path, char ***out_names, size_t *out_cnt, int *err_out)
 {
@@ -368,11 +167,8 @@ int ocamlcc_c_readdir_alloc(const char *path, char ***out_names, size_t *out_cnt
     }
     size_t cap = 16u, n = 0u;
     char **names = (char **)malloc(cap * sizeof(char *));
-    if (names == NULL) {
-        closedir(d);
-        *err_out = ENOMEM;
-        return -1;
-    }
+    if (names == NULL)
+        goto no_memory;
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
@@ -380,24 +176,14 @@ int ocamlcc_c_readdir_alloc(const char *path, char ***out_names, size_t *out_cnt
         if (n == cap) {
             cap *= 2u;
             char **nn = (char **)realloc(names, cap * sizeof(char *));
-            if (nn == NULL) {
-                for (size_t i = 0; i < n; i++) free(names[i]);
-                free(names);
-                closedir(d);
-                *err_out = ENOMEM;
-                return -1;
-            }
+            if (nn == NULL)
+                goto no_memory;
             names = nn;
         }
         size_t l = strlen(ent->d_name);
         char *copy = (char *)malloc(l + 1u);
-        if (copy == NULL) {
-            for (size_t i = 0; i < n; i++) free(names[i]);
-            free(names);
-            closedir(d);
-            *err_out = ENOMEM;
-            return -1;
-        }
+        if (copy == NULL)
+            goto no_memory;
         memcpy(copy, ent->d_name, l + 1u);
         names[n++] = copy;
     }
@@ -406,52 +192,13 @@ int ocamlcc_c_readdir_alloc(const char *path, char ***out_names, size_t *out_cnt
     *out_cnt = n;
     *err_out = 0;
     return 0;
+
+no_memory:
+    ocamlcc_c_readdir_free(names, n);
+    closedir(d);
+    *err_out = ENOMEM;
+    return -1;
 }
-
-void ocamlcc_c_readdir_free(char **names, size_t cnt)
-{
-    for (size_t i = 0; i < cnt; i++)
-        free(names[i]);
-    free(names);
-}
-
-void ocamlcc_c_free(void *p) { free(p); }
-
-/* ---- libm wrappers ---- */
-
-double ocamlcc_c_exp(double d) { return exp(d); }
-double ocamlcc_c_exp2(double d) { return exp2(d); }
-double ocamlcc_c_expm1(double d) { return expm1(d); }
-double ocamlcc_c_log(double d) { return log(d); }
-double ocamlcc_c_log10(double d) { return log10(d); }
-double ocamlcc_c_log2(double d) { return log2(d); }
-double ocamlcc_c_log1p(double d) { return log1p(d); }
-double ocamlcc_c_pow(double a, double b) { return pow(a, b); }
-double ocamlcc_c_sin(double d) { return sin(d); }
-double ocamlcc_c_cos(double d) { return cos(d); }
-double ocamlcc_c_tan(double d) { return tan(d); }
-double ocamlcc_c_asin(double d) { return asin(d); }
-double ocamlcc_c_acos(double d) { return acos(d); }
-double ocamlcc_c_atan(double d) { return atan(d); }
-double ocamlcc_c_atan2(double a, double b) { return atan2(a, b); }
-double ocamlcc_c_sinh(double d) { return sinh(d); }
-double ocamlcc_c_cosh(double d) { return cosh(d); }
-double ocamlcc_c_tanh(double d) { return tanh(d); }
-double ocamlcc_c_asinh(double d) { return asinh(d); }
-double ocamlcc_c_acosh(double d) { return acosh(d); }
-double ocamlcc_c_atanh(double d) { return atanh(d); }
-double ocamlcc_c_cbrt(double d) { return cbrt(d); }
-double ocamlcc_c_hypot(double a, double b) { return hypot(a, b); }
-double ocamlcc_c_fma(double a, double b, double c) { return fma(a, b, c); }
-double ocamlcc_c_erf(double d) { return erf(d); }
-double ocamlcc_c_erfc(double d) { return erfc(d); }
-double ocamlcc_c_trunc(double d) { return trunc(d); }
-double ocamlcc_c_round(double d) { return round(d); }
-int    ocamlcc_c_signbit(double d) { return signbit(d) ? 1 : 0; }
-double ocamlcc_c_nextafter(double a, double b) { return nextafter(a, b); }
-double ocamlcc_c_frexp(double d, int *exp_out) { return frexp(d, exp_out); }
-double ocamlcc_c_ldexp(double d, int exp_v) { return ldexp(d, exp_v); }
-double ocamlcc_c_modf(double d, double *iptr_out) { return modf(d, iptr_out); }
 
 /* ---- POSIX mutex / condition ---- */
 
@@ -471,9 +218,6 @@ void *ocamlcc_c_mutex_new(void)
     return m;
 }
 
-int ocamlcc_c_mutex_lock(void *p) { return pthread_mutex_lock((pthread_mutex_t *)p); }
-int ocamlcc_c_mutex_trylock(void *p) { return pthread_mutex_trylock((pthread_mutex_t *)p); }
-int ocamlcc_c_mutex_unlock(void *p) { return pthread_mutex_unlock((pthread_mutex_t *)p); }
 void ocamlcc_c_mutex_free(void *p)
 {
     if (p != NULL) {
@@ -493,12 +237,6 @@ void *ocamlcc_c_cond_new(void)
     return c;
 }
 
-int ocamlcc_c_cond_wait(void *c, void *m)
-{
-    return pthread_cond_wait((pthread_cond_t *)c, (pthread_mutex_t *)m);
-}
-int ocamlcc_c_cond_signal(void *c) { return pthread_cond_signal((pthread_cond_t *)c); }
-int ocamlcc_c_cond_broadcast(void *c) { return pthread_cond_broadcast((pthread_cond_t *)c); }
 void ocamlcc_c_cond_free(void *c)
 {
     if (c != NULL) {
@@ -544,14 +282,5 @@ int ocamlcc_c_random_bytes(uint8_t *buf, size_t len)
     (void)buf;
     (void)len;
     return -1;
-#endif
-}
-
-int ocamlcc_c_is_win32(void)
-{
-#if defined(_WIN32)
-    return 1;
-#else
-    return 0;
 #endif
 }

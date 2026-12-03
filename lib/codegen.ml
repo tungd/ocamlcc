@@ -11,9 +11,7 @@ let entry_point modules =
     blocks = [{ label = "start"; insts = List.map call_init modules; term = Ret None }] }
 
 let load_pointer b addr =
-  let dst = fresh_temp b "capture" in
-  emit b (Load (Loadl, Long, dst, addr));
-  dst
+  emit_load b "capture" Loadl Long addr
 
 (* Cache a borrowed closure pointer during initialization. The published
    module remains its owner. The entry invokes the known body with the
@@ -53,16 +51,8 @@ let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry =
   let locs = if debug_info then program.Anf.locs else Ident.Map.empty in
   let b = create ~target ~inline_single_thread_rc ~may_suspend ~optimize ~locs mod_sym in
   let defs = Codegen_analysis.collect_pure_defs program.code in
-  List.iter
-    (fun ((id, lf) : Ident.t * Anf.lfunction) ->
-      declare_function b id
-        { global = alloc_global_name b id;
-          arity = List.length lf.params;
-          tag = None;
-          group_arity = List.length lf.params;
-          group_name = None;
-          has_closure = false })
-    defs;
+  List.iter (fun (id, (lf : Anf.lfunction)) ->
+    ignore (declare_local b id ~arity:(List.length lf.params) ~has_closure:false)) defs;
   let def_idents = List.map fst defs in
   let callee_edges (id : Ident.t) : Ident.Set.t =
     match List.assoc_opt id defs with
@@ -88,22 +78,7 @@ let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry =
             comp
         in
         declare_group b gname members;
-        let group_arity =
-          List.fold_left
-            (fun acc ((_, lf) : Ident.t * Anf.lfunction) ->
-              max acc (List.length lf.params))
-            0 members
-        in
-        List.iteri
-          (fun i (id, _) ->
-            let info = function_info b id in
-            declare_function b id
-              { info with
-                global = gname;
-                tag = Some (Int64.of_int (i + 1));
-                group_arity;
-                group_name = Some gname })
-          members
+        assign_group b gname comp (fun _ _ -> ())
       end)
     sccs;
   let global_sym = "ocamlcc_global_" ^ mod_sym in
@@ -114,13 +89,9 @@ let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry =
       align = Some 8;
       items = [ D_long 0L ] };
   start_block b "start";
-  let should_init = fresh_temp b "doinit" in
-  emit b
-    (Call
-       ( Long,
-         should_init,
-         { fn = Global "ocamlcc_init_try_enter";
-           args = [ (Long, Global global_sym) ] } ));
+  let should_init =
+    define_temp b "doinit" (fun dst -> Call (Long, dst, { fn = Global "ocamlcc_init_try_enter";
+           args = [ (Long, Global global_sym) ] })) in
   let ldone = fresh_label b "already_init" in
   let linit = fresh_label b "do_init" in
   close_block b (Br (should_init, linit, ldone));
@@ -132,10 +103,8 @@ let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry =
       let init = Option.value ~default:("ocamlcc_init_" ^ dep)
         (List.assoc_opt dep program.inline_initializers) in
       emit b (Call_void { fn = Global init; args = [] });
-      let ex = fresh_temp b "depex" in
-      emit b (Call (Long, ex, { fn = Global "ocamlcc_get_exn"; args = [] }));
-      let has_ex = fresh_temp b "dephasex" in
-      emit b (Cmp (Ne, Long, has_ex, ex, Int 0L));
+      let ex = emit_call b "depex" Long { fn = Global "ocamlcc_get_exn"; args = [] } in
+      let has_ex = emit_cmp b "dephasex" Ne Long ex (Int 0L) in
       let ldep_err = fresh_label b "dep_err" in
       let ldep_ok = fresh_label b "dep_ok" in
       close_block b (Br (has_ex, ldep_err, ldep_ok));

@@ -48,7 +48,9 @@ event polling behind `pal_poller_*` and `pal_poll_wait`. Both `kqueue` and `epol
 fixed-slot `PalWatch`/`PalWaiter` registry keyed by `(gen << 32) | idx` tokens so slots never move
 or alias across `watch_free`, multiple waiters on the same `(fd, direction)` queue cleanly in FIFO
 order without overwriting `udata`, and `pal_poller_wait` enforces `out_n < max_events` per emitted
-event while re-arming any remaining one-shot waiters. `runtime/pal_ctx.S` implements callee-saved
+event while re-arming any remaining one-shot waiters. Both backends use the
+same queue operations to drain readiness, remove matching tokens, and roll
+back a failed registration. `runtime/pal_ctx.S` implements callee-saved
 register switching (`pal_ctx_make` / `pal_ctx_swap`) for `arm64`, x86-64 SysV, Win64, and RISC-V 64.
 The `PalContext` frame is sized per ABI by the `PAL_CTX_REGS` / `PAL_CTX_SP` / `PAL_CTX_PC` ladder in
 `runtime/pal.h` (with `_Static_assert`s pinning the byte sizes) so it exactly covers what
@@ -57,10 +59,17 @@ The `PalContext` frame is sized per ABI by the `PAL_CTX_REGS` / `PAL_CTX_SP` / `
 callee-saved `xmm6`-`xmm15`, restored across switches per the Windows x64 ABI), and RISC-V 64
 208 B (`s0-s11`, `ra`, `sp`, `fs0-fs11`). `pal_ctx_make` initializes the `PAL_CTX_SP`/`PAL_CTX_PC`
 slots for every implemented ABI (16-byte-aligned top of stack, SysV/Win64 also reserving the
-8-byte return-slot slop). `test/pal_ctx_abi_test.ml` pins the contract from both sides: it parses
-each `pal_ctx_swap` section (store extent, sp/pc slots, callee-saved FP registers) and cross-checks
-it against the `pal.h` ladder plus forced-branch compile probes of all four ABIs, so the assembly
-frame, the struct size, and `pal_ctx_make` cannot drift apart per architecture.
+8-byte return slot). The x86 and RISC-V save and restore paths share their
+register offsets. `test/pal_ctx_abi_test.ml` checks the expanded assembly for each
+ABI against the frame size and slots in `pal.h`. It compiles and runs the
+initializer with each ABI's settings to check the two initialized slots
+and the zeroed registers.
+
+Synchronous channels, fibers, and stderr output share the PAL descriptor
+read and write calls. PAL retries `EINTR`, preserves `errno` for callers,
+and maps `EAGAIN` and `EWOULDBLOCK` to a common result. Fibers use that
+result to wait for readiness. The synchronous channel primitives handle
+full writes and turn descriptor errors into `Sys_error`.
 
 `pal_page_alloc_aligned` provides aligned slab mappings. When the requested
 alignment exceeds the system page size, PAL maps extra whole pages and trims

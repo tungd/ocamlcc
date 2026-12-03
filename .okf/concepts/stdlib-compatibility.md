@@ -6,16 +6,16 @@ tags: [stdlib, compatibility, testing, arc]
 status: stable
 generated:
   by: codex/1
-  at: 2026-11-23
+  at: 2026-12-03T11:52:42Z
 sources:
   - id: runner
     resource: tools/stdlib_compat.py
   - id: upstream
     resource: vendor/ocaml-stdlib/UPSTREAM.txt
   - id: lexing-overlay
-    resource: stdlib/overlay/lexing.ml
+    resource: stdlib/overlay/lexing_runtime.ml.inc
   - id: parsing-overlay
-    resource: stdlib/overlay/parsing.ml
+    resource: stdlib/overlay/parsing_runtime.ml.inc
   - id: bigarray-runtime
     resource: runtime/bigarray.inc
   - id: marshal-runtime
@@ -54,9 +54,9 @@ See [persisted export summaries](/concepts/build-pipeline.md#persisted-export-su
 
 The compiler verifies the scalar intervals in `Uchar.is_valid` and the
 identity success path in `Uchar.of_int` before including their inline hints
-in the summary. Consumers test those intervals inline. Invalid inputs go
-through the original, link-stamped entry so validation and exception text
-come from the same stdlib implementation. The materialized interface also exposes
+in the summary. Consumers inline the full `Uchar.is_valid` predicate. For
+invalid inputs to `Uchar.of_int`, they call the original, link-stamped entry
+to preserve the exception. The materialized interface also exposes
 `Uchar.unsafe_of_int` as the upstream identity primitive. Generated Unicode
 tables can initialize scalar values without generic call and exception paths.
 `ninja -j1 test_stdlib_opt` verifies the conversion emits no call and preserves
@@ -64,19 +64,63 @@ the scalar value.
 
 # Build and test
 
+The overlay builder derives the byte and string compatibility signatures
+from the pinned upstream type annotations, including the argument labels.
+It resolves runtime fragments by the upstream module basename.
+
 `tools/import-ocaml-stdlib.sh` vendors OCaml 5.5.0 standard library sources,
 interfaces, licenses, and 48 upstream `lib-*` test directories. The pin is
-recorded in `vendor/ocaml-stdlib/UPSTREAM.txt`.[^upstream]
+recorded in `vendor/ocaml-stdlib/UPSTREAM.txt`. The shell entry point invokes
+the Python importer, which checks the commit for both sparse clones and
+`--from-git` checkouts when a pin is set.[^upstream]
 
 The default Ninja build selects the ARC overlay ahead of the pinned upstream
-sources, compiles 78 modules with `occ` and QBE, and publishes the host archive
+sources, compiles 79 modules with `occ` and QBE, and publishes the host archive
 and the source bundle. `Stdlib_build` compiles that same bundle when the driver
 needs target objects or a host archive is unavailable. `Stdlib.Fiber` and the
-`Camlinternal` helpers are part of the overlay.
+`Camlinternal` helpers are part of the overlay. `CamlinternalPrimitives`
+supplies declarations shared by the early modules compiled without Stdlib.
+
+The builder splices the ARC parts of Digest, Effect, Lexing, Parsing,
+Random, and Weak into the pinned upstream sources. Its declaration table redirects
+selected externals by OCaml binding name and bytecode primitive. The build
+reports full overlays and spliced modules under the overlay layer. Seek,
+position, and channel-size redirections derive their ordinary and LargeFile
+forms from the same channel declarations.
+
+Marshal byte slices and channels use the same header parser and payload
+decoder. The decoder uses one slot buffer for its tasks, shared objects, and
+temporary owners. These buffers share array growth with the encoder's stack.
+Marshal channel reads grow the input buffer in bounded chunks as data
+arrives. The channel decoder and encoder share allocation and copying
+when a byte buffer grows. The encoder's sharing map uses one probe for
+lookup, insertion, and deletion. Buffered channel reads share cursor
+advancement for Bytes and Bigarray destinations. Integer parsing derives
+signed and unsigned limits from the destination width.
+Integer formatting parses flags, width, precision, and conversion into one
+specification. Rendering then uses the byte-fill primitive for padding.
+Buffered output channels share one weak-slot lookup and release the registry
+lock when a registry operation raises.
+The encoder and decoder share heap-word accounting and Bigarray component
+sizes for the ordinary OCaml wire format. Marshal shares the block-tag
+mapping with `Obj.tag` and checks custom and unsupported kinds separately.
+The early Bytes, String, and Array wrappers share checked slice and blit
+validation. Bigarray creation and copies from C share the backing buffer
+allocator. Bigarray byte reads share the byte-copy helper with `Obj.dup`.
+The native primitives perform simple filesystem, descriptor, math, and
+pthread calls directly. Channel reads and writes still share the PAL
+descriptor calls with fibers. The primitives map syscall failures to
+`Sys_error` and keep the ARC mutator transition around blocking sync calls.
+The early channel and callback modules use the same mutex guard from
+`CamlinternalPrimitives`. The guard releases the mutex when the operation
+returns or raises. Input and output seeks share the descriptor seek code.
+Digest's MD5 and BLAKE2b implementations share one adapter for byte
+slices, channels, files, and hexadecimal conversion.
 
 Run `ninja -j1 stdlib_compat` to link the upstream tests against the default
 archive and the ARC runtime. `build/stdlib_compat/report.md` records module and
-test outcomes.[^runner]
+test outcomes. The runner preserves invalid UTF-8 bytes in its command logs
+and reports a test failure if the output differs from the reference.[^runner]
 
 # POSIX Unix compatibility
 
@@ -168,15 +212,17 @@ and explicit environments, and fork, session creation, exec, and reap.
 `stdlib/camlinternalBulkOps.ml` compiles with `--nopervasives` after
 `CamlinternalIntFmt`. It checks byte and string slices in OCaml, then calls
 the runtime's overlap-safe move or byte fill. An unsafe string view can alias
-its byte destination. Array fill, blit, and sub also validate slices in
+its byte destination. Bytes and strings share unsigned lexicographic order
+through the same native comparison loop used by structural comparison.
+Equality skips that loop for identical objects or different lengths.
+Array fill, blit, and sub also validate slices in
 OCaml before entering a native kernel. The kernels copy flat floats as raw
 payloads. For tagged word arrays they check the affected source and destination
 slices before a bulk move or fill. Pointer-capable slices retain incoming
-owners before releasing replaced ones, in overlap-safe order. The tests
-cover zero-scan-count
-arrays with pointers, empty slices, and the preservation of floating-point
-bits. Scalar comparisons, hashing, append, and concat use the OCaml
-module.[^bulk-ops]
+owners before releasing replaced ones, in overlap-safe order. Append and
+concat allocate their result in OCaml and copy each input through that
+same blit kernel. The tests cover zero-scan-count arrays with pointers,
+empty slices, and the preservation of floating-point bits.[^bulk-ops]
 
 The compatibility builder makes the stamped CamlinternalBulkOps entries
 available before compiling Array, Bytes, and String. Explicitly applied
@@ -225,8 +271,8 @@ exceptions, and unchanged position records on direct calls.
 Public object sends use the tagged labels in the receiver's OCaml method
 table. The compiler retrieves an owned method closure and applies it to
 the receiver and arguments through normal ARC application. Cached sends
-use the same lookup. The minimal `CamlinternalOO` overlay still provides
-instance-variable-only construction. The `object_send` regression
+use the same lookup. The builder uses the pinned upstream
+`CamlinternalOO` and `CamlinternalFormatBasics` directly. The `object_send` regression
 supplies stock-layout receivers and exercises Yojson's three-argument
 output shape, partial application, and exceptions. The unchanged Yojson
 3.0.0 package matches stock OCaml for chunked parsing, malformed-input
@@ -246,11 +292,12 @@ one-based primitive number to the zero-based generic dimension API. Views
 retain a backing descriptor. When the last view dies, the runtime frees its
 PAL allocation or invokes the imported buffer’s release callback. The core
 API supports all element kinds, both layouts, checked indexing, fill/blit,
-and shared sub/slice/reshape/layout views. These helpers
-live in `runtime/bigarray.inc`, included by `arc.c`. C callers can retain a
+and shared sub/slice/reshape/layout views. `runtime/primitives.c` includes
+`runtime/bigarray.inc`, where rank-1, rank-2, and rank-3 accessors share
+indexing and select their storage and ABI types together. C callers can retain a
 subview with its data and dimensions across collection. The public interface
 is documented in [memory views](/concepts/memory-views.md).
-The native stdlib build compiles all 78 modules, including Fiber. `stdlib/camlinternalSys.ml` (`--nopervasives`, compiled right after `CamlinternalMarshal`) implements the `Callback` named-value table (calling the 1-line `ocamlcc_set_at_exit_fn` hook for `"Pervasives.do_at_exit"`), backtrace stubs (`record_backtrace`, `backtrace_status`, `get_exception_raw_backtrace`, `get_current_callstack`, slot/debug helpers; while `lib/anf.ml` lowers `caml_restore_raw_backtrace` to `Int 0`), and `Sys` config/warnings/temp-dir/executable-name helpers over `ocamlcc_sys_is_win32`, `caml_sys_argv`, and `caml_sys_getenv_opt` (`runtime_variant`/`parameters`/`signal` and 22 C stubs removed from `runtime/arc.c` & `lib/ccalls.ml`). `stdlib/camlinternalChannel.ml` (`--nopervasives`, compiled right after `CamlinternalBulkOps` and before `CamlinternalMarshal`) implements buffered `in_channel` and `out_channel` (4096-byte `bytes` buffers, weak array registry for `out_channels_list ()` / `flush_all ()`, unbuffered mode, 64-bit `LargeFile` seeks/lengths, `input_scan_line`, binary 32-bit ints, and Bigarray 1D `char` slice transfers) over thin POSIX fd shims (`ocamlcc_raw_fd_{read,write,lseek,size,close,isatty}`, `ocamlcc_stdio_flush`, and `ocamlcc_ba_{to_bytes,of_bytes_slice}`), removing `OcamlccChannel`, `ARC_TAG_CHANNEL`, and all `caml_ml_*` channel functions from `runtime/arc.c` and `runtime/arc.h`. `stdlib/camlinternalMarshal.ml` (`--nopervasives`, compiled right after `CamlinternalChannel`) implements Marshal in pure OCaml over `CamlinternalChannel` and tiny object/bigarray metadata helpers (`ocamlcc_ptr_id`,
+The native stdlib build compiles all 79 modules, including Fiber. `stdlib/camlinternalSys.ml` (`--nopervasives`, compiled right after `CamlinternalMarshal`) implements the `Callback` named-value table (calling the 1-line `ocamlcc_set_at_exit_fn` hook for `"Pervasives.do_at_exit"`), backtrace stubs (`record_backtrace`, `backtrace_status`, `get_exception_raw_backtrace`, `get_current_callstack`, slot/debug helpers; while `lib/anf.ml` lowers `caml_restore_raw_backtrace` to `Int 0`), and `Sys` config/warnings/temp-dir/executable-name helpers over `ocamlcc_sys_is_win32`, `caml_sys_argv`, and `caml_sys_getenv_opt` (`runtime_variant`/`parameters`/`signal` and 22 C stubs removed from `runtime/arc.c` & `lib/ccalls.ml`). `stdlib/camlinternalChannel.ml` (`--nopervasives`, compiled right after `CamlinternalBulkOps` and before `CamlinternalMarshal`) implements buffered `in_channel` and `out_channel` (4096-byte `bytes` buffers, weak array registry for `out_channels_list ()` / `flush_all ()`, unbuffered mode, 64-bit `LargeFile` seeks/lengths, `input_scan_line`, binary 32-bit ints, and Bigarray 1D `char` slice transfers) over thin POSIX fd shims (`ocamlcc_raw_fd_{read,write,lseek,size,close,isatty}`, `ocamlcc_stdio_flush`, and `ocamlcc_ba_{to_bytes,of_bytes_slice}`), removing `OcamlccChannel`, `ARC_TAG_CHANNEL`, and all `caml_ml_*` channel functions from `runtime/arc.c` and `runtime/arc.h`. `stdlib/camlinternalMarshal.ml` (`--nopervasives`, compiled right after `CamlinternalChannel`) implements Marshal in pure OCaml over `CamlinternalChannel` and tiny object/bigarray metadata helpers (`ocamlcc_ptr_id`,
 `ocamlcc_marshal_kind`, `ocamlcc_ba_info`/`read_bytes`/`of_bytes`), supporting
 uncompressed standard streams (`0x8495a6be`/`0x8495a6bf`, relative sharing
 distances) and optional OCaml-hook-backed compressed streams (`0x8495a6bd` with

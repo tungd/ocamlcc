@@ -30,9 +30,9 @@ grep -Eq 'ocamlcc_Stdlib__Bytes\.set_uint8_borrowed__' "$stdlib/stdlib__Bytes.ex
 # providers in the same build of the archive.
 for unit in Array Bytes; do
     grep -Eq 'call extern \$ocamlcc_Stdlib\.invalid_arg__' "$stdlib/stdlib__$unit.ssa"
-    grep -Eq '\.fill__[^ ]+ 4 false [^ ]+ [^ ]+ [^ ]+ 100[01]$' "$stdlib/stdlib__$unit.opt"
+    grep -Eq '\.fill__[^ ]+ 4 suspend=no [^ ]+ [^ ]+ [^ ]+ 100[01]$' "$stdlib/stdlib__$unit.opt"
 done
-grep -Eq '\.set_utf_8_uchar__[^ ]+ 3 false [^ ]+ [^ ]+ [^ ]+ 10[01]$' "$stdlib/stdlib__Bytes.opt"
+grep -Eq '\.set_utf_8_uchar__[^ ]+ 3 suspend=no [^ ]+ [^ ]+ [^ ]+ 10[01]$' "$stdlib/stdlib__Bytes.opt"
 
 # Uchar.to_int is exposed as the immediate identity in the compatibility CMI.
 awk '
@@ -51,11 +51,15 @@ let of_int n = Uchar.to_int (Uchar.of_int n)
 ML
 build/bin/occ compile --nostdlib --stdlib-dir "$stdlib" --mod "$probe/probe.ml" -o "$probe/probe.ssa"
 awk '
-    /function l \$ocamlcc_Probe\.(valid|of_int)\(/ { guard = 0; count++ }
-    / =l cultl 110591,/ { guard = 1 }
-    /call extern \$ocamlcc_Stdlib__Uchar\.(is_valid|of_int)__/ {
-        if (!guard) exit 1
+    /function l \$ocamlcc_Probe\.valid\(/ { body = "valid"; valid++ }
+    /function l \$ocamlcc_Probe\.of_int\(/ { body = "convert"; convert++; guard = 0 }
+    /^}/ { body = "" }
+    body == "valid" && /call / { bad = 1 }
+    body == "valid" && / =l cslel .* 110591$/ { inlined = 1 }
+    body == "convert" && / =l cultl 110591,/ { guard = 1 }
+    body == "convert" && /call extern \$ocamlcc_Stdlib__Uchar\.of_int__/ {
+        if (!guard) bad = 1
         cold++
     }
-    END { if (cold != 2 || count != 2) exit 1 }
+    END { exit bad || !inlined || valid != 1 || convert != 1 || cold != 1 }
 ' "$probe/probe.ssa"

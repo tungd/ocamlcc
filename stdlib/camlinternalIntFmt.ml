@@ -1,59 +1,20 @@
 (**************************************************************************)
 (*                                                                        *)
 (*   Pure OCaml integer formatting and parsing for ocamlcc                *)
-(*   Compiled with --nopervasives right after CamlinternalFormatBasics.   *)
+(*   Compiled with --nopervasives right after CamlinternalPrimitives.   *)
 (*                                                                        *)
 (**************************************************************************)
 
-external raise : exn -> 'a = "%raise"
-external ( = ) : 'a -> 'a -> bool = "%equal"
-external ( <> ) : 'a -> 'a -> bool = "%notequal"
-external ( < ) : 'a -> 'a -> bool = "%lessthan"
-external ( > ) : 'a -> 'a -> bool = "%greaterthan"
-external ( <= ) : 'a -> 'a -> bool = "%lessequal"
-external ( >= ) : 'a -> 'a -> bool = "%greaterequal"
-external not : bool -> bool = "%boolnot"
-external ( && ) : bool -> bool -> bool = "%sequand"
-external ( || ) : bool -> bool -> bool = "%sequor"
-external ( ~- ) : int -> int = "%negint"
-external ( + ) : int -> int -> int = "%addint"
-external ( - ) : int -> int -> int = "%subint"
-external ( * ) : int -> int -> int = "%mulint"
-external ( lsl ) : int -> int -> int = "%lslint"
-
-external int_of_char : char -> int = "%identity"
-external char_of_int : int -> char = "%identity"
-
-external string_length : string -> int = "%string_length"
-external string_unsafe_get : string -> int -> char = "%string_unsafe_get"
-external bytes_create : int -> bytes = "caml_create_bytes"
-external bytes_unsafe_get : bytes -> int -> char = "%bytes_unsafe_get"
-external bytes_unsafe_set : bytes -> int -> char -> unit = "%bytes_unsafe_set"
-external bytes_unsafe_to_string : bytes -> string = "%bytes_to_string"
+include CamlinternalPrimitives
 
 external i64_neg : int64 -> int64 = "%int64_neg"
-external i64_add : int64 -> int64 -> int64 = "%int64_add"
-external i64_sub : int64 -> int64 -> int64 = "%int64_sub"
 external i64_mul : int64 -> int64 -> int64 = "%int64_mul"
 external i64_div : int64 -> int64 -> int64 = "%int64_div"
 external i64_rem : int64 -> int64 -> int64 = "%int64_mod"
-external i64_and : int64 -> int64 -> int64 = "%int64_and"
-external i64_xor : int64 -> int64 -> int64 = "%int64_xor"
-external i64_lsr : int64 -> int -> int64 = "%int64_lsr"
-external i64_of_int : int -> int64 = "%int64_of_int"
-external i64_to_int : int64 -> int = "%int64_to_int"
 external i64_of_int32 : int32 -> int64 = "%int64_of_int32"
 external i64_to_int32 : int64 -> int32 = "%int64_to_int32"
 external i64_of_nativeint : nativeint -> int64 = "%int64_of_nativeint"
 external i64_to_nativeint : int64 -> nativeint = "%int64_to_nativeint"
-
-let i64_min_int = -9223372036854775808L
-
-let u64_lt (a : int64) (b : int64) =
-  i64_xor a i64_min_int < i64_xor b i64_min_int
-
-let u64_le (a : int64) (b : int64) =
-  not (u64_lt b a)
 
 let u64_divmod10 (u : int64) : int64 * int =
   if u >= 0L then (i64_div u 10L, i64_to_int (i64_rem u 10L))
@@ -69,156 +30,134 @@ let digit_char upper d =
 
 type unsigned_width = Word | Bits32 | Bits64
 
-let format_u64 fmt (v : int64) unsigned_width : string =
-  let len = string_length fmt in
-  if len < 2 || string_unsafe_get fmt 0 <> '%' then ""
-  else
-    let rec check_nul i =
-      if i >= len then false
-      else if string_unsafe_get fmt i = '\000' then true
-      else check_nul (i + 1)
+module Format_spec = struct
+  type radix = Decimal | Octal | Hex of bool
+  type conversion = Signed | Unsigned of radix
+
+  type t = {
+    flags : int;
+    width : int;
+    precision : int option;
+    conversion : conversion;
+  }
+
+  let left = 1
+  let plus = 2
+  let space = 4
+  let alternate = 8
+  let zero = 16
+
+  let has spec flag = spec.flags land flag <> 0
+
+  let read fmt =
+    let len = string_length fmt in
+    let at i = if i < len then string_unsafe_get fmt i else '\000' in
+    let exception Invalid_format in
+    let rec flags i set =
+      let bit = match at i with
+        | '-' -> left | '+' -> plus | ' ' -> space | '#' -> alternate | '0' -> zero
+        | _ -> 0
+      in
+      if bit = 0 then i, set else flags (i + 1) (set lor bit)
     in
-    if check_nul 0 then ""
-    else
-      let rec parse_flags i left plus space alt zero =
-        if i >= len then (i, left, plus, space, alt, zero)
+    let rec number i n =
+      if n > 1000000 then raise Invalid_format;
+      match at i with
+      | '0' .. '9' as c -> number (i + 1) (n * 10 + int_of_char c - 48)
+      | _ -> i, n
+    in
+    try
+      if at 0 <> '%' then raise Invalid_format;
+      let i, flags = flags 1 0 in
+      let i, width = number i 0 in
+      let i, precision =
+        if at i <> '.' then i, None else
+          let next, p = number (i + 1) 0 in
+          next, Some p
+      in
+      let i = match at i with
+        | 'l' when at (i + 1) = 'l' -> i + 2
+        | 'l' | 'L' | 'n' -> i + 1
+        | _ -> i
+      in
+      if i <> len - 1 then raise Invalid_format;
+      let conversion = match at i with
+        | 'd' | 'i' -> Signed
+        | 'u' -> Unsigned Decimal
+        | 'o' -> Unsigned Octal
+        | 'x' -> Unsigned (Hex false)
+        | 'X' -> Unsigned (Hex true)
+        | _ -> raise Invalid_format
+      in
+      Some { flags; width; precision; conversion }
+    with Invalid_format -> None
+end
+
+let unsigned_bits width v =
+  match width with
+  | Word -> i64_and v 0x7FFFFFFFFFFFFFFFL
+  | Bits32 -> i64_and v 0xFFFFFFFFL
+  | Bits64 -> v
+
+let format_u64 fmt (v : int64) width =
+  let open Format_spec in
+  match read fmt with
+  | None -> ""
+  | Some spec ->
+      let radix, magnitude, prefix =
+        match spec.conversion with
+        | Signed ->
+            if v < 0L then Decimal, i64_neg v, "-"
+            else Decimal, v, (if has spec plus then "+" else if has spec space then " " else "")
+        | Unsigned radix ->
+            let magnitude = unsigned_bits width v in
+            let prefix = match radix with
+              | Hex upper when has spec alternate && magnitude <> 0L ->
+                  if upper then "0X" else "0x"
+              | _ -> ""
+            in
+            radix, magnitude, prefix
+      in
+      let upper = match radix with Hex true -> true | _ -> false in
+      let rec digits u n acc =
+        if u = 0L then n, acc
         else
-          match string_unsafe_get fmt i with
-          | '-' -> parse_flags (i + 1) true plus space alt zero
-          | '+' -> parse_flags (i + 1) left true space alt zero
-          | ' ' -> parse_flags (i + 1) left plus true alt zero
-          | '#' -> parse_flags (i + 1) left plus space true zero
-          | '0' -> parse_flags (i + 1) left plus space alt true
-          | _ -> (i, left, plus, space, alt, zero)
-      in
-      let rec parse_num i acc overflow =
-        if i >= len then (i, acc, overflow)
-        else
-          let c = string_unsafe_get fmt i in
-          if c >= '0' && c <= '9' then
-            let d = int_of_char c - 48 in
-            if acc > 1000000 then parse_num (i + 1) acc true
-            else parse_num (i + 1) (acc * 10 + d) overflow
-          else (i, acc, overflow)
-      in
-      let i, left, plus, space, alt, zero =
-        parse_flags 1 false false false false false
-      in
-      let i, width, width_ovr = parse_num i 0 false in
-      let i, has_prec, prec, prec_ovr =
-        if i < len && string_unsafe_get fmt i = '.' then
-          let i2, p, pov = parse_num (i + 1) 0 false in
-          (i2, true, p, pov)
-        else (i, false, 0, false)
-      in
-      if width_ovr || prec_ovr || width > 1000000 || prec > 1000000 then ""
-      else
-        let i =
-          if i + 1 < len
-             && string_unsafe_get fmt i = 'l'
-             && string_unsafe_get fmt (i + 1) = 'l'
-          then i + 2
-          else if i < len then
-            match string_unsafe_get fmt i with
-            | 'l' | 'L' | 'n' -> i + 1
-            | _ -> i
-          else i
-        in
-        if i + 1 <> len then ""
-        else
-          let conv = string_unsafe_get fmt i in
-          let valid_conv, is_signed, base, upper =
-            match conv with
-            | 'd' | 'i' -> (true, true, 10, false)
-            | 'u' -> (true, false, 10, false)
-            | 'x' -> (true, false, 16, false)
-            | 'X' -> (true, false, 16, true)
-            | 'o' -> (true, false, 8, false)
-            | _ -> (false, false, 10, false)
+          let q, r = match radix with
+            | Decimal -> u64_divmod10 u
+            | Octal -> i64_lsr u 3, i64_to_int (i64_and u 7L)
+            | Hex _ -> i64_lsr u 4, i64_to_int (i64_and u 15L)
           in
-          if not valid_conv then ""
-          else
-            let neg, mag =
-              if is_signed then
-                if v < 0L then (true, i64_neg v) else (false, v)
-              else
-                let magnitude = match unsigned_width with
-                  | Word -> i64_and v 0x7FFFFFFFFFFFFFFFL
-                  | Bits32 -> i64_and v 0xFFFFFFFFL
-                  | Bits64 -> v
-                in
-                (false, magnitude)
-            in
-            let digits_rev, ndigits =
-              if mag = 0L then
-                if has_prec && prec = 0 then ([], 0) else ([ '0' ], 1)
-              else
-                let rec extract u acc n =
-                  if u = 0L then (acc, n)
-                  else if base = 10 then
-                    let q, r = u64_divmod10 u in
-                    extract q (digit_char upper r :: acc) (n + 1)
-                  else if base = 16 then
-                    let r = i64_to_int (i64_and u 15L) in
-                    extract (i64_lsr u 4) (digit_char upper r :: acc) (n + 1)
-                  else
-                    let r = i64_to_int (i64_and u 7L) in
-                    extract (i64_lsr u 3) (digit_char upper r :: acc) (n + 1)
-                in
-                extract mag [] 0
-            in
-            let zero_digits = if prec > ndigits then prec - ndigits else 0 in
-            let oct_leading_zero =
-              alt && conv = 'o'
-              && zero_digits = 0
-              && (match digits_rev with '0' :: _ -> false | _ -> true)
-            in
-            let zero_digits =
-              if oct_leading_zero then zero_digits + 1 else zero_digits
-            in
-            let pfx_len, pfx0, pfx1 =
-              if is_signed then
-                if neg then (1, '-', '\000')
-                else if plus then (1, '+', '\000')
-                else if space then (1, ' ', '\000')
-                else (0, '\000', '\000')
-              else if alt && mag <> 0L && conv = 'x' then (2, '0', 'x')
-              else if alt && mag <> 0L && conv = 'X' then (2, '0', 'X')
-              else (0, '\000', '\000')
-            in
-            let core_len = pfx_len + zero_digits + ndigits in
-            let pad_len = if width > core_len then width - core_len else 0 in
-            let zero_pad = zero && (not left) && (not has_prec) in
-            let left_spaces = if (not left) && (not zero_pad) then pad_len else 0 in
-            let pad_zeros = if zero_pad then pad_len else 0 in
-            let right_spaces = if left then pad_len else 0 in
-            let total_len = core_len + pad_len in
-            let out = bytes_create total_len in
-            let rec fill_char idx n ch =
-              if n <= 0 then idx
-              else (
-                bytes_unsafe_set out idx ch;
-                fill_char (idx + 1) (n - 1) ch)
-            in
-            let rec fill_list idx = function
-              | [] -> idx
-              | ch :: rest ->
-                  bytes_unsafe_set out idx ch;
-                  fill_list (idx + 1) rest
-            in
-            let pos = fill_char 0 left_spaces ' ' in
-            let pos =
-              if pfx_len = 1 then (bytes_unsafe_set out pos pfx0; pos + 1)
-              else if pfx_len = 2 then (
-                bytes_unsafe_set out pos pfx0;
-                bytes_unsafe_set out (pos + 1) pfx1;
-                pos + 2)
-              else pos
-            in
-            let pos = fill_char pos (pad_zeros + zero_digits) '0' in
-            let pos = fill_list pos digits_rev in
-            let _ = fill_char pos right_spaces ' ' in
-            bytes_unsafe_to_string out
+          digits q (n + 1) (digit_char upper r :: acc)
+      in
+      let count, digits =
+        if magnitude <> 0L then digits magnitude 0 []
+        else if spec.precision = Some 0 then 0, [] else 1, ['0']
+      in
+      let precision = match spec.precision with Some n -> n | None -> 0 in
+      let zeros =
+        if precision > count then precision - count
+        else if radix = Octal && has spec alternate && digits <> ['0'] then 1
+        else 0
+      in
+      let n = string_length prefix in
+      let length = n + zeros + count in
+      let pad = if spec.width > length then spec.width - length else 0 in
+      let left, zero, right =
+        if has spec left then 0, zeros, pad
+        else if has spec zero && spec.precision = None then 0, zeros + pad, 0
+        else pad, zeros, 0
+      in
+      let out = bytes_create (length + pad) in
+      let fill pos len ch = if len <> 0 then unsafe_fill_bytes out pos len ch in
+      fill 0 left ' ';
+      for i = 0 to n - 1 do bytes_unsafe_set out (left + i) (string_unsafe_get prefix i) done;
+      fill (left + n) zero '0';
+      let rec write i = function
+        | [] -> fill i right ' '
+        | c :: rest -> bytes_unsafe_set out i c; write (i + 1) rest
+      in
+      write (left + n + zero) digits;
+      bytes_unsafe_to_string out
 
 let format_int fmt n = format_u64 fmt (i64_of_int n) Word
 let format_int32 fmt n = format_u64 fmt (i64_of_int32 n) Bits32
@@ -279,39 +218,22 @@ let parse_u64 (s : string) (err_msg : string) : bool * bool * int64 =
   let uv = loop i false 0L in
   (neg, unsigned_mode, uv)
 
-let parse_int s =
-  let neg, unsigned_mode, uv = parse_u64 s "int_of_string" in
-  let limit =
-    if unsigned_mode then 0x7FFFFFFFFFFFFFFFL
-    else if neg then 0x4000000000000000L
-    else 0x3FFFFFFFFFFFFFFFL
+let parse_integer width s error =
+  let negative, unsigned, magnitude = parse_u64 s error in
+  let sign_bit = match width with
+    | Word -> 0x4000000000000000L
+    | Bits32 -> 0x80000000L
+    | Bits64 -> i64_min_int
   in
-  if not (u64_le uv limit) then raise (Failure "int_of_string");
-  let sv = if neg then i64_neg uv else uv in
-  i64_to_int sv
-
-let parse_int32 s =
-  let neg, unsigned_mode, uv = parse_u64 s "Int32.of_string" in
   let limit =
-    if unsigned_mode then 0xFFFFFFFFL
-    else if neg then 0x80000000L
-    else 0x7FFFFFFFL
+    if unsigned then i64_sub (i64_add sign_bit sign_bit) 1L
+    else if negative then sign_bit
+    else i64_sub sign_bit 1L
   in
-  if not (u64_le uv limit) then raise (Failure "Int32.of_string");
-  let sv = if neg then i64_neg uv else uv in
-  i64_to_int32 sv
+  if not (u64_le magnitude limit) then raise (Failure error);
+  if negative then i64_neg magnitude else magnitude
 
-let parse_int64 s =
-  let neg, unsigned_mode, uv = parse_u64 s "Int64.of_string" in
-  (if not unsigned_mode then
-     let limit = if neg then 0x8000000000000000L else 0x7FFFFFFFFFFFFFFFL in
-     if not (u64_le uv limit) then raise (Failure "Int64.of_string"));
-  if neg then i64_neg uv else uv
-
-let parse_nativeint s =
-  let neg, unsigned_mode, uv = parse_u64 s "Nativeint.of_string" in
-  (if not unsigned_mode then
-     let limit = if neg then 0x8000000000000000L else 0x7FFFFFFFFFFFFFFFL in
-     if not (u64_le uv limit) then raise (Failure "Nativeint.of_string"));
-  let sv = if neg then i64_neg uv else uv in
-  i64_to_nativeint sv
+let parse_int s = i64_to_int (parse_integer Word s "int_of_string")
+let parse_int32 s = i64_to_int32 (parse_integer Bits32 s "Int32.of_string")
+let parse_int64 s = parse_integer Bits64 s "Int64.of_string"
+let parse_nativeint s = i64_to_nativeint (parse_integer Bits64 s "Nativeint.of_string")

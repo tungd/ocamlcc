@@ -4,32 +4,10 @@ open Result_syntax
 module Names = Map.Make (String)
 module Name_set = Set.Make (String)
 
-type scope = {
-  visible : string list;
-  hidden : string list;
-  archives : string list;
-  package_keys : Sha256.t list;
-}
+include Pkg_build_types.Compile
 
-module Rewriter = struct
-  type t = { executable : string; digest : Sha256.t; args : string list }
-
-  let spec t : Ppx.spec = { prog = t.executable; args = "--as-ppx" :: t.args }
-  let cache_fields t =
-    ("ppx_driver", Sha256.to_hex t.digest) :: List.map (fun arg -> "ppx_arg", arg) t.args
-end
-
-type output = {
-  objects : string list;
-  units : string list;
-  compiled : int;
-  hits : int;
-  parsed : Ppx.Prepared.t;
-}
-
-type event =
-  | Start of int * string
-  | Finish of int * string * bool
+let rewriter_spec (rewriter : Rewriter.t) : Ppx.spec =
+  { prog = rewriter.executable; args = "--as-ppx" :: rewriter.args }
 
 type layout = {
   map_name : string -> string;
@@ -80,57 +58,34 @@ let copy_artifacts source destination =
   Sys.readdir source |> Array.iter (fun name ->
     write_if_changed (Filename.concat destination name) (read_file (Filename.concat source name)))
 
-let fingerprint_bytes label path =
-  let+ sha = Sha256.file path in (label, Sha256.to_hex sha)
-
-let read_refs ~parsed ~scope ~generated_aliases available effective_name step =
-  let* references = Dep_graph.references ~parsed step in
-  let find_interface name =
+let read_refs ~parsed ~scope ~generated_aliases available effective_name (step : Dep_graph.Step.t) =
+  let resolve_name name =
+    let mapped = effective_name { step with modname = name } in
+    if Names.mem mapped available then mapped else name
+  in
+  let dirs = scope.visible @ scope.hidden in
+  let find name =
     match Names.find_opt name available with
     | Some _ as local -> local
-    | None ->
-        let filename = String.uncapitalize_ascii name ^ ".cmi" in
-        List.find_map (fun directory ->
-          let path = Filename.concat directory filename in
-          if Sys.file_exists path then Some path else None)
-          (scope.visible @ scope.hidden)
+    | None -> Interface_cache.find_in ~dirs ~filenames:[String.uncapitalize_ascii name ^ ".cmi"]
   in
-  let rec discover seen files = function
-    | [] -> Ok files
-    | name :: rest ->
-        let mapped = effective_name { step with modname = name } in
-        let name = if Names.mem mapped available then mapped else name in
-        if Name_set.mem name seen then discover seen files rest
-        else
-          let seen = Name_set.add name seen in
-          match find_interface name with
-          | None -> discover seen files rest
-          | Some interface ->
-              let* file = fingerprint_bytes (name ^ ".cmi") interface in
-              let sidecar = Filename.remove_extension interface ^ ".exports" in
-              let* files = if step.kind = `Ml && Sys.file_exists sidecar then
-                  let+ metadata = fingerprint_bytes (name ^ ".exports") sidecar in metadata :: file :: files
-                else Ok (file :: files) in
-              let more =
-                let info = Cmi_format.read_cmi interface in
-                (* Generated wrappers mention every module, but absent CRCs
-                   are alias targets the typechecker did not load. *)
-                let generated = List.mem name generated_aliases in
-                List.filter_map (fun (unit, crc) ->
-                  if generated && Option.is_none crc then None else Some unit) info.cmi_crcs
-              in
-              discover seen files (more @ rest)
+  let sidecars fields ~name ~prefix =
+    if step.kind = `Ml then Interface_cache.optional_file fields ~name ~prefix ".exports"
+    else Ok fields
   in
-  discover Name_set.empty [] (step.Dep_graph.Step.modname :: references)
+  let imports ~name path =
+    let info = Cmi_format.read_cmi path in
+    (* An absent CRC means a generated alias target was not loaded. *)
+    if List.mem name generated_aliases then
+      List.filter_map (fun (unit, crc) -> Option.map (fun _ -> unit) crc) info.cmi_crcs
+    else List.map fst info.cmi_crcs
+  in
+  Interface_cache.fingerprints ~parsed ~resolve_name ~find ~sidecars ~imports step
 
 let artifact_key ~parsed ~rewriter ~tools ~scope ~generated_aliases ~effective_name ~source_path available (step : Dep_graph.Step.t) =
-  let* source = fingerprint_bytes "source" step.path in
+  let* source = Interface_cache.fingerprint "source" step.path in
   let* imported = read_refs ~parsed ~scope ~generated_aliases available effective_name step in
-  let deps =
-    List.map Sha256.to_hex scope.package_keys
-    |> List.sort String.compare
-    |> List.map (fun key -> "package", key)
-  in
+  let deps = Build_cache.digest_fields "package" scope.package_keys in
   let unit = effective_name step in
   let role = match step.kind with `Mli -> "interface" | `Ml -> "implementation" in
   let key =
@@ -138,7 +93,7 @@ let artifact_key ~parsed ~rewriter ~tools ~scope ~generated_aliases ~effective_n
                      "unit", unit; "role", role; "path", source_path step.path; source]
       @ Option.fold ~none:[] ~some:Rewriter.cache_fields rewriter
       @ Ppx.Prepared.cache_fields parsed step.path
-      @ deps @ List.sort compare imported)
+      @ deps @ imported)
   in
   Ok key
 
@@ -178,7 +133,7 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
         let store = Filename.concat tools.Pkg_toolchain.cache "ppx-ast" in
         let hasher = Digest_index.hasher tools.index in
         Ppx.Prepared.load_cached ~source_path ~store ~hasher ~driver_digest:driver.digest
-          (Rewriter.spec driver) sources
+          (rewriter_spec driver) sources
   in
   let* dag_groups = Dep_graph.plan_build_dag ~parsed sources in
   let alias_step path = { Dep_graph.Step.modname = Pipeline.module_name_of_file path; kind = `Ml; path } in
@@ -205,9 +160,21 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
     Option.to_list (Option.map (fun dir -> "-I" ^ dir) (Target.runtime_sources None)) in
   let unit_key = artifact_key ~parsed ~rewriter ~tools ~scope
       ~generated_aliases:layout.closed_aliases ~effective_name ~source_path in
+  let output_dir (step : Dep_graph.Step.t) =
+    if layout.public step.modname then directory else private_dir
+  in
+  let unit_output step artifact_directory ~hit =
+    let modname = effective_name step in
+    let file_prefix = String.uncapitalize_ascii modname in
+    let output_dir = output_dir step in
+    if artifact_directory <> output_dir then copy_artifacts artifact_directory output_dir;
+    { modname; kind = step.kind; path = step.path;
+      prefix = Filename.concat output_dir file_prefix;
+      object_file = Filename.concat artifact_directory (file_prefix ^ ".o"); hit }
+  in
   let compile_unit available imports ?precomputed_key (step : Dep_graph.Step.t) =
     let modname = effective_name step in
-    let output_dir = if layout.public step.modname then directory else private_dir in
+    let output_dir = output_dir step in
     let file_prefix = String.uncapitalize_ascii modname in
     let has_interface = Name_set.mem step.modname implementation_interfaces in
     let write target_dir =
@@ -224,22 +191,16 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
           export_policy = Seal; summaries; imports }
       in
       if tools.verbose then Printf.eprintf "compile %s\n%!" request.filename;
-      match step.kind with
-      | `Mli ->
-          let+ _ = Pipeline.compile_interface_file ~input:step.path
-            ?ast:(Ppx.Prepared.interface parsed step.path) request in ()
-      | `Ml ->
-          let* output = Pipeline.compile_file ~input:step.path
-            ?ast:(Ppx.Prepared.implementation parsed step.path) request in
+      let* output = Pipeline.compile_prepared ~parsed ~kind:step.kind ~input:step.path request in
+      match output with
+      | None -> Ok ()
+      | Some output ->
           let ssa = prefix ^ ".ssa" in
           let obj = prefix ^ ".o" in
           write_file ssa output.ssa;
           let* () = Pkg_toolchain.assemble tools ssa obj in
           Sys.remove ssa;
-          (match output.interface with
-          | Some interface when interface <> prefix ^ ".cmi" ->
-              write_if_changed (prefix ^ ".cmi") (read_file interface)
-          | _ -> ());
+          Pipeline.copy_interface ~prefix output;
           Export_summary.write_unit ~prefix output.exports;
           Export_summary.write_unit_object (prefix ^ ".opt");
           Ok ()
@@ -253,12 +214,9 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
             | None -> unit_key available step
           in
           let+ entry = Build_cache.ensure ~hasher:(Digest_index.hasher tools.index) ~store ~key write in
-          copy_artifacts entry.directory output_dir;
           entry.directory, entry.hit
     in
-    let prefix = Filename.concat output_dir file_prefix in
-    Ok { modname; kind = step.kind; path = step.path; prefix;
-         object_file = Filename.concat artifact_directory (file_prefix ^ ".o"); hit }
+    Ok (unit_output step artifact_directory ~hit)
   in
   let prelude_nodes = List.map (fun s -> Ocaml_group ([s], [])) prelude_steps in
   let prelude_len = List.length prelude_nodes in
@@ -279,18 +237,20 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
   let nodes = Array.of_list (prelude_nodes @ dag_nodes @ ending_nodes @ c_nodes) in
   let total_units = List.length all_ocaml_steps + List.length c_sources in
   let emit = match on_event with Some f -> f total_units | None -> fun _ -> () in
-  let local_summaries = Export_summary.Loader.create () in
-  let available_ref = ref Names.empty in
-  let imports_ref = ref [] in
-  let record_step out =
-    available_ref := Names.add out.modname (out.prefix ^ ".cmi") !available_ref;
-    match out.kind with
-    | `Mli -> ()
-    | `Ml ->
-        match Export_summary.Loader.lookup local_summaries ~unit_name:out.modname ~cmi:(out.prefix ^ ".cmi") with
-        | Some facts -> imports_ref := (out.modname, facts) :: !imports_ref
-        | None -> ()
+  let observe_step summaries (available, imports) out =
+    let cmi = out.prefix ^ ".cmi" in
+    let available = Names.add out.modname cmi available in
+    let imports = match out.kind with
+      | `Mli -> imports
+      | `Ml ->
+          match Export_summary.Loader.lookup summaries ~unit_name:out.modname ~cmi with
+          | Some facts -> (out.modname, facts) :: imports
+          | None -> imports
+    in
+    available, imports
   in
+  let local_summaries = Export_summary.Loader.create () in
+  let snapshot = ref (Names.empty, []) in
   let node_label = function
     | Ocaml_group (step :: _, _) -> step.path
     | Ocaml_group ([], _) -> ""
@@ -302,6 +262,7 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
     | C_unit _ -> []
   in
   let prepare i _results =
+    let available, imports = !snapshot in
     match nodes.(i) with
     | C_unit (c_idx, file) ->
         let basename = Printf.sprintf "c%d_%s.o" c_idx (Filename.remove_extension (Filename.basename file)) in
@@ -313,48 +274,31 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
           C_object obj))
     | Ocaml_group ([step], _) when Option.is_some cache -> (
         let store = Option.get cache in
-        let available = !available_ref in
-        let imports = !imports_ref in
         let* key = unit_key available step in
         match Build_cache.peek ~hasher:(Digest_index.hasher tools.index) ~store ~key () with
         | Some entry ->
-            let modname = effective_name step in
-            let output_dir = if layout.public step.modname then directory else private_dir in
-            let file_prefix = String.uncapitalize_ascii modname in
-            copy_artifacts entry.directory output_dir;
-            let prefix = Filename.concat output_dir file_prefix in
-            let object_file = Filename.concat entry.directory (file_prefix ^ ".o") in
-            Ok (`Ready (Ocaml_steps [{ modname; kind = step.kind; path = step.path; prefix; object_file; hit = true }]))
+            let out = unit_output step entry.directory ~hit:true in
+            Ok (`Ready (Ocaml_steps [out]))
         | None ->
             Ok (`Run (fun _report ->
               let+ out = compile_unit available imports ~precomputed_key:key step in
               Ocaml_steps [out])))
     | Ocaml_group (steps, _) ->
-        let available = !available_ref in
-        let imports = !imports_ref in
         Ok (`Run (fun _report ->
           let group_summaries = Export_summary.Loader.create () in
-          let rec run_group avail imps acc = function
+          let rec run_group ((avail, imps) as state) acc = function
             | [] -> Ok (Ocaml_steps (List.rev acc))
             | step :: rest ->
                 let* out = compile_unit avail imps step in
-                let avail = Names.add out.modname (out.prefix ^ ".cmi") avail in
-                let imps = match out.kind with
-                  | `Mli -> imps
-                  | `Ml ->
-                      match Export_summary.Loader.lookup group_summaries ~unit_name:out.modname ~cmi:(out.prefix ^ ".cmi") with
-                      | Some facts -> (out.modname, facts) :: imps
-                      | None -> imps
-                in
-                run_group avail imps (out :: acc) rest
+                run_group (observe_step group_summaries state out) (out :: acc) rest
           in
-          run_group available imports [] steps))
+          run_group (available, imports) [] steps))
   in
   let on_start i = emit (Start (i, node_label nodes.(i))) in
   let on_done i = function
     | Ocaml_steps outs ->
         List.iter (fun out ->
-          record_step out;
+          snapshot := observe_step local_summaries !snapshot out;
           emit (Finish (i, out.path, out.hit))) outs
     | C_object _ ->
         emit (Finish (i, node_label nodes.(i), false))

@@ -39,6 +39,14 @@ Phase 3 implements Wren-style stackful coroutines (§4.4 of the design doc)[^des
 - **Deterministic cleanup** — when a suspended or abandoned coroutine's refcount hits zero, `fiber_destroy` in `runtime/fiber.c` walks its shadow-stack slots and releases each live value and open reuse token before freeing the C stack and shadow buffer; OCaml task waiter/timer/ready links are normal ARC-managed lists. **Thread-exit teardown** (`fiber_tls_cleanup`, the `pthread_key` destructor in the shared runtime): snapshots and clears `s->sched_val`, frees the main fiber's buffers, detaches `current_state`/`current_fiber` (`= NULL`), closes `s->poller_fd`, frees `s`, and only then releases `sched_val` — so a custom finalizer run during cleanup (or another `pthread_key` destructor running afterwards) gets fresh TLS safely instead of dereferencing freed memory. Pinned by `test_tls_cleanup_queued_fibers` in `tests/stdlib_runtime.c`.
 - **Event poller** — descriptor waits use `kqueue` on Darwin/BSD and `epoll` on Linux. Both backends index the registry by poller and descriptor and reuse watch and waiter slots. Kernel events carry a slot generation so events from an earlier watch cannot wake a new waiter using that slot.
 
+The shadow value stack and the reuse-token stack use the same buffer growth
+and bounds checks. Fixed-arity and batched value pushes use the same slot
+writer. Each stack keeps its own cleanup operation.
+
+On the main fiber, sleeping, descriptor waits, condition waits, and task
+joins share the scheduler drive loop. Each caller supplies its completion
+test and handles an idle scheduler according to the operation's contract.
+
 ## Fiber state in the single-thread runtime
 
 The single-thread ARC Fiber object uses a process-owned main state, current
@@ -139,6 +147,11 @@ waits across consecutive batches.
 the monotonic deadline and cancellation rules of descriptor waits and
 returns `Fiber.Wait_result.t`. Notification uses the ready queue directly.
 An unbounded condition wait alone does not keep the poller active.
+The scheduler stores deadline, cancellation, task handle, and completion
+state in the same private wait record for both kinds of wait. The payload
+identifies the condition or holds the descriptor, direction, and polling
+token. Both kinds share the dispatch that suspends a task or drives the
+scheduler from the main fiber. Main-fiber sleep uses the same dispatch.
 
 `signal` schedules the oldest noncancelled waiter on that condition.
 `broadcast` schedules all its noncancelled waiters. Notifications sent

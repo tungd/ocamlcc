@@ -5,43 +5,9 @@
 (*                                                                        *)
 (**************************************************************************)
 
-external raise : exn -> 'a = "%raise"
-external ( = ) : 'a -> 'a -> bool = "%equal"
-external ( <> ) : 'a -> 'a -> bool = "%notequal"
-external ( < ) : 'a -> 'a -> bool = "%lessthan"
-external ( > ) : 'a -> 'a -> bool = "%greaterthan"
-external ( <= ) : 'a -> 'a -> bool = "%lessequal"
-external ( >= ) : 'a -> 'a -> bool = "%greaterequal"
-external not : bool -> bool = "%boolnot"
-external ( && ) : bool -> bool -> bool = "%sequand"
-external ( || ) : bool -> bool -> bool = "%sequor"
-external ( ~- ) : int -> int = "%negint"
-external ( + ) : int -> int -> int = "%addint"
-external ( - ) : int -> int -> int = "%subint"
-external ( * ) : int -> int -> int = "%mulint"
-external ( land ) : int -> int -> int = "%andint"
-external ( lor ) : int -> int -> int = "%orint"
-external ( lxor ) : int -> int -> int = "%xorint"
-external ( lsl ) : int -> int -> int = "%lslint"
-external ( lsr ) : int -> int -> int = "%lsrint"
+include CamlinternalPrimitives
 
-external int_of_char : char -> int = "%identity"
-external char_of_int : int -> char = "%identity"
 external unsafe_bytes_of_string : string -> bytes = "%identity"
-
-external bytes_create : int -> bytes = "caml_create_bytes"
-external bytes_unsafe_get : bytes -> int -> char = "%bytes_unsafe_get"
-external bytes_unsafe_set : bytes -> int -> char -> unit = "%bytes_unsafe_set"
-
-external i64_of_int : int -> int64 = "%int64_of_int"
-external i64_to_int : int64 -> int = "%int64_to_int"
-external i64_add : int64 -> int64 -> int64 = "%int64_add"
-external i64_sub : int64 -> int64 -> int64 = "%int64_sub"
-
-type mutex_t
-external mutex_new : unit -> mutex_t = "caml_ml_mutex_new"
-external mutex_lock : mutex_t -> unit = "caml_ml_mutex_lock"
-external mutex_unlock : mutex_t -> unit = "caml_ml_mutex_unlock"
 
 type 'a weak_t
 external weak_create : int -> 'a weak_t = "ocamlcc_weak_create"
@@ -79,66 +45,60 @@ type out_channel = channel
 
 type 'a mref = { mutable contents : 'a }
 
-let out_lock = mutex_new ()
+let out_lock = Mutex.create ()
 let out_slots : channel weak_t mref = { contents = weak_create 16 }
 let out_len : int mref = { contents = 0 }
 
+let open_slot slots index =
+  match weak_get slots index with
+  | Some ch when ch.closed -> weak_set slots index None; None
+  | entry -> entry
+
 let register_out ch =
-  mutex_lock out_lock;
-  let slots = out_slots.contents in
-  let len = out_len.contents in
-  let cap = weak_length slots in
-  let rec find_free i =
-    if i >= len then -1
-    else
-      match weak_get slots i with
-      | None -> i
-      | Some c ->
-          if c.closed then begin weak_set slots i None; i end
-          else find_free (i + 1)
-  in
-  let idx = find_free 0 in
-  if idx >= 0 then
-    weak_set slots idx (Some ch)
-  else if len < cap then begin
-    weak_set slots len (Some ch);
-    out_len.contents <- len + 1
-  end else begin
-    let next = weak_create (cap * 2) in
-    let rec copy i dst =
-      if i >= len then dst
+  Mutex.protect out_lock (fun () ->
+    let slots = out_slots.contents in
+    let len = out_len.contents in
+    let cap = weak_length slots in
+    let rec find_free i =
+      if i >= len then -1
       else
-        match weak_get slots i with
-        | Some c when not c.closed ->
-            weak_set next dst (Some c);
-            copy (i + 1) (dst + 1)
-        | _ -> copy (i + 1) dst
+        match open_slot slots i with
+        | None -> i
+        | Some _ -> find_free (i + 1)
     in
-    let nlen = copy 0 0 in
-    weak_set next nlen (Some ch);
-    out_slots.contents <- next;
-    out_len.contents <- nlen + 1
-  end;
-  mutex_unlock out_lock
+    let idx = find_free 0 in
+    if idx >= 0 then
+      weak_set slots idx (Some ch)
+    else if len < cap then begin
+      weak_set slots len (Some ch);
+      out_len.contents <- len + 1
+    end else begin
+      let next = weak_create (cap * 2) in
+      let rec copy i dst =
+        if i >= len then dst
+        else
+          match open_slot slots i with
+          | Some _ as entry ->
+              weak_set next dst entry;
+              copy (i + 1) (dst + 1)
+          | None -> copy (i + 1) dst
+      in
+      let nlen = copy 0 0 in
+      weak_set next nlen (Some ch);
+      out_slots.contents <- next;
+      out_len.contents <- nlen + 1
+    end)
 
 let out_channels_list () =
-  mutex_lock out_lock;
-  let slots = out_slots.contents in
-  let rec collect i acc =
-    if i < 0 then acc
-    else
-      match weak_get slots i with
-      | None -> collect (i - 1) acc
-      | Some c ->
-          if c.closed then begin
-            weak_set slots i None;
-            collect (i - 1) acc
-          end else
-            collect (i - 1) (c :: acc)
-  in
-  let lst = collect (out_len.contents - 1) [] in
-  mutex_unlock out_lock;
-  lst
+  Mutex.protect out_lock (fun () ->
+    let slots = out_slots.contents in
+    let rec collect i acc =
+      if i < 0 then acc
+      else match open_slot slots i with
+        | None -> collect (i - 1) acc
+        | Some ch -> collect (i - 1) (ch :: acc)
+    in
+    collect (out_len.contents - 1) [])
 
 let make_channel fd is_out =
   {
@@ -168,6 +128,8 @@ let () = register_channel_openers open_descriptor_out open_descriptor_in
 
 let set_channel_name (_ch : channel) (_name : string) = ()
 
+let check_open ch = if ch.closed then raise (Sys_error "Closed channel")
+
 let flush_internal ch =
   if ch.is_out && not ch.closed then begin
     let n = ch.cur in
@@ -178,11 +140,10 @@ let flush_internal ch =
     if ch.is_std then stdio_flush ch.fd
   end
 
-let flush ch =
-  if not ch.closed then flush_internal ch
+let flush = flush_internal
 
 let write_bytes ch src ofs len =
-  if ch.closed then raise (Sys_error "Closed channel");
+  check_open ch;
   if len > 0 then begin
     if ch.cur + len <= bufsz && not ch.unbuffered then begin
       CamlinternalBulkOps.blit_bytes src ofs ch.buf ch.cur len;
@@ -200,7 +161,7 @@ let write_bytes ch src ofs len =
   end
 
 let output_char ch c =
-  if ch.closed then raise (Sys_error "Closed channel");
+  check_open ch;
   if not ch.unbuffered && ch.cur < bufsz then begin
     bytes_unsafe_set ch.buf ch.cur c;
     ch.cur <- ch.cur + 1
@@ -219,7 +180,7 @@ let unsafe_output_string ch src ofs len =
   write_bytes ch (unsafe_bytes_of_string src) ofs len
 
 let output_int ch n =
-  if ch.closed then raise (Sys_error "Closed channel");
+  check_open ch;
   if ch.cur + 4 > bufsz then flush_internal ch;
   let pos = ch.cur in
   bytes_unsafe_set ch.buf pos (char_of_int ((n lsr 24) land 0xff));
@@ -230,7 +191,7 @@ let output_int ch n =
   if ch.unbuffered then flush_internal ch
 
 let refill ch =
-  if ch.closed then raise (Sys_error "Closed channel");
+  check_open ch;
   ch.cur <- 0;
   ch.max <- 0;
   let r = raw_fd_read ch.fd ch.buf 0 bufsz in
@@ -238,7 +199,7 @@ let refill ch =
   r
 
 let input_char ch =
-  if ch.closed then raise (Sys_error "Closed channel");
+  check_open ch;
   if ch.cur >= ch.max then begin
     if refill ch = 0 then raise End_of_file
   end;
@@ -248,27 +209,21 @@ let input_char ch =
 
 let input_byte ch = int_of_char (input_char ch)
 
+let[@inline] read_buffered ch len transfer =
+  if ch.cur < ch.max || refill ch <> 0 then begin
+    let available = ch.max - ch.cur in
+    let take = if len < available then len else available in
+    transfer ch.buf ch.cur take;
+    ch.cur <- ch.cur + take;
+    take
+  end else 0
+
 let unsafe_input ch dst ofs len =
-  if ch.closed then raise (Sys_error "Closed channel");
+  check_open ch;
   if len = 0 then 0
-  else
-    let avail = ch.max - ch.cur in
-    if avail > 0 then begin
-      let take = if len < avail then len else avail in
-      CamlinternalBulkOps.blit_bytes ch.buf ch.cur dst ofs take;
-      ch.cur <- ch.cur + take;
-      take
-    end else if len >= bufsz then
-      raw_fd_read ch.fd dst ofs len
-    else
-      let r = refill ch in
-      if r = 0 then 0
-      else begin
-        let take = if len < r then len else r in
-        CamlinternalBulkOps.blit_bytes ch.buf 0 dst ofs take;
-        ch.cur <- take;
-        take
-      end
+  else if ch.cur >= ch.max && len >= bufsz then raw_fd_read ch.fd dst ofs len
+  else read_buffered ch len (fun bytes pos take ->
+    CamlinternalBulkOps.blit_bytes bytes pos dst ofs take)
 
 let input_int ch =
   let b0 = input_byte ch in
@@ -280,7 +235,7 @@ let input_int ch =
   (w lxor sign) - sign
 
 let input_scan_line ch =
-  if ch.closed then raise (Sys_error "Closed channel");
+  check_open ch;
   let avail = ch.max - ch.cur in
   let avail = if avail = 0 then refill ch else avail in
   if avail = 0 then 0
@@ -292,36 +247,32 @@ let input_scan_line ch =
     in
     find ch.cur
 
-let seek_out_64 ch pos =
-  if ch.closed then raise (Sys_error "Closed channel");
-  flush_internal ch;
-  let _ = raw_fd_lseek ch.fd pos 0 in
-  ()
+let seek_64 ~output ch pos =
+  check_open ch;
+  if output then flush_internal ch;
+  ignore (raw_fd_lseek ch.fd pos 0);
+  if not output then begin
+    ch.cur <- 0;
+    ch.max <- 0
+  end
 
+let seek_out_64 = seek_64 ~output:true
+let seek_in_64 = seek_64 ~output:false
 let seek_out ch pos = seek_out_64 ch (i64_of_int pos)
-
-let pos_out_64 ch =
-  if ch.closed then raise (Sys_error "Closed channel");
-  i64_add (raw_fd_lseek ch.fd 0L 1) (i64_of_int ch.cur)
-
-let pos_out ch = i64_to_int (pos_out_64 ch)
-
-let seek_in_64 ch pos =
-  if ch.closed then raise (Sys_error "Closed channel");
-  let _ = raw_fd_lseek ch.fd pos 0 in
-  ch.cur <- 0;
-  ch.max <- 0
-
 let seek_in ch pos = seek_in_64 ch (i64_of_int pos)
 
-let pos_in_64 ch =
-  if ch.closed then raise (Sys_error "Closed channel");
-  i64_sub (raw_fd_lseek ch.fd 0L 1) (i64_of_int (ch.max - ch.cur))
+let position ch offset =
+  check_open ch;
+  i64_add (raw_fd_lseek ch.fd 0L 1) (i64_of_int offset)
 
+let pos_out_64 ch = position ch ch.cur
+let pos_out ch = i64_to_int (pos_out_64 ch)
+
+let pos_in_64 ch = position ch (ch.cur - ch.max)
 let pos_in ch = i64_to_int (pos_in_64 ch)
 
 let channel_size_64 ch =
-  if ch.closed then raise (Sys_error "Closed channel");
+  check_open ch;
   if ch.is_out then flush_internal ch;
   raw_fd_size ch.fd
 
@@ -329,12 +280,7 @@ let channel_size ch = i64_to_int (channel_size_64 ch)
 
 let close_channel ch =
   if not ch.closed then begin
-    let flush_err =
-      if ch.is_out then
-        try flush_internal ch; None
-        with e -> Some e
-      else None
-    in
+    let flush_err = try flush_internal ch; None with e -> Some e in
     let close_err =
       if not ch.is_std then
         try raw_fd_close ch.fd; None
@@ -363,31 +309,15 @@ let isatty ch =
   if ch.closed then false else raw_fd_isatty ch.fd
 
 let unsafe_input_bigarray ch ba bofs len =
-  if ch.closed then raise (Sys_error "Closed channel");
+  check_open ch;
   if len = 0 then begin
     ba_of_bytes_slice ba bofs ch.buf 0 0;
     0
-  end else begin
-    let avail = ch.max - ch.cur in
-    if avail > 0 then begin
-      let take = if len < avail then len else avail in
-      ba_of_bytes_slice ba bofs ch.buf ch.cur take;
-      ch.cur <- ch.cur + take;
-      take
-    end else begin
-      let r = refill ch in
-      if r = 0 then 0
-      else begin
-        let take = if len < r then len else r in
-        ba_of_bytes_slice ba bofs ch.buf 0 take;
-        ch.cur <- take;
-        take
-      end
-    end
-  end
+  end else
+    read_buffered ch len (fun bytes pos take -> ba_of_bytes_slice ba bofs bytes pos take)
 
 let unsafe_output_bigarray ch ba bofs len =
-  if ch.closed then raise (Sys_error "Closed channel");
+  check_open ch;
   let rec loop ofs rem =
     if rem <= 0 then begin
       if ch.unbuffered then flush_internal ch

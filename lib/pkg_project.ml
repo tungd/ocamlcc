@@ -2,22 +2,11 @@ open Ocpkg_format
 open Sys_util
 open Result_syntax
 
-type t = { root : string; manifest : manifest }
-type path_package = {
-  path_pkg_name : Package_name.t;
-  path_root : string;
-  path_manifest : manifest;
-}
+include Pkg_build_types.Project
 
 module Catalog = struct
   type t = { root : string; digest : Sha256.t; recipes : recipe list }
 end
-
-let io f =
-  try f () with
-  | Sys_error msg -> Error msg
-  | Unix.Unix_error (code, op, path) ->
-      Error (Printf.sprintf "%s %s: %s" op path (Unix.error_message code))
 
 let manifest_path root = Filename.concat root "ocpkg.mod"
 let lock_path root = Filename.concat root "ocpkg.lock"
@@ -44,7 +33,7 @@ let open_workspace () =
       if parent = directory then Error "cannot find ocpkg.mod"
       else find parent
   in
-  io (fun () -> find (Sys.getcwd ()))
+  io_result (fun () -> find (Sys.getcwd ()))
 
 let root_catalog () =
   match Target.installed_toolchain () with
@@ -53,23 +42,20 @@ let root_catalog () =
       if Sys.file_exists path then Some path else None
   | None -> Target.search_upwards "packages/snapshots/default.snap"
 
-let resolve_snapshot ~root snapshot =
-  if Filename.is_relative snapshot then Filename.concat root snapshot else snapshot
-
 let catalog_root (workspace : t) =
   let snapshot = workspace.manifest.snapshot in
   if snapshot = "default" then
     match Target.installed_toolchain () with
     | Some path -> path
     | None -> Option.value (Target.search_upwards "packages") ~default:workspace.root
-  else Filename.dirname (resolve_snapshot ~root:workspace.root snapshot)
+  else Filename.dirname (resolve_relative ~root:workspace.root snapshot)
 
 let catalog (workspace : t) =
-  io (fun () ->
+  io_result (fun () ->
     let snapshot = workspace.manifest.snapshot in
     let path =
       if snapshot = "default" then root_catalog ()
-      else Some (resolve_snapshot ~root:workspace.root snapshot)
+      else Some (resolve_relative ~root:workspace.root snapshot)
     in
     match path with
     | None -> Error "cannot find the default package snapshot"
@@ -101,9 +87,7 @@ let relative_dir ~from_dir ~to_dir =
   | parts -> String.concat "/" parts
 
 let resolve_path_entry ~parent_dir raw_dir =
-  let candidate =
-    if Filename.is_relative raw_dir then Filename.concat parent_dir raw_dir else raw_dir
-  in
+  let candidate = resolve_relative ~root:parent_dir raw_dir in
   try
     let canonical = Unix.realpath candidate in
     match (Unix.lstat canonical).st_kind with
@@ -111,55 +95,42 @@ let resolve_path_entry ~parent_dir raw_dir =
     | _ -> Error ("path dependency is not a directory: " ^ candidate)
   with
   | Unix.Unix_error (Unix.ENOENT, _, _) -> Error ("missing path dependency directory: " ^ candidate)
-  | Unix.Unix_error (code, op, path) ->
-      Error (Printf.sprintf "%s %s: %s" op path (Unix.error_message code))
+  | Unix.Unix_error (code, op, path) -> Error (unix_error code op path)
 
 module Pkg_map = Map.Make (Package_name)
 module Pkg_set = Set.Make (Package_name)
 
 let resolve_paths (workspace : t) =
-  io (fun () ->
-    let rec visit active visited ordered parent_dir (dep_name, raw_dir) =
+  io_result (fun () ->
+    let children dir paths = List.map (fun child -> dir, child) paths in
+    let resolve state (parent_dir, (dep_name, raw_dir)) =
       let name_str = Package_name.to_string dep_name in
-      if Pkg_set.mem dep_name active then
-        Error ("package dependency cycle: " ^ name_str)
-      else
-        let* dir = resolve_path_entry ~parent_dir raw_dir in
-        match Pkg_map.find_opt dep_name visited with
-        | Some existing ->
-            if existing.path_root = dir then Ok (visited, ordered)
-            else Error (Printf.sprintf "conflicting paths for %s: %s vs %s" name_str existing.path_root dir)
-        | None ->
-            let modfile = manifest_path dir in
-            if not (existing_file modfile) then
-              Error ("missing path package manifest: " ^ modfile)
-            else
-              let* m = decode modfile parse_manifest in
-              if m.project <> dep_name then
-                Error (Printf.sprintf "path package %s claims module %s" name_str (Package_name.to_string m.project))
-              else if m.kind <> Static && m.kind <> Ppx then
-                Error ("path package must have kind static or ppx: " ^ name_str)
-              else if m.replacements <> [] then
-                Error ("path package cannot declare replace: " ^ name_str)
+      match state with
+      | Digraph.Visiting -> Error ("package dependency cycle: " ^ name_str)
+      | previous ->
+          let* dir = resolve_path_entry ~parent_dir raw_dir in
+          match previous with
+          | Digraph.Visited existing when existing.path_root = dir -> Ok None
+          | Visited existing ->
+              Error (Printf.sprintf "conflicting paths for %s: %s vs %s" name_str existing.path_root dir)
+          | Visiting -> assert false
+          | Pending ->
+              let modfile = manifest_path dir in
+              if not (existing_file modfile) then Error ("missing path package manifest: " ^ modfile)
               else
-                let active = Pkg_set.add dep_name active in
-                let* visited, ordered =
-                  List.fold_left (fun acc child ->
-                    let* visited, ordered = acc in
-                    visit active visited ordered dir child)
-                    (Ok (visited, ordered)) m.paths
-                in
-                let pkg = { path_pkg_name = dep_name; path_root = dir; path_manifest = m } in
-                Ok (Pkg_map.add dep_name pkg visited, pkg :: ordered)
+                let* m = decode modfile parse_manifest in
+                if m.project <> dep_name then
+                  Error (Printf.sprintf "path package %s claims module %s" name_str (Package_name.to_string m.project))
+                else if m.kind <> Static && m.kind <> Ppx then
+                  Error ("path package must have kind static or ppx: " ^ name_str)
+                else if m.replacements <> [] then
+                  Error ("path package cannot declare replace: " ^ name_str)
+                else
+                  let pkg = { path_pkg_name = dep_name; path_root = dir; path_manifest = m } in
+                  Ok (Some (pkg, children dir m.paths))
     in
-    let root_active = Pkg_set.singleton workspace.manifest.project in
-    let+ _, ordered =
-      List.fold_left (fun acc child ->
-        let* visited, ordered = acc in
-        visit root_active visited ordered workspace.root child)
-        (Ok (Pkg_map.empty, [])) workspace.manifest.paths
-    in
-    List.rev ordered)
+    Digraph.dependency_order ~active:[workspace.manifest.project] ~key:(fun (_, (name, _)) -> name)
+      ~resolve (children workspace.root workspace.manifest.paths))
 
 let merged_requirements (manifest : manifest) (path_packages : path_package list) =
   let path_names =
@@ -208,7 +179,7 @@ let catalog_rewriters (manifest : manifest) path_packages =
   Pkg_set.elements names
 
 let make_path_locks ~root path_packages =
-  io (fun () ->
+  io_result (fun () ->
     let canonical_root = Unix.realpath root in
     Ok (List.map (fun p ->
       { path_name = p.path_pkg_name; directory = relative_dir ~from_dir:canonical_root ~to_dir:p.path_root })
@@ -235,7 +206,7 @@ let make_lock (workspace : t) (catalog : Catalog.t) =
 
 let saved_lock (workspace : t) =
   let path = lock_path workspace.root in
-  io (fun () ->
+  io_result (fun () ->
     match Unix.lstat path with
     | _ -> let+ lock = decode path parse_lock in Some lock
     | exception Unix.Unix_error (Unix.ENOENT, _, _) -> Ok None)
@@ -272,17 +243,17 @@ let read_lock ?missing (workspace : t) =
   | None, None -> Error ("cannot find " ^ lock_path workspace.root)
 
 let write_lock (workspace : t) lock =
-  io (fun () ->
+  io_result (fun () ->
     write_if_changed (lock_path workspace.root) (print_lock lock);
     Ok ())
 
 let write_manifest (workspace : t) =
-  io (fun () ->
+  io_result (fun () ->
     write_if_changed (manifest_path workspace.root) (print_manifest workspace.manifest);
     Ok ())
 
 let initialize ~name =
-  io (fun () ->
+  io_result (fun () ->
     let root = Sys.getcwd () in
     if Sys.file_exists (manifest_path root) then Error "ocpkg.mod already exists"
     else
@@ -305,7 +276,7 @@ let initialize ~name =
       workspace)
 
 let write_dependencies ?(update_manifest = true) (workspace : t) lock =
-  io (fun () ->
+  io_result (fun () ->
     let m_path = manifest_path workspace.root in
     let orig_manifest =
       if update_manifest && existing_file m_path then Some (read_file m_path) else None
@@ -321,13 +292,10 @@ let write_dependencies ?(update_manifest = true) (workspace : t) lock =
         error)
 
 let with_lock mode (workspace : t) f =
-  io (fun () ->
+  io_result (fun () ->
     let directory = Filename.concat workspace.root ".ocpkg" in
     mkdir_p directory;
-    let lock = Filename.concat directory "dependencies.lock" in
-    let fd = Unix.openfile lock [Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC] 0o600 in
-    Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-      Unix.lockf fd mode 0;
+    with_file_lock ~mode (Filename.concat directory "dependencies.lock") (fun () ->
       let* manifest = decode (manifest_path workspace.root) parse_manifest in
       f {workspace with manifest}))
 
@@ -338,15 +306,6 @@ let catalog_package (catalog : Catalog.t) key =
   match List.find_opt (fun recipe -> recipe.package.name = key) catalog.recipes with
   | Some recipe -> Ok recipe
   | None -> Error ("missing package: " ^ Package_name.to_string key)
-
-let map_result f values =
-  let rec collect acc = function
-    | [] -> Ok (List.rev acc)
-    | value :: rest ->
-        let* value = f value in
-        collect (value :: acc) rest
-  in
-  collect [] values
 
 let update ?update_manifest ~mode (workspace : t) ~previous next =
   Pkg_vendor.reconcile ~mode ~cache:archive_cache
@@ -390,7 +349,7 @@ let add ~fetch workspace specs =
     let* recipe = catalog_package catalog name in
     Ok {recipe.package with version = Option.value ~default:recipe.package.version version}
   in
-  let* selected = map_result request (List.sort_uniq String.compare specs) in
+  let* selected = Result_list.map request (List.sort_uniq String.compare specs) in
   let selected = List.sort_uniq compare selected in
   let names = List.map (fun (item : requirement) -> item.name) selected in
   if List.length names <> List.length (List.sort_uniq Package_name.compare names) then
@@ -402,7 +361,7 @@ let add ~fetch workspace specs =
     selected
 
 let direct_names (manifest : manifest) specs =
-  let* names = map_result Package_name.of_string specs in
+  let* names = Result_list.map Package_name.of_string specs in
   match List.find_opt (fun name ->
     not (List.exists (fun (item : requirement) -> item.name = name) manifest.requirements)) names with
   | Some name -> Error ("not a direct dependency: " ^ Package_name.to_string name)
@@ -432,7 +391,7 @@ let upgrade ~fetch workspace specs =
   let* catalog = catalog workspace in
   let* names = if specs = [] then Ok (List.map (fun (item : requirement) -> item.name) manifest.requirements)
     else direct_names manifest specs in
-  let* selected = map_result (fun name -> let+ recipe = catalog_package catalog name in recipe.package) names in
+  let* selected = Result_list.map (fun name -> let+ recipe = catalog_package catalog name in recipe.package) names in
   let workspace = {workspace with manifest = replace_requirements manifest selected} in
   let* lock = pin_selection workspace previous catalog selected in
   update ~mode:(Materialize fetch) workspace ~previous:previous.packages lock

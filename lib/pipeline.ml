@@ -3,48 +3,7 @@
 let module_name_of_file filename =
   String.capitalize_ascii (Filename.remove_extension (Filename.basename filename))
 
-module Request = struct
-  type export_policy = Omit | Collect | Seal
-
-  type t = {
-    filename : string;
-    modname : string;
-    include_dirs : string list;
-    hidden_include_dirs : string list;
-    stdlib_dir : string option;
-    output_prefix : string option;
-    emit_cmi : bool;
-    nopervasives : bool;
-    nostdlib : bool;
-    no_alias_deps : bool;
-    nolabels : bool;
-    open_modules : string list;
-    emit_entry : bool;
-    inline_single_thread_rc : bool;
-    target : Target.t;
-    mode : Build_mode.t;
-    debug_info : bool;
-    imports : (string * Anf.exports) list;
-    summaries : Export_summary.Loader.t option;
-    export_policy : export_policy;
-  }
-
-  let create ~filename ~modname =
-    { filename; modname; include_dirs = []; hidden_include_dirs = []; stdlib_dir = None;
-      output_prefix = None; emit_cmi = false; nopervasives = false;
-      nostdlib = false; no_alias_deps = false; nolabels = false;
-      open_modules = []; emit_entry = true; inline_single_thread_rc = false;
-      target = Target.detect_host_target (); mode = Build_mode.Release; debug_info = false;
-      imports = []; summaries = None; export_policy = Omit }
-end
-
-module Output = struct
-  type t = {
-    ssa : string;
-    interface : string option;
-    exports : Anf.exports;
-  }
-end
+include Pipeline_types
 
 let lower_source ?ast ?input ?resolve_imports (request : Request.t) source =
   let open Sys_util.Result_syntax in
@@ -108,20 +67,22 @@ let compile_source_with_input ?ast ?input (request : Request.t) source =
 
 let compile_source ?ast request source = compile_source_with_input ?ast request source
 
-let read_source filename =
-  try Ok (Sys_util.read_file filename) with Sys_error msg -> Error msg
+let read_source ~ast ?input filename =
+  if Option.is_some ast then Ok ""
+  else
+    try Ok (Sys_util.read_file (Option.value ~default:filename input))
+    with Sys_error msg -> Error msg
 
 let compile_file ?ast ?input (request : Request.t) =
   let open Sys_util.Result_syntax in
-  let* source = if Option.is_some ast then Ok ""
-    else read_source (Option.value ~default:request.filename input) in
+  let* source = read_source ~ast ?input request.filename in
   compile_source_with_input ?ast ?input request source
 
 let compile_embedded_file ?ast (request : Request.t) =
   let open Sys_util.Result_syntax in
   let request = { request with nostdlib = true; nopervasives = true;
     export_policy = Collect } in
-  let* source = if Option.is_some ast then Ok "" else read_source request.filename in
+  let* source = read_source ~ast request.filename in
   let* implementation, anf, exported = lower_source ?ast ~resolve_imports:true request source in
   let anf, _, _ = Arc_pass.run_with_effects ~exported anf in
   Embedded_c.emit ~cmis:implementation.cmis ~modname:request.modname ~exported anf
@@ -131,8 +92,24 @@ let compile_interface_file ?ast ?input (request : Request.t) =
   let { Request.filename; modname; include_dirs; hidden_include_dirs; output_prefix; nopervasives;
         nostdlib; no_alias_deps; nolabels; open_modules; _ } = request
   in
-  let* source = if Option.is_some ast then Ok ""
-    else read_source (Option.value ~default:filename input) in
+  let* source = read_source ~ast ?input filename in
   Frontend.compile_interface ?ast ~include_dirs ~hidden_include_dirs ?output_prefix ~nopervasives
     ~nostdlib ~no_alias_deps ~nolabels ~open_modules ~filename ~modname source
   |> Result.map_error (fun { Frontend.msg } -> msg)
+
+let compile_prepared ~parsed ~kind ?input (request : Request.t) =
+  let open Sys_util.Result_syntax in
+  let path = Option.value ~default:request.filename input in
+  match kind with
+  | `Mli ->
+      let+ _ = compile_interface_file ?ast:(Ppx.Prepared.interface parsed path) ?input request in
+      None
+  | `Ml ->
+      let+ output = compile_file ?ast:(Ppx.Prepared.implementation parsed path) ?input request in
+      Some output
+
+let copy_interface ~prefix (output : Output.t) =
+  let destination = prefix ^ ".cmi" in
+  Option.iter (fun source ->
+    if source <> destination then Sys_util.write_if_changed destination (Sys_util.read_file source))
+    output.interface

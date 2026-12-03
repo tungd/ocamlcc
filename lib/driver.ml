@@ -5,95 +5,7 @@ open Result_syntax
    QBE target assembly, C/NDK/xcrun toolchain invocation, optional C header +
    FFI shim generation, and runtime/stdlib linking. *)
 
-type target_os = Target.os =
-  | Darwin
-  | Linux
-  | Ios
-  | Ios_sim
-  | Android
-  | Windows
-
-type target_spec = Target.t = {
-  name : string;
-  qbe_target : string;
-  os : target_os;
-  arch : string;
-}
-
-type output_kind =
-  | Kind_exe
-  | Kind_shared
-  | Kind_static
-  | Kind_obj
-  | Kind_asm
-  | Kind_xcframework
-
-type build_step = Dep_graph.Step.t = {
-  modname : string;
-  kind : [ `Mli | `Ml ];
-  path : string;
-}
-
-type config = {
-  inputs : string list;
-  ppx : Ppx.spec list;
-  dump_source : bool;
-  output : string option;
-  target : string option;
-  kind : output_kind option;
-  include_dirs : string list;
-  nostdlib : bool;
-  nopervasives : bool;
-  no_main : bool;
-  emit_header : string option;
-  qbe_path : string option;
-  cc_path : string option;
-  ar_path : string option;
-  sysroot : string option;
-  runtime_dir : string option;
-  prebuilt_rt_dir : string option;
-  inline_single_thread_rc : bool;
-  stdlib_src_dir : string option;
-  prebuilt_stdlib_dir : string option;
-  work_dir : string option;
-  mode : Build_mode.t;
-  debug_info : bool;
-  cache_dir : string option;
-  no_cache : bool;
-  extra_cflags : string list;
-  extra_ldflags : string list;
-  verbose : bool;
-}
-
-let default_config () =
-  { inputs = [];
-    ppx = [];
-    dump_source = false;
-    output = None;
-    target = None;
-    kind = None;
-    include_dirs = [];
-    nostdlib = false;
-    nopervasives = false;
-    no_main = false;
-    emit_header = None;
-    qbe_path = None;
-    cc_path = None;
-    ar_path = None;
-    sysroot = None;
-    runtime_dir = None;
-    prebuilt_rt_dir = None;
-    inline_single_thread_rc = false;
-    stdlib_src_dir = None;
-    prebuilt_stdlib_dir = None;
-    work_dir = None;
-    mode = Build_mode.Release;
-    debug_info = false;
-    cache_dir = None;
-    no_cache = false;
-    extra_cflags = [];
-    extra_ldflags = [];
-    verbose = false }
+include Driver_config
 
 let resolve_target = Target.resolve
 
@@ -156,18 +68,6 @@ let headers cfg ~parsed ~include_dirs ~nostdlib ~work_dir steps =
       C_bindgen.generate_headers ~parsed ~include_dirs ~nopervasives:cfg.nopervasives
         ~nostdlib ~work_dir ~output interfaces
 
-let compiler_binary () =
-  let exe = Sys.executable_name in
-  if Filename.is_implicit exe then Option.value (find_in_path exe) ~default:exe
-  else exe
-
-let matching_files directory extensions =
-  if not (Sys.file_exists directory && Sys.is_directory directory) then []
-  else
-    Sys.readdir directory |> Array.to_list
-    |> List.filter (fun name -> List.exists (Filename.check_suffix name) extensions)
-    |> List.sort String.compare |> List.map (Filename.concat directory)
-
 let os_label = function
   | Darwin -> "darwin"
   | Linux -> "linux"
@@ -180,7 +80,7 @@ let compute_toolchain_key ~compiler ~qbe ~(target : Target.t) ~mode ~debug_info
     ~single_thread ~nostdlib ~nopervasives ~stdlib =
   let stdlib_files =
     match Stdlib_build.interface_dir stdlib with
-    | Some dir -> matching_files dir [".cmi"; ".a.opt"; ".exports"]
+    | Some dir -> files_with_extensions dir [".cmi"; ".a.opt"; ".exports"]
     | None -> []
   in
   let qbe_files, qbe_mode =
@@ -212,78 +112,53 @@ let parse_make_deps raw =
     | Some idx -> String.sub normalized (idx + 1) (String.length normalized - idx - 1)
     | None -> normalized
   in
-  String.split_on_char ' ' body
-  |> List.concat_map (String.split_on_char '\n')
-  |> List.concat_map (String.split_on_char '\r')
-  |> List.concat_map (String.split_on_char '\t')
-  |> List.filter (fun tok -> tok <> "")
+  String.map (function '\n' | '\r' | '\t' -> ' ' | c -> c) body
+  |> String.split_on_char ' ' |> List.filter (fun token -> token <> "")
 
-let compile_asm_list ~cache_dir ~verbose toolchain flags ~work_dir inputs =
+type native_source = Assembly | C
+
+let compile_native kind ~cache_dir ~verbose (toolchain : Target.Toolchain.t) flags ~work_dir inputs =
   match cache_dir with
   | None -> Linker.compile_many ~verbose ~work_dir toolchain flags inputs
   | Some cache ->
-      let store = Filename.concat cache "occ-obj" in
+      let language, directory = match kind with
+        | Assembly -> "asm", "occ-obj"
+        | C -> "c", "occ-c"
+      in
+      let store = Filename.concat cache directory in
       let base_fields =
-        [ "schema", "1"; "kind", "asm"; "cc", toolchain.Target.Toolchain.cc_prog ]
+        [ "schema", "1"; "kind", language; "cc", toolchain.cc_prog ]
         @ List.map (fun f -> "cc-base", f) toolchain.cc_base_args
         @ List.map (fun f -> "flag", f) flags
       in
-      let rec go acc = function
-        | [] -> Ok (List.rev acc)
-        | src :: rest ->
-            let* digest = Sha256.file src in
-            let key = Build_cache.key (("asm", Sha256.to_hex digest) :: base_fields) in
-            let* entry =
-              Build_cache.ensure ~store ~key (fun dir ->
-                Linker.compile_source ~verbose toolchain flags src
-                  (Filename.concat dir "unit.o"))
+      let cache_fields src =
+        match kind with
+        | Assembly ->
+            let+ digest = Sha256.file src in
+            Some (("asm", Sha256.to_hex digest) :: base_fields)
+        | C ->
+            let command = toolchain.cc_base_args @ flags @ ["-MM"; src] in
+            let deps = match capture_cmd toolchain.cc_prog command with
+              | Ok raw -> parse_make_deps raw |> List.sort_uniq String.compare
+              | Error _ -> []
             in
-            go (Filename.concat entry.directory "unit.o" :: acc) rest
+            if deps = [] || not (List.for_all Sys.file_exists deps) then Ok None
+            else let+ digests = Build_cache.fingerprints deps in Some (base_fields @ digests)
       in
-      go [] inputs
+      let compile (index, source) =
+        let build path = Linker.compile_source ~verbose toolchain flags source path in
+        let* fields = cache_fields source in
+        match fields with
+        | Some fields ->
+            Build_cache.ensure_file ~store ~key:(Build_cache.key fields) "unit.o" build
+        | None ->
+            let base = Filename.chop_extension (Filename.basename source) in
+            let obj = Filename.concat work_dir (Printf.sprintf "u_c%d_%s.o" index base) in
+            let+ () = build obj in obj
+      in
+      Result_list.map compile (List.mapi (fun index source -> index, source) inputs)
 
-let compile_c_list ~cache_dir ~verbose toolchain flags ~work_dir inputs =
-  match cache_dir with
-  | None -> Linker.compile_many ~verbose ~work_dir toolchain flags inputs
-  | Some cache ->
-      let store = Filename.concat cache "occ-c" in
-      let base_fields =
-        [ "schema", "1"; "kind", "c"; "cc", toolchain.Target.Toolchain.cc_prog ]
-        @ List.map (fun f -> "cc-base", f) toolchain.cc_base_args
-        @ List.map (fun f -> "flag", f) flags
-      in
-      let rec go acc index = function
-        | [] -> Ok (List.rev acc)
-        | src :: rest ->
-            let deps_opt =
-              match capture_cmd toolchain.cc_prog
-                      (toolchain.cc_base_args @ flags @ ["-MM"; src]) with
-              | Ok raw ->
-                  let deps = parse_make_deps raw |> List.sort_uniq String.compare in
-                  if deps <> [] && List.for_all Sys.file_exists deps then Some deps
-                  else None
-              | Error _ -> None
-            in
-            match deps_opt with
-            | Some deps ->
-                let* digests = Build_cache.fingerprints deps in
-                let key = Build_cache.key (base_fields @ digests) in
-                let* entry =
-                  Build_cache.ensure ~store ~key (fun dir ->
-                    Linker.compile_source ~verbose toolchain flags src
-                      (Filename.concat dir "unit.o"))
-                in
-                go (Filename.concat entry.directory "unit.o" :: acc) (index + 1) rest
-            | None ->
-                let base = Filename.chop_extension (Filename.basename src) in
-                let obj = Filename.concat work_dir (Printf.sprintf "u_c%d_%s.o" index base) in
-                let* () = Linker.compile_source ~verbose toolchain flags src obj in
-                go (obj :: acc) (index + 1) rest
-      in
-      go [] 0 inputs
-
-let compile_object cfg ~target ~output (units : Build_units.compiled) =
-  let* toolchain = resolve_toolchain cfg target in
+let compile_object cfg ~toolchain ~output (units : Build_units.compiled) =
   let flags = Build_mode.cflags ~debug_info:cfg.debug_info cfg.mode @ cfg.extra_cflags in
   match units.assemblies with
   | [asm] ->
@@ -312,7 +187,7 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
     if cfg.no_cache then None
     else Result.to_option (Target.cache_dir ?override:cfg.cache_dir ())
   in
-  let compiler = compiler_binary () in
+  let compiler = executable_path () in
   let* toolchain_opt =
     match kind with
     | Kind_asm -> Ok None
@@ -360,24 +235,24 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
   | Kind_asm ->
       write_file output (String.concat "\n" (List.map read_file units.assemblies));
       Ok output
-  | Kind_obj -> compile_object cfg ~target ~output units
+  | Kind_obj -> compile_object cfg ~toolchain:(Option.get toolchain_opt) ~output units
   | Kind_exe | Kind_shared | Kind_static ->
       let toolchain = Option.get toolchain_opt in
-      let pic = if target.os = Windows then [] else ["-fPIC"] in
+      let pic = Target.pic_flags target in
       let header_flags =
         Option.to_list (Option.map (fun path -> "-I" ^ Filename.dirname path) cfg.emit_header)
       in
       let* unit_objs =
-        compile_asm_list ~cache_dir ~verbose toolchain
+        compile_native Assembly ~cache_dir ~verbose toolchain
           (pic @ mode_cflags @ cfg.extra_cflags) ~work_dir units.assemblies
       in
       let* shim_objs =
-        compile_c_list ~cache_dir ~verbose toolchain
+        compile_native C ~cache_dir ~verbose toolchain
           (["-std=c99"] @ mode_cflags @ pic @ header_flags @ cfg.extra_cflags)
           ~work_dir headers.shim_files
       in
       let* c_objs =
-        compile_c_list ~cache_dir ~verbose toolchain
+        compile_native C ~cache_dir ~verbose toolchain
           (pic @ mode_cflags @ header_flags @ cfg.extra_cflags)
           ~work_dir c_inputs
       in
@@ -452,6 +327,4 @@ let build cfg =
   in
   match cfg.work_dir with
   | Some work_dir -> run work_dir
-  | None ->
-      let work_dir = Filename.temp_dir "ocamlcc_build_" "" in
-      Fun.protect ~finally:(fun () -> rm_rf work_dir) (fun () -> run work_dir)
+  | None -> with_temp_dir "ocamlcc_build_" run

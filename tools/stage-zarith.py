@@ -2,12 +2,14 @@
 """Stage Zarith 1.14 and print its ocpkg recipe."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
+
+from package_source import render_recipe, tree_hash
 
 
 def wrappers(source: str) -> bytes:
@@ -54,11 +56,6 @@ def stage(source: Path, port: Path) -> None:
     files = {name: (source / name).read_bytes() for name in names}
     files["zarith_version.ml"] = f'let version = "{version[1]}"\n'.encode()
     files["zarith_arc.c"] = wrappers(files["caml_z.c"].decode())
-    entries = [
-        [name, False, hashlib.sha256(data).hexdigest()]
-        for name, data in sorted(files.items())
-    ]
-    tree = hashlib.sha256(json.dumps(entries, separators=(",", ":")).encode()).hexdigest()
     flags = [("cflag", "-DHAS_GMP"), ("cflag", "-DOCAMLCC_CAML_ALLOC")]
     for kind, query in [("cflag", "--cflags"), ("ldflag", "--libs")]:
         output = subprocess.check_output(["pkg-config", query, "gmp"], text=True)
@@ -68,12 +65,11 @@ def stage(source: Path, port: Path) -> None:
     for name, data in files.items():
         (port / name).write_bytes(data)
 
-    print(f"pkg zarith 1.14\n  local {json.dumps(port.as_posix())}\n  tree {tree}\n  export Z")
-    for name in sorted(files):
-        target = "caml_z_source.h" if name == "caml_z.c" else name
-        print(f"  file {target} <= {name}")
-    for kind, flag in flags:
-        print(f"  {kind} {json.dumps(flag)}")
+    fields = [("local", json.dumps(port.as_posix())), ("tree", tree_hash(port)), ("export", "Z")]
+    mappings = (("caml_z_source.h" if name == "caml_z.c" else name, name) for name in sorted(files))
+    sys.stdout.write(render_recipe("zarith", version[1], fields, mappings,
+                                   ((kind, json.dumps(flag)) for kind, flag in flags)))
+
 
 
 def main() -> None:

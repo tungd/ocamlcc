@@ -32,7 +32,8 @@ Each command receives the input and output AST paths as its last arguments.
 Use `--dsource` to print the resulting source on standard error.
 
 The protocol uses the OCaml 5.5 AST magic for the source kind followed by
-the marshalled source filename and tree. The compiler runs the commands
+the marshalled source filename and tree. Each source kind owns its parser,
+printer, and PPX context functions. The compiler runs the commands
 in order in a private temporary directory and preserves the source
 positions in the tree. Dependency scanning, typechecking, and header
 generation share the prepared tree, so newly introduced module references

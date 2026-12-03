@@ -114,8 +114,6 @@ let variable (env : Lower_env.t) id =
   | Some kind -> ModuleSlot (id, kind)
   | None -> Var id
 
-let check_array_kind (_k : Lambda.array_kind) = ()
-
 (* Guard the yielding, raising callback path before ARC liveness analysis.
    Idle polls need neither a shadow-stack frame nor an exception check. *)
 let with_finalizer_poll body =
@@ -183,57 +181,57 @@ and conv_bigstring env symbol width unsafe args k =
   let checked = Int (if unsafe then 0 else 1) in
   conv_atoms env args (fun args -> k (Ccall (symbol, args @ [Int width; checked])))
 
-and conv_byte_load env safe width b i k =
-  conv_expr env b (fun b ->
-    conv_expr env i (fun i -> k (BytesGetN (safe, width, b, i))))
-
 and conv_byte_store env safe word b i v k =
   conv_expr env b (fun b -> conv_expr env i (fun i -> conv_expr env v (fun v ->
     k (BytesSetN (safe, b, i, word v)))))
 
 and conv_fun env ?self (lf : Lambda.lfunction) : lfunction =
-  match lf.kind with
-  | Curried ->
-      let body = conv_tail env lf.body in
-      let periodic_poll =
-        Option.fold ~none:false ~some:(fun id ->
-          not (is_bounded_local body)
-          && is_bounded_local ~backedge:(id, List.length lf.params) body) self
-      in
-      { params = lf.params; return = lf.return; private_entry = false; closure_owner = None;
-        periodic_poll; loop_scalars = []; body }
-  | Tupled ->
-      let tup = Ident.create_local "tup" in
-      let rec bind_fields i = function
-        | [] -> conv_tail env lf.body
-        | (p, vk) :: rest ->
-            let kind = if vk = Lambda.Pintval then Immediate_field else Immutable_field in
-            Let (p, Field (i, kind, Var tup), bind_fields (i + 1) rest)
-      in
-      { params = [ (tup, Lambda.Pgenval) ]; return = lf.return; private_entry = false; closure_owner = None;
-        periodic_poll = false; loop_scalars = []; body = bind_fields 0 lf.params }
+  let params, periodic_poll, body =
+    match lf.kind with
+    | Curried ->
+        let body = conv_tail env lf.body in
+        let periodic_poll =
+          Option.fold ~none:false ~some:(fun id ->
+            not (is_bounded_local body)
+            && is_bounded_local ~backedge:(id, List.length lf.params) body) self
+        in
+        lf.params, periodic_poll, body
+    | Tupled ->
+        let tup = Ident.create_local "tup" in
+        let rec bind_fields i = function
+          | [] -> conv_tail env lf.body
+          | (p, vk) :: rest ->
+              let kind = if vk = Lambda.Pintval then Immediate_field else Immutable_field in
+              Let (p, Field (i, kind, Var tup), bind_fields (i + 1) rest)
+        in
+        [tup, Lambda.Pgenval], false, bind_fields 0 lf.params
+  in
+  { params; return = lf.return; private_entry = false; closure_owner = None;
+    periodic_poll; loop_scalars = []; body }
 
-and conv_bind env vk (id : Ident.t) (rhs : Lambda.lambda) (k : unit -> aexpr) : aexpr =
-  record_lambda_loc env id rhs;
+and conv_recursive env bindings =
+  List.map (fun (rb : Lambda.rec_binding) ->
+    record_sloc env rb.id rb.def.loc;
+    { id = rb.id; def = conv_fun env ~self:rb.id rb.def }) bindings
+
+and conv_scope env record (lam : Lambda.lambda) leaf =
+  record lam;
+  let descend body = conv_scope env record body leaf in
+  match lam with
+  | Levent (body, _) | Lifused (_, body) | Lprim (Psetglobal _, [body], _) -> descend body
+  | Llet (_, vk, id, rhs, body) -> conv_let env vk id rhs (fun () -> descend body)
+  | Lmutlet (vk, id, rhs, body) -> conv_mut_bind env vk id rhs (fun () -> descend body)
+  | Lletrec (bindings, body) ->
+      let bindings = conv_recursive env bindings in
+      LetRec (bindings, descend body)
+  | Lsequence (a, b) -> conv_sequence env a (fun () -> descend b)
+  | _ -> leaf lam
+
+and conv_bind env vk id rhs k =
+  conv_scope env (record_lambda_loc env id) rhs (conv_binding env vk id k)
+
+and conv_binding env vk id k (rhs : Lambda.lambda) =
   match rhs with
-  | Levent (l, _) | Lifused (_, l) ->
-      conv_bind env vk id l k
-  | Lprim (Psetglobal _, [ l ], _) -> conv_bind env vk id l k
-  | Llet (_, vk1, id1, arg1, body1) ->
-      conv_let env vk1 id1 arg1 (fun () -> conv_bind env vk id body1 k)
-  | Lmutlet (vk1, id1, arg1, body1) ->
-      conv_mut_bind env vk1 id1 arg1 (fun () -> conv_bind env vk id body1 k)
-  | Lletrec (bindings, body1) ->
-      let rbs =
-        List.map
-          (fun (rb : Lambda.rec_binding) ->
-            record_sloc env rb.id rb.def.loc;
-            { id = rb.id; def = conv_fun env ~self:rb.id rb.def })
-          bindings
-      in
-      LetRec (rbs, conv_bind env vk id body1 k)
-  | Lsequence (a, b) ->
-      conv_sequence env a (fun () -> conv_bind env vk id b k)
   | Lconst c -> Let (id, Atom (conv_const c), k ())
   | Lvar v -> Let (id, Atom (variable env v), k ())
   | Lmutvar v -> conv_mut_read env v id k
@@ -257,6 +255,7 @@ and conv_bind env vk (id : Ident.t) (rhs : Lambda.lambda) (k : unit -> aexpr) : 
          matcher's tuple-let optimization ([assign_pat]) can leave an
          [Lstaticraise] at the tail of a let chain used as a binding RHS. *)
       conv_atoms env args (fun vs -> StaticRaise (i, vs))
+  | Levent _ | Lifused _ | Llet _ | Lmutlet _ | Lletrec _ | Lsequence _ -> assert false
 
 and conv_let env vk id rhs k =
   conv_bind env vk id rhs (fun () ->
@@ -298,29 +297,45 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
     (lam : Lambda.lambda) (k : unit -> aexpr) : aexpr =
   record_lambda_loc env id lam;
   let emit_cexpr ce = Let (id, ce, k ()) in
+  let box rep computation =
+    let raw = Ident.create_local "scalar" in
+    Let (raw, computation, emit_cexpr (BoxScalar (rep, Raw_scalar raw)))
+  in
+  let byte_load safe (kind : Byte_load.t) bytes index =
+    conv_expr env bytes (fun bytes -> conv_expr env index (fun index ->
+      let load = BytesGetN (safe, kind, bytes, index) in
+      match kind with
+      | Uint16 -> emit_cexpr load
+      | Raw_word word -> box (Integer_scalar (Builtins.Byte_access.boxed_integer word)) load))
+  in
+  let unboxed input emit =
+    conv_expr env input (fun a -> emit (Boxed_scalar a))
+  in
+  let unboxed_pair left right emit =
+    unboxed left (fun left -> unboxed right (fun right -> emit left right))
+  in
+  let int_arith kind op lhs rhs =
+    unboxed_pair lhs rhs (fun l r -> box (Integer_scalar kind) (IntegerBinop (kind, op, l, r)))
+  in
+  let int_shift kind op lhs rhs =
+    unboxed lhs (fun l ->
+      conv_expr env rhs (fun r -> box (Integer_scalar kind) (IntegerShift (kind, op, l, r))))
+  in
+  let ccall symbol args = conv_atoms env args (fun values -> emit_cexpr (Ccall (symbol, values))) in
   match lam with
-  | Lsend (Self, label, receiver, args, _) ->
-      (* Self dispatch: the label is a slot index into the object's method
-         table (see GETMETHOD in the upstream interpreter); the closure
-         takes the receiver as its first argument. *)
+  | Lsend (dispatch, label, receiver, args, _) ->
       conv_expr env receiver (fun receiver ->
           conv_expr env label (fun label ->
               conv_atoms env args (fun values ->
-                  let meth = Ident.create_local "method" in
-                  Let (meth, Ccall ("ocamlcc_self_method", [receiver; label]),
-                    emit_cexpr (App (Var meth, receiver :: values))))))
-  | Lsend (((Public | Cached) as dispatch), label, receiver, args, _) ->
-      conv_expr env receiver (fun receiver ->
-          conv_expr env label (fun label ->
-              conv_atoms env args (fun values ->
-                  let args =
+                  let lookup, args =
                     match dispatch, values with
-                    | Public, _ -> values
-                    | Cached, _cache :: _position :: args -> args
-                    | _ -> raise (Unsupported (describe lam))
+                    | Self, _ -> "ocamlcc_self_method", values
+                    | Public, _ -> "ocamlcc_public_method", values
+                    | Cached, _cache :: _position :: args -> "ocamlcc_public_method", args
+                    | Cached, _ -> raise (Unsupported (describe lam))
                   in
                   let meth = Ident.create_local "method" in
-                  Let (meth, Ccall ("ocamlcc_public_method", [receiver; label]),
+                  Let (meth, Ccall (lookup, [receiver; label]),
                     emit_cexpr (App (Var meth, receiver :: args))))))
   | Lapply { ap_func; ap_args; ap_inlined; _ } -> (
       let { Lower_env.printing; selectors; byte_access; _ } = env in
@@ -332,7 +347,7 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
               conv_expr env rhs (fun b -> emit_cexpr (IntSelect (op, a, b))))
       | _, Some (Load word), [ b; i ] ->
           Let (Ident.create_local "import", ImportDependency "Stdlib__Bytes",
-            conv_byte_load env true (Byte_load.Boxed_word word) b i emit_cexpr)
+            byte_load true (Raw_word word) b i)
       | _, Some (Store store), [ b; i; v ] ->
           let word v = match store with
             | Builtins.Byte_access.Word32 -> Byte_store.Int32 (Boxed_scalar v)
@@ -392,13 +407,10 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
       in
       conv_expr env arg (fun av -> emit_cexpr (Ccall (sym, [ av ])))
   | Lprim (Pmakearray (kind, _), args, _) ->
-      check_array_kind kind;
       conv_atoms env args (fun vs -> emit_cexpr (MakeArray (kind, vs)))
   | Lprim (Pduparray (kind, _), [ Lambda.Lconst (Const_block (_, items)) ], _) ->
-      check_array_kind kind;
       emit_cexpr (MakeArray (kind, List.map conv_const items))
   | Lprim (Pduparray (kind, _), [ Lambda.Lconst (Const_float_array sl) ], _) ->
-      check_array_kind kind;
       emit_cexpr (MakeArray (kind, List.map (fun s -> Float (parse_const_float s)) sl))
   | Lprim (Pfield (i, repr, mutability), [ arg ], _) ->
       let kind =
@@ -408,45 +420,27 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
         | _, Pointer, Mutable -> Mutable_field
       in
       conv_expr env arg (fun a -> emit_cexpr (Field (i, kind, a)))
-  | Lprim (Pfield_computed, [ arg; idx ], _) ->
-      conv_atoms env [ arg; idx ] (fun vs ->
-          emit_cexpr (Ccall ("caml_obj_field", vs)))
+  | Lprim (Pfield_computed, ([_; _] as args), _) -> ccall "caml_obj_field" args
   | Lprim (Psetfield (i, repr, _), [ arg; rhs ], _) ->
       conv_expr env arg (fun a ->
           conv_expr env rhs (fun v -> emit_cexpr (SetField (i, repr, a, v))))
-  | Lprim (Psetfield_computed _, [ arg; idx; rhs ], _) ->
-      conv_atoms env [ arg; idx; rhs ] (fun vs ->
-          emit_cexpr (Ccall ("caml_obj_set_field", vs)))
-  | Lprim (Pbigarrayref (unsafe, rank, kind, layout), args, _) ->
-      let access = { operation = `Get; rank; kind; layout; checked = not unsafe } in
-      conv_atoms env args (fun vs -> emit_cexpr (BigarrayAccess (access, vs)))
-  | Lprim (Pbigarrayset (unsafe, (1 | 2 | 3 as rank),
-             ((Pbigarray_float32 | Pbigarray_float64) as kind), layout), args, _)
-    when scalar_layout layout && List.length args = rank + 2 ->
+  | Lprim (Psetfield_computed _, ([_; _; _] as args), _) -> ccall "caml_obj_set_field" args
+  | Lprim (Pbigarrayset (unsafe, (1 | 2 | 3 as rank), kind, layout), arr :: rest, _)
+    when scalar_layout layout && List.length rest = rank + 1 && Option.is_some (scalar_rep kind) ->
       let access = { operation = `Set; rank; kind; layout; checked = not unsafe } in
-      let arr = List.hd args in
-      let rev_rest = List.rev (List.tl args) in
-      let value = List.hd rev_rest in
-      let indices = List.rev (List.tl rev_rest) in
+      let reversed = List.rev rest in
+      let value = List.hd reversed and indices = List.rev (List.tl reversed) in
       conv_expr env arr (fun a ->
         conv_atoms env indices (fun is ->
-          conv_float_operand env value (fun v ->
-            emit_cexpr (ScalarStore (access, a, is, v)))))
-  | Lprim (Pbigarrayset (unsafe, (1 | 2 | 3 as rank),
-             ((Pbigarray_int32 | Pbigarray_int64 | Pbigarray_native_int) as kind),
-             layout), args, _)
-    when scalar_layout layout && List.length args = rank + 2 ->
-      let access = { operation = `Set; rank; kind; layout; checked = not unsafe } in
-      conv_atoms env args (fun vs ->
-        match vs with
-        | a :: rest ->
-            let rev_rest = List.rev rest in
-            let v = List.hd rev_rest in
-            let is = List.rev (List.tl rev_rest) in
-            emit_cexpr (ScalarStore (access, a, is, Boxed_scalar v))
-        | [] -> assert false)
-  | Lprim (Pbigarrayset (unsafe, rank, kind, layout), args, _) ->
-      let access = { operation = `Set; rank; kind; layout; checked = not unsafe } in
+          let emit v = emit_cexpr (ScalarStore (access, a, is, v)) in
+          match scalar_rep kind with
+          | Some Double_scalar -> conv_float_operand env value emit
+          | Some (Integer_scalar _) -> conv_expr env value (fun v -> emit (Boxed_scalar v))
+          | None -> assert false))
+  | Lprim ((Pbigarrayref (unsafe, rank, kind, layout) |
+            Pbigarrayset (unsafe, rank, kind, layout) as prim), args, _) ->
+      let operation = match prim with Pbigarrayref _ -> `Get | _ -> `Set in
+      let access = { operation; rank; kind; layout; checked = not unsafe } in
       conv_atoms env args (fun vs -> emit_cexpr (BigarrayAccess (access, vs)))
   | Lprim (Pbigarraydim d, [ arg ], _) ->
       conv_expr env arg (fun a ->
@@ -462,43 +456,31 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
       conv_expr env arg (fun a -> emit_cexpr (OffsetRef (n, a)))
   | Lprim ((Pstringlength | Pbyteslength), [ arg ], _) ->
       conv_expr env arg (fun a -> emit_cexpr (Unop (String_length, a)))
-  | Lprim ((Pstringrefu | Pbytesrefu), [ s; i ], _) ->
-      conv_expr env s (fun sa ->
-          conv_expr env i (fun ia -> emit_cexpr (StringGet (false, sa, ia))))
-  | Lprim ((Pstringrefs | Pbytesrefs), [ s; i ], _) ->
-      conv_expr env s (fun sa ->
-          conv_expr env i (fun ia -> emit_cexpr (StringGet (true, sa, ia))))
-  | Lprim (Pbytessetu, [ s; i; c ], _) ->
-      conv_expr env s (fun sa ->
-          conv_expr env i (fun ia ->
-              conv_expr env c (fun ca -> emit_cexpr (BytesSet (false, sa, ia, ca)))))
-  | Lprim (Pbytessets, [ s; i; c ], _) ->
-      conv_expr env s (fun sa ->
-          conv_expr env i (fun ia ->
-              conv_expr env c (fun ca -> emit_cexpr (BytesSet (true, sa, ia, ca)))))
-  | Lprim (Parraylength kind, [ arg ], _) ->
-      check_array_kind kind;
+  | Lprim ((Pstringrefu | Pbytesrefu | Pstringrefs | Pbytesrefs as prim), [s; i], _) ->
+      let safe = match prim with Pstringrefs | Pbytesrefs -> true | _ -> false in
+      conv_expr env s (fun s ->
+          conv_expr env i (fun i -> emit_cexpr (StringGet (safe, s, i))))
+  | Lprim ((Pbytessetu | Pbytessets as prim), [s; i; c], _) ->
+      let safe = prim = Pbytessets in
+      conv_expr env s (fun s -> conv_expr env i (fun i ->
+        conv_expr env c (fun c -> emit_cexpr (BytesSet (safe, s, i, c)))))
+  | Lprim (Parraylength _, [ arg ], _) ->
       conv_expr env arg (fun a -> emit_cexpr (Unop (Array_length, a)))
-  | Lprim (Parrayrefu kind, [ arr; i ], _) ->
-      check_array_kind kind;
+  | Lprim ((Parrayrefu kind | Parrayrefs kind as prim), [ arr; i ], _) ->
+      let safe = match prim with Parrayrefs _ -> true | _ -> false in
       conv_expr env arr (fun aa ->
-          conv_expr env i (fun ia -> emit_cexpr (ArrayGet (false, kind, aa, ia))))
-  | Lprim (Parrayrefs kind, [ arr; i ], _) ->
-      check_array_kind kind;
-      conv_expr env arr (fun aa ->
-          conv_expr env i (fun ia -> emit_cexpr (ArrayGet (true, kind, aa, ia))))
-  | Lprim (Parraysetu kind, [ arr; i; v ], _) ->
-      check_array_kind kind;
+          conv_expr env i (fun ia ->
+            match classify_array_kind kind with
+            | `Float -> box Double_scalar (FloatArrayGet (safe, aa, ia))
+            | `Values kind -> emit_cexpr (ArrayGet (safe, kind, aa, ia))))
+  | Lprim ((Parraysetu kind | Parraysets kind as prim), [ arr; i; v ], _) ->
+      let safe = match prim with Parraysets _ -> true | _ -> false in
       conv_expr env arr (fun aa ->
           conv_expr env i (fun ia ->
               conv_expr env v (fun va ->
-                  emit_cexpr (ArraySet (false, kind, aa, ia, va)))))
-  | Lprim (Parraysets kind, [ arr; i; v ], _) ->
-      check_array_kind kind;
-      conv_expr env arr (fun aa ->
-          conv_expr env i (fun ia ->
-              conv_expr env v (fun va ->
-                  emit_cexpr (ArraySet (true, kind, aa, ia, va)))))
+                emit_cexpr (match classify_array_kind kind with
+                  | `Float -> FloatArraySet (safe, aa, ia, Boxed_scalar va)
+                  | `Values kind -> ArraySet (safe, kind, aa, ia, va)))))
   | Lprim (((Pperform | Prunstack | Presume | Preperform) as prim), args, _) ->
       let symbol =
         match prim with
@@ -510,7 +492,7 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
       in
       let abi = Ccalls.find symbol in
       if List.length args <> abi.argc then raise (Unsupported (describe lam));
-      conv_atoms env args (fun vs -> emit_cexpr (Ccall (symbol, vs)))
+      ccall symbol args
   | Lprim (Pccall pd, args, _) -> (
       match (pd.Primitive.prim_name, args) with
       | "caml_create_bytes", [ len ] ->
@@ -518,22 +500,14 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
       | "caml_array_make", [ len; init ] ->
           conv_expr env len (fun la ->
               conv_expr env init (fun ia -> emit_cexpr (MakeArrayInit (la, ia))))
-      | "caml_fresh_oo_id", [ arg ] ->
-          conv_expr env arg (fun a -> emit_cexpr (Ccall ("caml_fresh_oo_id", [ a ])))
-      | ( "caml_string_equal" | "caml_bytes_equal" ), args ->
-          conv_atoms env args (fun vs -> emit_cexpr (Ccall ("caml_equal", vs)))
-      | ( "caml_string_notequal" | "caml_bytes_notequal" ), args ->
-          conv_atoms env args (fun vs -> emit_cexpr (Ccall ("caml_notequal", vs)))
-      | ( "caml_string_compare" | "caml_bytes_compare" ), args ->
-          conv_atoms env args (fun vs -> emit_cexpr (Ccall ("caml_compare", vs)))
-      | ( "caml_string_lessthan" | "caml_bytes_lessthan" ), args ->
-          conv_atoms env args (fun vs -> emit_cexpr (Ccall ("caml_lessthan", vs)))
-      | ( "caml_string_lessequal" | "caml_bytes_lessequal" ), args ->
-          conv_atoms env args (fun vs -> emit_cexpr (Ccall ("caml_lessequal", vs)))
-      | ( "caml_string_greaterthan" | "caml_bytes_greaterthan" ), args ->
-          conv_atoms env args (fun vs -> emit_cexpr (Ccall ("caml_greaterthan", vs)))
-      | ( "caml_string_greaterequal" | "caml_bytes_greaterequal" ), args ->
-          conv_atoms env args (fun vs -> emit_cexpr (Ccall ("caml_greaterequal", vs)))
+      | "caml_fresh_oo_id", ([_] as args) -> ccall "caml_fresh_oo_id" args
+      | ( "caml_string_equal" | "caml_bytes_equal" ), args -> ccall "caml_equal" args
+      | ( "caml_string_notequal" | "caml_bytes_notequal" ), args -> ccall "caml_notequal" args
+      | ( "caml_string_compare" | "caml_bytes_compare" ), args -> ccall "caml_compare" args
+      | ( "caml_string_lessthan" | "caml_bytes_lessthan" ), args -> ccall "caml_lessthan" args
+      | ( "caml_string_lessequal" | "caml_bytes_lessequal" ), args -> ccall "caml_lessequal" args
+      | ( "caml_string_greaterthan" | "caml_bytes_greaterthan" ), args -> ccall "caml_greaterthan" args
+      | ( "caml_string_greaterequal" | "caml_bytes_greaterequal" ), args -> ccall "caml_greaterequal" args
       | "caml_restore_raw_backtrace", [ ex; bt ] ->
           conv_expr env ex (fun _ -> conv_expr env bt (fun _ -> emit_cexpr (Atom (Int 0))))
       | sym, args when pd.Primitive.prim_arity = List.length args -> (
@@ -544,16 +518,14 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
              User externals use the native entry and its declared ABI. *)
           if String.starts_with ~prefix:"caml_" sym then
             match Ccalls.find_opt sym with
-            | Some abi when abi.Ccalls.argc = List.length args ->
-                conv_atoms env args (fun vs -> emit_cexpr (Ccall (sym, vs)))
+            | Some abi when abi.Ccalls.argc = List.length args -> ccall sym args
             | Some _ ->
                 raise
                   (Unsupported
                     (Printf.sprintf "C primitive %s with %d arguments" sym
                        (List.length args)))
             | None -> raise (Unsupported (describe lam))
-          else if Ccalls.is_known sym then
-            conv_atoms env args (fun vs -> emit_cexpr (Ccall (sym, vs)))
+          else if Ccalls.is_known sym then ccall sym args
           else conv_atoms env args (fun vs ->
             let native_symbol = Primitive.native_name pd in
             let may_suspend =
@@ -594,45 +566,40 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
   | Lprim (Pcompare_ints, [ a; c ], _) -> binop env Compare_ints a c emit_cexpr
   | Lprim (Pisout, [ a; c ], _) -> binop env Isout a c emit_cexpr
   | Lprim (Pfloatofint, [ a ], _) ->
-      conv_expr env a (fun av -> emit_cexpr (Unop (Float_of_int, av)))
+      conv_expr env a (fun a -> box Double_scalar (FloatOfInt a))
   | Lprim (Pintoffloat, [ a ], _) ->
-      conv_expr env a (fun av -> emit_cexpr (Unop (Int_of_float, av)))
-  | Lprim (Pnegfloat, [ a ], _) ->
-      conv_expr env a (fun av -> emit_cexpr (Unop (Fneg, av)))
-  | Lprim (Pabsfloat, [ a ], _) ->
-      conv_expr env a (fun av -> emit_cexpr (Unop (Fabs, av)))
+      unboxed a (fun a -> emit_cexpr (IntOfFloat a))
+  | Lprim ((Pnegfloat | Pabsfloat as op), [ a ], _) ->
+      let sign = match op with Pnegfloat -> `Neg | _ -> `Abs in
+      unboxed a (fun a -> box Double_scalar (FloatSign (sign, a)))
   | Lprim (((Paddfloat | Psubfloat | Pmulfloat | Pdivfloat) as prim), [ a; c ], _) ->
-      binop env (Float_arithmetic (float_arithmetic prim)) a c emit_cexpr
-  | Lprim (Pfloatcomp cmp, [ a; c ], _) -> binop env (Fcmp cmp) a c emit_cexpr
+      unboxed_pair a c (fun l r -> box Double_scalar (FloatBinop (float_arithmetic prim, l, r)))
+  | Lprim (Pfloatcomp cmp, [ a; c ], _) ->
+      unboxed_pair a c (fun l r -> emit_cexpr (FloatCompare (cmp, l, r)))
   | Lprim (Pcompare_floats, [ a; c ], _) -> binop env Compare_floats a c emit_cexpr
-  | Lprim (Pbintofint bi, [ a ], _) ->
-      conv_expr env a (fun av -> emit_cexpr (Unop (Bint_of_int bi, av)))
-  | Lprim (Pintofbint bi, [ a ], _) ->
-      conv_expr env a (fun av -> emit_cexpr (Unop (Int_of_bint bi, av)))
+  | Lprim (Pbintofint kind, [ a ], _) ->
+      conv_expr env a (fun a -> box (Integer_scalar kind) (IntegerOfInt (kind, a)))
+  | Lprim (Pintofbint kind, [ a ], _) ->
+      unboxed a (fun a -> emit_cexpr (IntOfInteger (kind, a)))
   | Lprim (Pcvtbint (src, dst), [ a ], _) ->
-      conv_expr env a (fun av -> emit_cexpr (Unop (Bint_cvt (src, dst), av)))
-  | Lprim (Pnegbint bi, [ a ], _) ->
-      conv_expr env a (fun av -> emit_cexpr (Unop (Bint_neg bi, av)))
-  | Lprim (Paddbint bi, [ a; c ], _) -> binop env (Bint_arith (bi, Add_int)) a c emit_cexpr
-  | Lprim (Psubbint bi, [ a; c ], _) -> binop env (Bint_arith (bi, Sub_int)) a c emit_cexpr
-  | Lprim (Pmulbint bi, [ a; c ], _) -> binop env (Bint_arith (bi, Mul_int)) a c emit_cexpr
-  | Lprim (Pdivbint { size; _ }, [ a; c ], _) ->
-      binop env (Bint_arith (size, Div_int)) a c emit_cexpr
-  | Lprim (Pmodbint { size; _ }, [ a; c ], _) ->
-      binop env (Bint_arith (size, Rem_int)) a c emit_cexpr
-  | Lprim (Pandbint bi, [ a; c ], _) -> binop env (Bint_arith (bi, And_int)) a c emit_cexpr
-  | Lprim (Porbint bi, [ a; c ], _) -> binop env (Bint_arith (bi, Or_int)) a c emit_cexpr
-  | Lprim (Pxorbint bi, [ a; c ], _) -> binop env (Bint_arith (bi, Xor_int)) a c emit_cexpr
-  | Lprim (Plslbint bi, [ a; c ], _) -> binop env (Bint_shift (bi, Left_shift)) a c emit_cexpr
-  | Lprim (Plsrbint bi, [ a; c ], _) -> binop env (Bint_shift (bi, Logical_right)) a c emit_cexpr
-  | Lprim (Pasrbint bi, [ a; c ], _) -> binop env (Bint_shift (bi, Arithmetic_right)) a c emit_cexpr
-  | Lprim (Pbintcomp (bi, cmp), [ a; c ], _) ->
-      binop env (Bint_cmp (bi, cmp)) a c emit_cexpr
-  | Lprim (Pcompare_bints bi, [ a; c ], _) ->
-      binop env (Compare_bints bi) a c emit_cexpr
-  | Lprim (Patomic_load, [ ptr; idx ], _) ->
-      conv_atoms env [ ptr; idx ] (fun vs ->
-          emit_cexpr (Ccall ("caml_atomic_load_field", vs)))
+      unboxed a (fun a -> box (Integer_scalar dst) (IntegerConvert (src, dst, a)))
+  | Lprim (Pnegbint kind, [ a ], _) ->
+      unboxed a (fun a -> box (Integer_scalar kind) (IntegerNeg (kind, a)))
+  | Lprim (Paddbint kind, [ a; c ], _) -> int_arith kind Add_int a c
+  | Lprim (Psubbint kind, [ a; c ], _) -> int_arith kind Sub_int a c
+  | Lprim (Pmulbint kind, [ a; c ], _) -> int_arith kind Mul_int a c
+  | Lprim (Pdivbint { size; _ }, [ a; c ], _) -> int_arith size Div_int a c
+  | Lprim (Pmodbint { size; _ }, [ a; c ], _) -> int_arith size Rem_int a c
+  | Lprim (Pandbint kind, [ a; c ], _) -> int_arith kind And_int a c
+  | Lprim (Porbint kind, [ a; c ], _) -> int_arith kind Or_int a c
+  | Lprim (Pxorbint kind, [ a; c ], _) -> int_arith kind Xor_int a c
+  | Lprim (Plslbint kind, [ a; c ], _) -> int_shift kind Left_shift a c
+  | Lprim (Plsrbint kind, [ a; c ], _) -> int_shift kind Logical_right a c
+  | Lprim (Pasrbint kind, [ a; c ], _) -> int_shift kind Arithmetic_right a c
+  | Lprim ((Pbintcomp (kind, _) | Pcompare_bints kind as prim), [ a; c ], _) ->
+      let relation = match prim with Pbintcomp (_, cmp) -> Predicate cmp | _ -> Three_way in
+      unboxed_pair a c (fun l r -> emit_cexpr (IntegerCompare (kind, relation, l, r)))
+  | Lprim (Patomic_load, ([_; _] as args), _) -> ccall "caml_atomic_load_field" args
   | Lprim (Patomic_load, [ ptr ], _) ->
       conv_expr env ptr (fun p ->
           emit_cexpr (Ccall ("caml_atomic_load_field", [ p; Int 0 ])))
@@ -641,29 +608,25 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
   | Lprim (Pbbswap bi, [ a ], _) ->
       conv_expr env a (fun av -> emit_cexpr (BswapBint (bi, av)))
   | Lprim ((Pstring_load_16 unsafe | Pbytes_load_16 unsafe), [ s; i ], _) ->
-      conv_byte_load env (not unsafe) Byte_load.Uint16 s i emit_cexpr
+      byte_load (not unsafe) Uint16 s i
   | Lprim ((Pstring_load_32 unsafe | Pbytes_load_32 unsafe), [ s; i ], _) ->
-      conv_byte_load env (not unsafe) (Byte_load.Boxed_word Word32) s i emit_cexpr
+      byte_load (not unsafe) (Raw_word Word32) s i
   | Lprim ((Pstring_load_64 unsafe | Pbytes_load_64 unsafe), [ s; i ], _) ->
-      conv_byte_load env (not unsafe) (Byte_load.Boxed_word Word64) s i emit_cexpr
+      byte_load (not unsafe) (Raw_word Word64) s i
   | Lprim (Pbytes_set_16 unsafe, [ b; i; v ], _) ->
       conv_byte_store env (not unsafe) (fun v -> Byte_store.Uint16 v) b i v emit_cexpr
   | Lprim (Pbytes_set_32 unsafe, [ b; i; v ], _) ->
       conv_byte_store env (not unsafe) (fun v -> Byte_store.Int32 (Boxed_scalar v)) b i v emit_cexpr
   | Lprim (Pbytes_set_64 unsafe, [ b; i; v ], _) ->
       conv_byte_store env (not unsafe) (fun v -> Byte_store.Int64 (Boxed_scalar v)) b i v emit_cexpr
-  | Lprim (Pbigstring_load_16 unsafe, ([ _; _ ] as args), _) ->
-      conv_bigstring env "ocamlcc_bigstring_get" 2 unsafe args emit_cexpr
-  | Lprim (Pbigstring_load_32 unsafe, ([ _; _ ] as args), _) ->
-      conv_bigstring env "ocamlcc_bigstring_get" 4 unsafe args emit_cexpr
-  | Lprim (Pbigstring_load_64 unsafe, ([ _; _ ] as args), _) ->
-      conv_bigstring env "ocamlcc_bigstring_get" 8 unsafe args emit_cexpr
-  | Lprim (Pbigstring_set_16 unsafe, ([ _; _; _ ] as args), _) ->
-      conv_bigstring env "ocamlcc_bigstring_set" 2 unsafe args emit_cexpr
-  | Lprim (Pbigstring_set_32 unsafe, ([ _; _; _ ] as args), _) ->
-      conv_bigstring env "ocamlcc_bigstring_set" 4 unsafe args emit_cexpr
-  | Lprim (Pbigstring_set_64 unsafe, ([ _; _; _ ] as args), _) ->
-      conv_bigstring env "ocamlcc_bigstring_set" 8 unsafe args emit_cexpr
+  | Lprim ((Pbigstring_load_16 unsafe | Pbigstring_load_32 unsafe |
+            Pbigstring_load_64 unsafe as prim), ([_; _] as args), _) ->
+      let width = match prim with Pbigstring_load_16 _ -> 2 | Pbigstring_load_32 _ -> 4 | _ -> 8 in
+      conv_bigstring env "ocamlcc_bigstring_get" width unsafe args emit_cexpr
+  | Lprim ((Pbigstring_set_16 unsafe | Pbigstring_set_32 unsafe |
+            Pbigstring_set_64 unsafe as prim), ([_; _; _] as args), _) ->
+      let width = match prim with Pbigstring_set_16 _ -> 2 | Pbigstring_set_32 _ -> 4 | _ -> 8 in
+      conv_bigstring env "ocamlcc_bigstring_set" width unsafe args emit_cexpr
   | Lprim (Pctconst c, _, _) ->
       let atom =
         match c with
@@ -678,8 +641,7 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
         | Standard_library_default -> String ""
       in
       emit_cexpr (Atom atom)
-  | Lprim (Popaque, [arg], _) ->
-      conv_expr env arg (fun value -> emit_cexpr (Ccall ("ocamlcc_opaque_identity", [value])))
+  | Lprim (Popaque, ([_] as args), _) -> ccall "ocamlcc_opaque_identity" args
   | Lprim (Ppoll, _, _) -> with_finalizer_poll (emit_cexpr (Atom Unit))
   | _ -> raise (Unsupported (describe lam))
 
@@ -718,6 +680,9 @@ and binop env op a c emit_cexpr =
   conv_expr env a (fun av -> conv_expr env c (fun cv -> emit_cexpr (Binop (op, av, cv))))
 
 and conv_expr env (lam : Lambda.lambda) (k : atom -> aexpr) : aexpr =
+  conv_scope env (fun _ -> ()) lam (conv_value env k)
+
+and conv_value env k (lam : Lambda.lambda) =
   match lam with
   | Lconst c -> k (conv_const c)
   | Lvar id -> k (variable env id)
@@ -727,23 +692,6 @@ and conv_expr env (lam : Lambda.lambda) (k : atom -> aexpr) : aexpr =
       | Some _ ->
           let id = Ident.create_local "slot_read" in
           conv_mut_read env slot id (fun () -> k (Var id)))
-  | Levent (l, _) | Lifused (_, l) ->
-      conv_expr env l k
-  | Lprim (Psetglobal _, [ body ], _) -> conv_expr env body k
-  | Llet (_, vk, id, arg, body) ->
-      conv_let env vk id arg (fun () -> conv_expr env body k)
-  | Lmutlet (vk, id, arg, body) ->
-      conv_mut_bind env vk id arg (fun () -> conv_expr env body k)
-  | Lletrec (bindings, body) ->
-      let rbs =
-        List.map
-          (fun (rb : Lambda.rec_binding) ->
-            record_sloc env rb.id rb.def.loc;
-            { id = rb.id; def = conv_fun env ~self:rb.id rb.def })
-          bindings
-      in
-      LetRec (rbs, conv_expr env body k)
-  | Lsequence (a, b) -> conv_sequence env a (fun () -> conv_expr env b k)
   | Lfunction lf ->
       let id = Ident.create_local "anon" in
       record_sloc env id lf.loc;
@@ -809,6 +757,7 @@ and conv_expr env (lam : Lambda.lambda) (k : atom -> aexpr) : aexpr =
   | Lapply _ | Lprim _ | Lsend _ ->
       let id = Ident.create_local "anf" in
       conv_simple env id lam (fun () -> k (Var id))
+  | Levent _ | Lifused _ | Llet _ | Lmutlet _ | Lletrec _ | Lsequence _ -> assert false
 
 and wrap_or_tail e k =
   (* Avoid duplicating continuations across branches: only inline [Halt]. *)

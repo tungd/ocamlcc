@@ -1,34 +1,9 @@
 open Sys_util
 open Result_syntax
 
-type t = {
-  target : Target.t;
-  commands : Target.Toolchain.t;
-  qbe : string;
-  stdlib : string;
-  fingerprint : Sha256.t;
-  single_thread : bool;
-  mode : Build_mode.t;
-  debug_info : bool;
-  cflags : string list;
-  verbose : bool;
-  cache : string;
-  index : Digest_index.t;
-  pool : Pkg_parallel.Pool.t;
-  progress : Pkg_progress.t;
-}
+include Pkg_build_types.Toolchain
 
-let canonical path =
-  try Unix.realpath path with Unix.Unix_error _ -> path
-
-let self () =
-  let executable = Sys.executable_name in
-  let executable =
-    if Filename.is_implicit executable then
-      Option.value (find_in_path executable) ~default:executable
-    else executable
-  in
-  canonical executable
+let self () = realpath_or_self (executable_path ())
 
 let compiler_binary () =
   let executable = self () in
@@ -38,34 +13,20 @@ let compiler_binary () =
   | Some _ as compiler -> compiler
   | None -> find_in_path "occ"
 
-let matching_files directory extensions =
-  if not (Sys.file_exists directory && Sys.is_directory directory) then []
-  else
-    Sys.readdir directory |> Array.to_list
-    |> List.filter (fun name -> List.exists (Filename.check_suffix name) extensions)
-    |> List.sort String.compare |> List.map (Filename.concat directory)
-
 let require what = function Some file -> Ok file | None -> Error ("cannot locate " ^ what)
 
-let archive_tool ~verbose tc path objects =
-  run_cmd ~verbose tc.Target.Toolchain.ar_prog (["rcs"; path] @ objects)
+let compile_c tools ~flags input output =
+  let mode_flags = Build_mode.cflags ~debug_info:tools.debug_info tools.mode in
+  let flags = Target.pic_flags tools.target @ mode_flags @ tools.cflags @ flags in
+  Linker.compile_source ~verbose:tools.verbose tools.commands flags input output
 
 let assemble tools ssa output =
   let asm = Filename.remove_extension output ^ ".s" in
-  let* () = run_cmd ~verbose:tools.verbose ~stdout_file:asm tools.qbe
-      ["-t"; tools.target.qbe_target; ssa] in
-  let pic = if tools.target.os = Windows then [] else ["-fPIC"] in
-  let mode_flags = Build_mode.cflags ~debug_info:tools.debug_info tools.mode in
-  let flags = pic @ mode_flags @ tools.cflags in
-  let+ () = Linker.compile_source ~verbose:tools.verbose tools.commands flags asm output in
+  let* () = Linker.emit_assembly ~verbose:tools.verbose ~qbe:(Some tools.qbe) tools.target ~ssa ~asm in
+  let+ () = compile_c tools ~flags:[] asm output in
   Sys.remove asm
 
-let compile_c tools ~flags input output =
-  let pic = if tools.target.os = Windows then [] else ["-fPIC"] in
-  let mode_flags = Build_mode.cflags ~debug_info:tools.debug_info tools.mode in
-  Linker.compile_source ~verbose:tools.verbose tools.commands (pic @ mode_flags @ tools.cflags @ flags) input output
-
-let archive tools path objects = archive_tool ~verbose:tools.verbose tools.commands path objects
+let archive tools = Linker.update_archive ~verbose:tools.verbose tools.commands
 
 let copy_into directory source =
   let target = Filename.concat directory (Filename.basename source) in
@@ -96,8 +57,7 @@ let pack_stdlib ~pool ~held ~progress ~index ~cache ~stdlib_source ~fingerprint 
   let store = Filename.concat cache "stdlib" in
   let+ entry =
     Build_cache.ensure ~hasher:(Digest_index.hasher index) ~store ~key:fingerprint (fun destination ->
-      let work = Filename.temp_dir (Printf.sprintf "occ-stdlib-%d-" (Unix.getpid ())) "" in
-      Fun.protect ~finally:(fun () -> rm_rf work) (fun () ->
+      with_temp_dir (Printf.sprintf "occ-stdlib-%d-" (Unix.getpid ())) (fun work ->
         let started = Unix.gettimeofday () in
         let compile_scope = ref None in
         let prev_idx = ref (-1) in
@@ -113,39 +73,32 @@ let pack_stdlib ~pool ~held ~progress ~index ~cache ~stdlib_source ~fingerprint 
           prev_idx := idx - 1;
           Pkg_progress.task_started s ~id:(idx - 1) ~name
         in
-        let* plan = Stdlib_build.compile ~on_step ~target ~mode ~debug_info
-            ~directory:(Filename.concat work "stdlib") stdlib_source in
-        Option.iter (fun s ->
-          if !prev_idx >= 0 then Pkg_progress.task_finished ~id:!prev_idx ~cached:false s;
-          Pkg_progress.end_scope s) !compile_scope;
-        let* directory = Stdlib_build.interface_dir plan |> require "stdlib interfaces" in
-        let* objects =
-          Stdlib_build.link_inputs
-            ~parallel:(parallel_run ~pool ~held ~progress ~prefix:"stdlib-asm" ~summary_label:"standard library")
-            ~mode ~debug_info ~verbose ~qbe ~target ~toolchain:commands plan
+        let on_compiled () =
+          Option.iter (fun s ->
+            if !prev_idx >= 0 then Pkg_progress.task_finished ~id:!prev_idx ~cached:false s;
+            Pkg_progress.end_scope s) !compile_scope
         in
-        let archive = Filename.concat destination "libocamlstdlib.a" in
-        let* () = archive_tool ~verbose commands archive objects in
-        let opts = List.map (fun obj -> Filename.remove_extension obj ^ ".opt") objects in
-        Export_summary.write_archive ~archive ~units:opts;
-        List.iter (copy_into destination)
-          (matching_files directory [".cmi"; ".o"; ".exports"]);
+        let+ () =
+          Stdlib_build.build_archive ~on_step ~on_compiled
+            ~parallel:(parallel_run ~pool ~held ~progress ~prefix:"stdlib-asm" ~summary_label:"standard library")
+            ~mode ~debug_info ~verbose ~qbe ~target ~toolchain:commands
+            ~directory:(Filename.concat work "stdlib") ~destination stdlib_source
+        in
         let elapsed = Pkg_progress.format_duration (Unix.gettimeofday () -. started) in
-        Pkg_progress.milestone progress (Printf.sprintf "Prepared standard library (%s)" elapsed);
-        Ok ())) in
+        Pkg_progress.milestone progress (Printf.sprintf "Prepared standard library (%s)" elapsed))) in
   entry.directory
 
 module Stdlib_input = struct
   type t = Prebuilt of string | Source of string
 
   let files = function
-    | Prebuilt directory -> matching_files directory [".cmi"; ".a"; ".a.opt"; ".o"; ".exports"]
+    | Prebuilt directory -> files_with_extensions directory [".cmi"; ".a"; ".a.opt"; ".o"; ".exports"]
     | Source path -> [path]
 end
 
 let prepare ~index ~cache ~target:name ~single_thread ~cflags ~verbose
     ?(mode = Build_mode.Release) ?debug_info ?pool ?(held = false) ?progress () =
-  let debug_info = match debug_info with Some b -> b | None -> mode = Build_mode.Debug in
+  let debug_info = Build_mode.debug_info mode debug_info in
   let pool = match pool with Some p -> p | None -> Pkg_parallel.Pool.create 1 in
   let progress = match progress with Some p -> p | None -> Pkg_progress.create ~enabled:false ~verbose in
   let* target = Target.resolve name in
@@ -164,11 +117,11 @@ let prepare ~index ~cache ~target:name ~single_thread ~cflags ~verbose
         Stdlib_input.Source source
   in
   let rt_sources = Option.fold ~none:[] ~some:(fun dir ->
-        matching_files dir [".c"; ".h"; ".inc"; ".S"]
-        @ matching_files (Filename.concat dir "caml") [".h"]) (Target.runtime_sources None) in
+        files_with_extensions dir [".c"; ".h"; ".inc"; ".S"]
+        @ files_with_extensions (Filename.concat dir "caml") [".h"]) (Target.runtime_sources None) in
   let rt_objects =
     if allow_prebuilt then
-      Option.fold ~none:[] ~some:(fun dir -> matching_files dir [".a"; ".o"])
+      Option.fold ~none:[] ~some:(fun dir -> files_with_extensions dir [".a"; ".o"])
         (Target.prebuilt_runtime ~single_thread None)
     else []
   in
@@ -189,7 +142,7 @@ let prepare ~index ~cache ~target:name ~single_thread ~cflags ~verbose
     | Source stdlib_source ->
         let* stdlib =
           pack_stdlib ~pool ~held ~progress ~index ~cache ~stdlib_source ~fingerprint ~mode ~debug_info ~qbe ~target ~commands ~verbose in
-        let+ artifacts = Build_cache.fingerprints ~hasher (matching_files stdlib [".cmi"; ".a"; ".a.opt"]) in
+        let+ artifacts = Build_cache.fingerprints ~hasher (files_with_extensions stdlib [".cmi"; ".a"; ".a.opt"]) in
         stdlib, Build_cache.key (("source toolchain", Sha256.to_hex fingerprint) :: artifacts)
   in
   Ok {target; commands; qbe; stdlib; fingerprint; single_thread; mode; debug_info; cflags; verbose; cache; index; pool; progress}
@@ -199,8 +152,7 @@ let runtime ?(held = false) tools ~include_main =
       ["toolchain", Sha256.to_hex tools.fingerprint; "main", string_of_bool include_main] in
   let store = Filename.concat tools.cache "runtime" in
   let+ entry = Build_cache.ensure ~hasher:(Digest_index.hasher tools.index) ~store ~key (fun directory ->
-    let work = Filename.temp_dir (Printf.sprintf "occ-runtime-%d-" (Unix.getpid ())) "" in
-    Fun.protect ~finally:(fun () -> rm_rf work) (fun () ->
+    with_temp_dir (Printf.sprintf "occ-runtime-%d-" (Unix.getpid ())) (fun work ->
       let* inputs = Runtime_build.link_inputs
           ~parallel:(parallel_run ~pool:tools.pool ~held ~progress:tools.progress ~prefix:"runtime" ~summary_label:"runtime")
           ~mode:tools.mode ~debug_info:tools.debug_info ~extra_cflags:tools.cflags
@@ -209,9 +161,9 @@ let runtime ?(held = false) tools ~include_main =
             toolchain = tools.commands; verbose = tools.verbose } in
       List.iter (copy_into directory) inputs;
       Ok ())) in
-  matching_files entry.directory [".a"; ".o"]
+  files_with_extensions entry.directory [".a"; ".o"]
 
 let stdlib_link_inputs tools ~archive =
   match (if archive then Export_summary.find_archive tools.stdlib else None) with
   | Some library -> [library]
-  | None -> matching_files tools.stdlib [".o"]
+  | None -> files_with_extensions tools.stdlib [".o"]

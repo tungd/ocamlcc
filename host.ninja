@@ -6,12 +6,14 @@ build lib/anf.ml $
     lib/anf_ir.mli $
     lib/anf_scalar.ml $
     lib/anf_scalar.mli $
+    lib/anf_types.ml $
     lib/arc_analysis.ml $
     lib/arc_analysis.mli $
     lib/arc_pass.ml $
     lib/arc_pass.mli $
     lib/arc_views.ml $
     lib/arc_views.mli $
+    lib/bindgen_interface.ml $
     lib/bounds.ml $
     lib/bounds.mli $
     lib/build_cache.ml $
@@ -20,6 +22,7 @@ build lib/anf.ml $
     lib/build_mode.mli $
     lib/build_units.ml $
     lib/build_units.mli $
+    lib/build_units_types.ml $
     lib/builtins.ml $
     lib/builtins.mli $
     lib/c_bindgen.ml $
@@ -44,8 +47,11 @@ build lib/anf.ml $
     lib/dep_graph.mli $
     lib/digest_index.ml $
     lib/digest_index.mli $
+    lib/digraph.ml $
+    lib/digraph.mli $
     lib/driver.ml $
     lib/driver.mli $
+    lib/driver_config.ml $
     lib/embedded_bindgen.ml $
     lib/embedded_bindgen.mli $
     lib/embedded_c.ml $
@@ -56,18 +62,24 @@ build lib/anf.ml $
     lib/frontend.mli $
     lib/http_fetch.ml $
     lib/http_fetch.mli $
+    lib/interface_cache.ml $
+    lib/interface_cache.mli $
     lib/lambda_leaf.ml $
     lib/lambda_leaf.mli $
     lib/lambda_opt.ml $
     lib/lambda_opt.mli $
     lib/linker.ml $
     lib/linker.mli $
+    lib/native_build_types.ml $
     lib/ocpkg_format.ml $
     lib/ocpkg_format.mli $
+    lib/ocpkg_types.ml $
     lib/pipeline.ml $
     lib/pipeline.mli $
+    lib/pipeline_types.ml $
     lib/pkg_archive.ml $
     lib/pkg_archive.mli $
+    lib/pkg_build_types.ml $
     lib/pkg_compile.ml $
     lib/pkg_compile.mli $
     lib/pkg_parallel.ml $
@@ -86,6 +98,7 @@ build lib/anf.ml $
     lib/qbe_embed.mli $
     lib/qbe_il.ml $
     lib/qbe_il.mli $
+    lib/qbe_types.ml $
     lib/runtime_build.ml $
     lib/runtime_build.mli $
     lib/sha256.ml $
@@ -165,37 +178,40 @@ build $host/generated/bigarray_header.ml: host_header runtime/ocamlcc_bigarray_t
 build $host/generated/ocpkg_version.ml: host_version ocamlcc.opam
 build $host/lib/anf.cmx | $host/lib/anf.o: host_compile lib/anf.ml | $host/lib/anf.cmi $host/lib/anf_ir.cmi $host/lib/anf_ir.cmx $host/lib/anf_scalar.cmi $host/lib/anf_scalar.cmx $host/lib/builtins.cmi $host/lib/builtins.cmx $host/lib/ccalls.cmi $host/lib/ccalls.cmx $host/lib/lambda_opt.cmi $host/lib/lambda_opt.cmx
 build $host/lib/anf.cmi: host_compile lib/anf.mli | $host/lib/anf_ir.cmi
-build $host/lib/anf_ir.cmx | $host/lib/anf_ir.o: host_compile lib/anf_ir.ml | $host/lib/anf_ir.cmi $host/lib/builtins.cmi $host/lib/builtins.cmx
-build $host/lib/anf_ir.cmi: host_compile lib/anf_ir.mli | $host/lib/builtins.cmi
-build $host/lib/anf_scalar.cmx | $host/lib/anf_scalar.o: host_compile lib/anf_scalar.ml | $host/lib/anf_ir.cmi $host/lib/anf_ir.cmx $host/lib/anf_scalar.cmi $host/lib/builtins.cmi $host/lib/builtins.cmx
+build $host/lib/anf_ir.cmx | $host/lib/anf_ir.o: host_compile lib/anf_ir.ml | $host/lib/anf_ir.cmi $host/lib/anf_types.cmi $host/lib/anf_types.cmx $host/lib/digraph.cmi $host/lib/digraph.cmx
+build $host/lib/anf_ir.cmi: host_compile lib/anf_ir.mli | $host/lib/anf_types.cmi
+build $host/lib/anf_scalar.cmx | $host/lib/anf_scalar.o: host_compile lib/anf_scalar.ml | $host/lib/anf_ir.cmi $host/lib/anf_ir.cmx $host/lib/anf_scalar.cmi
 build $host/lib/anf_scalar.cmi: host_compile lib/anf_scalar.mli | $host/lib/anf_ir.cmi
+build $host/lib/anf_types.cmx | $host/lib/anf_types.o $host/lib/anf_types.cmi: host_compile lib/anf_types.ml | $host/lib/builtins.cmi $host/lib/builtins.cmx
 build $host/lib/arc_analysis.cmx | $host/lib/arc_analysis.o: host_compile lib/arc_analysis.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_analysis.cmi $host/lib/ccalls.cmi $host/lib/ccalls.cmx
 build $host/lib/arc_analysis.cmi: host_compile lib/arc_analysis.mli | $host/lib/anf.cmi
 build $host/lib/arc_pass.cmx | $host/lib/arc_pass.o: host_compile lib/arc_pass.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_analysis.cmi $host/lib/arc_analysis.cmx $host/lib/arc_pass.cmi $host/lib/arc_views.cmi $host/lib/arc_views.cmx
 build $host/lib/arc_pass.cmi: host_compile lib/arc_pass.mli | $host/lib/anf.cmi
 build $host/lib/arc_views.cmx | $host/lib/arc_views.o: host_compile lib/arc_views.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_analysis.cmi $host/lib/arc_analysis.cmx $host/lib/arc_views.cmi
 build $host/lib/arc_views.cmi: host_compile lib/arc_views.mli | $host/lib/anf.cmi
+build $host/lib/bindgen_interface.cmx | $host/lib/bindgen_interface.o $host/lib/bindgen_interface.cmi: host_compile lib/bindgen_interface.ml | $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/bounds.cmx | $host/lib/bounds.o: host_compile lib/bounds.ml | $host/lib/bounds.cmi
 build $host/lib/bounds.cmi: host_compile lib/bounds.mli
 build $host/lib/build_cache.cmx | $host/lib/build_cache.o: host_compile lib/build_cache.ml | $host/lib/build_cache.cmi $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/build_cache.cmi: host_compile lib/build_cache.mli | $host/lib/sha256.cmi
 build $host/lib/build_mode.cmx | $host/lib/build_mode.o: host_compile lib/build_mode.ml | $host/lib/build_mode.cmi
 build $host/lib/build_mode.cmi: host_compile lib/build_mode.mli
-build $host/lib/build_units.cmx | $host/lib/build_units.o: host_compile lib/build_units.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/build_units.cmi $host/lib/codegen.cmi $host/lib/codegen.cmx $host/lib/dep_graph.cmi $host/lib/dep_graph.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/qbe_embed.cmi $host/lib/qbe_embed.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/stdlib_build.cmi $host/lib/stdlib_build.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
-build $host/lib/build_units.cmi: host_compile lib/build_units.mli | $host/lib/anf.cmi $host/lib/build_mode.cmi $host/lib/dep_graph.cmi $host/lib/ppx.cmi $host/lib/stdlib_build.cmi $host/lib/target.cmi
-build $host/lib/builtins.cmx | $host/lib/builtins.o: host_compile lib/builtins.ml | $host/lib/builtins.cmi
+build $host/lib/build_units.cmx | $host/lib/build_units.o: host_compile lib/build_units.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_units.cmi $host/lib/build_units_types.cmi $host/lib/build_units_types.cmx $host/lib/codegen.cmi $host/lib/codegen.cmx $host/lib/dep_graph.cmi $host/lib/dep_graph.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/interface_cache.cmi $host/lib/interface_cache.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx $host/lib/stdlib_build.cmi $host/lib/stdlib_build.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/build_units.cmi: host_compile lib/build_units.mli | $host/lib/build_units_types.cmi
+build $host/lib/build_units_types.cmx | $host/lib/build_units_types.o $host/lib/build_units_types.cmi: host_compile lib/build_units_types.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/dep_graph.cmi $host/lib/dep_graph.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/stdlib_build.cmi $host/lib/stdlib_build.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/builtins.cmx | $host/lib/builtins.o: host_compile lib/builtins.ml | $host/lib/builtins.cmi $host/lib/frontend.cmi $host/lib/frontend.cmx
 build $host/lib/builtins.cmi: host_compile lib/builtins.mli
-build $host/lib/c_bindgen.cmx | $host/lib/c_bindgen.o: host_compile lib/c_bindgen.ml | $host/lib/bigarray_header.cmi $host/lib/bigarray_header.cmx $host/lib/c_bindgen.cmi $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/lib/c_bindgen.cmi: host_compile lib/c_bindgen.mli | $host/lib/ppx.cmi
+build $host/lib/c_bindgen.cmx | $host/lib/c_bindgen.o: host_compile lib/c_bindgen.ml | $host/lib/bigarray_header.cmi $host/lib/bigarray_header.cmx $host/lib/bindgen_interface.cmi $host/lib/bindgen_interface.cmx $host/lib/c_bindgen.cmi $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
+build $host/lib/c_bindgen.cmi: host_compile lib/c_bindgen.mli | $host/lib/bindgen_interface.cmi $host/lib/ppx.cmi
 build $host/lib/ccalls.cmx | $host/lib/ccalls.o: host_compile lib/ccalls.ml | $host/lib/ccalls.cmi
 build $host/lib/ccalls.cmi: host_compile lib/ccalls.mli
 build $host/lib/codegen.cmx | $host/lib/codegen.o: host_compile lib/codegen.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/codegen.cmi $host/lib/codegen_analysis.cmi $host/lib/codegen_analysis.cmx $host/lib/codegen_ctx.cmi $host/lib/codegen_ctx.cmx $host/lib/codegen_expr.cmi $host/lib/codegen_expr.cmx $host/lib/codegen_fn.cmi $host/lib/codegen_fn.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx $host/lib/target.cmi $host/lib/target.cmx
 build $host/lib/codegen.cmi: host_compile lib/codegen.mli | $host/lib/anf.cmi $host/lib/qbe_il.cmi $host/lib/target.cmi
-build $host/lib/codegen_analysis.cmx | $host/lib/codegen_analysis.o: host_compile lib/codegen_analysis.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/codegen_analysis.cmi $host/lib/codegen_ctx.cmi $host/lib/codegen_ctx.cmx
+build $host/lib/codegen_analysis.cmx | $host/lib/codegen_analysis.o: host_compile lib/codegen_analysis.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/codegen_analysis.cmi $host/lib/codegen_ctx.cmi $host/lib/codegen_ctx.cmx $host/lib/digraph.cmi $host/lib/digraph.cmx
 build $host/lib/codegen_analysis.cmi: host_compile lib/codegen_analysis.mli | $host/lib/anf.cmi $host/lib/codegen_ctx.cmi
 build $host/lib/codegen_apply.cmx | $host/lib/codegen_apply.o: host_compile lib/codegen_apply.ml | $host/lib/codegen_apply.cmi $host/lib/codegen_ctx.cmi $host/lib/codegen_ctx.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx
 build $host/lib/codegen_apply.cmi: host_compile lib/codegen_apply.mli | $host/lib/codegen_ctx.cmi $host/lib/qbe_il.cmi
-build $host/lib/codegen_ctx.cmx | $host/lib/codegen_ctx.o: host_compile lib/codegen_ctx.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/codegen_ctx.cmi $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/codegen_ctx.cmx | $host/lib/codegen_ctx.o: host_compile lib/codegen_ctx.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/codegen_ctx.cmi $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
 build $host/lib/codegen_ctx.cmi: host_compile lib/codegen_ctx.mli | $host/lib/anf.cmi $host/lib/qbe_il.cmi $host/lib/target.cmi
 build $host/lib/codegen_expr.cmx | $host/lib/codegen_expr.o: host_compile lib/codegen_expr.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/builtins.cmi $host/lib/builtins.cmx $host/lib/codegen_apply.cmi $host/lib/codegen_apply.cmx $host/lib/codegen_ctx.cmi $host/lib/codegen_ctx.cmx $host/lib/codegen_expr.cmi $host/lib/codegen_scalar.cmi $host/lib/codegen_scalar.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx
 build $host/lib/codegen_expr.cmi: host_compile lib/codegen_expr.mli | $host/lib/anf.cmi $host/lib/codegen_ctx.cmi $host/lib/qbe_il.cmi
@@ -203,68 +219,78 @@ build $host/lib/codegen_fn.cmx | $host/lib/codegen_fn.o: host_compile lib/codege
 build $host/lib/codegen_fn.cmi: host_compile lib/codegen_fn.mli | $host/lib/codegen_expr.cmi
 build $host/lib/codegen_scalar.cmx | $host/lib/codegen_scalar.o: host_compile lib/codegen_scalar.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/codegen_ctx.cmi $host/lib/codegen_ctx.cmx $host/lib/codegen_scalar.cmi $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx
 build $host/lib/codegen_scalar.cmi: host_compile lib/codegen_scalar.mli | $host/lib/anf.cmi $host/lib/codegen_ctx.cmi $host/lib/qbe_il.cmi
-build $host/lib/dep_graph.cmx | $host/lib/dep_graph.o: host_compile lib/dep_graph.ml | $host/lib/dep_graph.cmi $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
+build $host/lib/dep_graph.cmx | $host/lib/dep_graph.o: host_compile lib/dep_graph.ml | $host/lib/dep_graph.cmi $host/lib/digraph.cmi $host/lib/digraph.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/dep_graph.cmi: host_compile lib/dep_graph.mli | $host/lib/ppx.cmi
 build $host/lib/digest_index.cmx | $host/lib/digest_index.o: host_compile lib/digest_index.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/digest_index.cmi $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/digest_index.cmi: host_compile lib/digest_index.mli | $host/lib/build_cache.cmi $host/lib/sha256.cmi
-build $host/lib/driver.cmx | $host/lib/driver.o: host_compile lib/driver.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/build_units.cmi $host/lib/build_units.cmx $host/lib/c_bindgen.cmi $host/lib/c_bindgen.cmx $host/lib/dep_graph.cmi $host/lib/dep_graph.cmx $host/lib/driver.cmi $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/runtime_build.cmi $host/lib/runtime_build.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/stdlib_build.cmi $host/lib/stdlib_build.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
-build $host/lib/driver.cmi: host_compile lib/driver.mli | $host/lib/build_mode.cmi $host/lib/dep_graph.cmi $host/lib/ppx.cmi $host/lib/target.cmi
-build $host/lib/embedded_bindgen.cmx | $host/lib/embedded_bindgen.o: host_compile lib/embedded_bindgen.ml | $host/lib/embedded_bindgen.cmi $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/lib/embedded_bindgen.cmi: host_compile lib/embedded_bindgen.mli
-build $host/lib/embedded_c.cmx | $host/lib/embedded_c.o: host_compile lib/embedded_c.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/builtins.cmi $host/lib/builtins.cmx $host/lib/embedded_c.cmi
+build $host/lib/digraph.cmx | $host/lib/digraph.o: host_compile lib/digraph.ml | $host/lib/digraph.cmi $host/lib/sys_util.cmi $host/lib/sys_util.cmx
+build $host/lib/digraph.cmi: host_compile lib/digraph.mli
+build $host/lib/driver.cmx | $host/lib/driver.o: host_compile lib/driver.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/build_units.cmi $host/lib/build_units.cmx $host/lib/c_bindgen.cmi $host/lib/c_bindgen.cmx $host/lib/dep_graph.cmi $host/lib/dep_graph.cmx $host/lib/driver.cmi $host/lib/driver_config.cmi $host/lib/driver_config.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/runtime_build.cmi $host/lib/runtime_build.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/stdlib_build.cmi $host/lib/stdlib_build.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/driver.cmi: host_compile lib/driver.mli | $host/lib/driver_config.cmi
+build $host/lib/driver_config.cmx | $host/lib/driver_config.o $host/lib/driver_config.cmi: host_compile lib/driver_config.ml | $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/dep_graph.cmi $host/lib/dep_graph.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/embedded_bindgen.cmx | $host/lib/embedded_bindgen.o: host_compile lib/embedded_bindgen.ml | $host/lib/bindgen_interface.cmi $host/lib/bindgen_interface.cmx $host/lib/embedded_bindgen.cmi $host/lib/embedded_c.cmi $host/lib/embedded_c.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
+build $host/lib/embedded_bindgen.cmi: host_compile lib/embedded_bindgen.mli | $host/lib/bindgen_interface.cmi
+build $host/lib/embedded_c.cmx | $host/lib/embedded_c.o: host_compile lib/embedded_c.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/builtins.cmi $host/lib/builtins.cmx $host/lib/embedded_c.cmi $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/embedded_c.cmi: host_compile lib/embedded_c.mli | $host/lib/anf.cmi
 build $host/lib/export_summary.cmx | $host/lib/export_summary.o: host_compile lib/export_summary.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/export_summary.cmi $host/lib/lambda_leaf.cmi $host/lib/lambda_leaf.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/export_summary.cmi: host_compile lib/export_summary.mli | $host/lib/anf.cmi $host/lib/qbe_il.cmi
-build $host/lib/frontend.cmx | $host/lib/frontend.o: host_compile lib/frontend.ml | $host/lib/frontend.cmi
+build $host/lib/frontend.cmx | $host/lib/frontend.o: host_compile lib/frontend.ml | $host/lib/frontend.cmi $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/frontend.cmi: host_compile lib/frontend.mli
 build $host/lib/http_fetch.cmx | $host/lib/http_fetch.o: host_compile lib/http_fetch.ml | $host/lib/http_fetch.cmi
 build $host/lib/http_fetch.cmi: host_compile lib/http_fetch.mli
+build $host/lib/interface_cache.cmx | $host/lib/interface_cache.o: host_compile lib/interface_cache.ml | $host/lib/dep_graph.cmi $host/lib/dep_graph.cmx $host/lib/interface_cache.cmi $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
+build $host/lib/interface_cache.cmi: host_compile lib/interface_cache.mli | $host/lib/dep_graph.cmi $host/lib/ppx.cmi
 build $host/lib/lambda_leaf.cmx | $host/lib/lambda_leaf.o: host_compile lib/lambda_leaf.ml | $host/lib/lambda_leaf.cmi
 build $host/lib/lambda_leaf.cmi: host_compile lib/lambda_leaf.mli
 build $host/lib/lambda_opt.cmx | $host/lib/lambda_opt.o: host_compile lib/lambda_opt.ml | $host/lib/anf_ir.cmi $host/lib/anf_ir.cmx $host/lib/bounds.cmi $host/lib/bounds.cmx $host/lib/builtins.cmi $host/lib/builtins.cmx $host/lib/lambda_leaf.cmi $host/lib/lambda_leaf.cmx $host/lib/lambda_opt.cmi
 build $host/lib/lambda_opt.cmi: host_compile lib/lambda_opt.mli | $host/lib/anf_ir.cmi $host/lib/builtins.cmi
-build $host/lib/linker.cmx | $host/lib/linker.o: host_compile lib/linker.ml | $host/lib/linker.cmi $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
-build $host/lib/linker.cmi: host_compile lib/linker.mli | $host/lib/target.cmi
-build $host/lib/ocpkg_format.cmx | $host/lib/ocpkg_format.o: host_compile lib/ocpkg_format.ml | $host/lib/ocpkg_format.cmi $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
-build $host/lib/ocpkg_format.cmi: host_compile lib/ocpkg_format.mli | $host/lib/sha256.cmi
-build $host/lib/pipeline.cmx | $host/lib/pipeline.o: host_compile lib/pipeline.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_pass.cmi $host/lib/arc_pass.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/codegen.cmi $host/lib/codegen.cmx $host/lib/embedded_c.cmi $host/lib/embedded_c.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/lambda_opt.cmi $host/lib/lambda_opt.cmx $host/lib/pipeline.cmi $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
-build $host/lib/pipeline.cmi: host_compile lib/pipeline.mli | $host/lib/anf.cmi $host/lib/build_mode.cmi $host/lib/embedded_c.cmi $host/lib/export_summary.cmi $host/lib/target.cmi
+build $host/lib/linker.cmx | $host/lib/linker.o: host_compile lib/linker.ml | $host/lib/linker.cmi $host/lib/native_build_types.cmi $host/lib/native_build_types.cmx $host/lib/qbe_embed.cmi $host/lib/qbe_embed.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/linker.cmi: host_compile lib/linker.mli | $host/lib/native_build_types.cmi $host/lib/target.cmi
+build $host/lib/native_build_types.cmx | $host/lib/native_build_types.o $host/lib/native_build_types.cmi: host_compile lib/native_build_types.ml | $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/ocpkg_format.cmx | $host/lib/ocpkg_format.o: host_compile lib/ocpkg_format.ml | $host/lib/ocpkg_format.cmi $host/lib/ocpkg_types.cmi $host/lib/ocpkg_types.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx
+build $host/lib/ocpkg_format.cmi: host_compile lib/ocpkg_format.mli | $host/lib/ocpkg_types.cmi
+build $host/lib/ocpkg_types.cmx | $host/lib/ocpkg_types.o $host/lib/ocpkg_types.cmi: host_compile lib/ocpkg_types.ml | $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
+build $host/lib/pipeline.cmx | $host/lib/pipeline.o: host_compile lib/pipeline.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/arc_pass.cmi $host/lib/arc_pass.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/codegen.cmi $host/lib/codegen.cmx $host/lib/embedded_c.cmi $host/lib/embedded_c.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/lambda_opt.cmi $host/lib/lambda_opt.cmx $host/lib/pipeline.cmi $host/lib/pipeline_types.cmi $host/lib/pipeline_types.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
+build $host/lib/pipeline.cmi: host_compile lib/pipeline.mli | $host/lib/embedded_c.cmi $host/lib/pipeline_types.cmi $host/lib/ppx.cmi
+build $host/lib/pipeline_types.cmx | $host/lib/pipeline_types.o $host/lib/pipeline_types.cmi: host_compile lib/pipeline_types.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/target.cmi $host/lib/target.cmx
 build $host/lib/pkg_archive.cmx | $host/lib/pkg_archive.o: host_compile lib/pkg_archive.ml | $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pkg_archive.cmi $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/pkg_archive.cmi: host_compile lib/pkg_archive.mli | $host/lib/ocpkg_format.cmi
-build $host/lib/pkg_compile.cmx | $host/lib/pkg_compile.o: host_compile lib/pkg_compile.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/dep_graph.cmi $host/lib/dep_graph.cmx $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/pkg_compile.cmi $host/lib/pkg_parallel.cmi $host/lib/pkg_parallel.cmx $host/lib/pkg_toolchain.cmi $host/lib/pkg_toolchain.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
-build $host/lib/pkg_compile.cmi: host_compile lib/pkg_compile.mli | $host/lib/ocpkg_format.cmi $host/lib/pkg_toolchain.cmi $host/lib/ppx.cmi $host/lib/sha256.cmi
-build $host/lib/pkg_parallel.cmx | $host/lib/pkg_parallel.o: host_compile lib/pkg_parallel.ml | $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/pkg_parallel.cmi
+build $host/lib/pkg_build_types.cmx | $host/lib/pkg_build_types.o $host/lib/pkg_build_types.cmi: host_compile lib/pkg_build_types.ml | $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pkg_parallel.cmi $host/lib/pkg_parallel.cmx $host/lib/pkg_progress.cmi $host/lib/pkg_progress.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/pkg_compile.cmx | $host/lib/pkg_compile.o: host_compile lib/pkg_compile.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/dep_graph.cmi $host/lib/dep_graph.cmx $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/interface_cache.cmi $host/lib/interface_cache.cmx $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/pkg_build_types.cmi $host/lib/pkg_build_types.cmx $host/lib/pkg_compile.cmi $host/lib/pkg_parallel.cmi $host/lib/pkg_parallel.cmx $host/lib/pkg_toolchain.cmi $host/lib/pkg_toolchain.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/pkg_compile.cmi: host_compile lib/pkg_compile.mli | $host/lib/ocpkg_format.cmi $host/lib/pkg_build_types.cmi $host/lib/pkg_toolchain.cmi
+build $host/lib/pkg_parallel.cmx | $host/lib/pkg_parallel.o: host_compile lib/pkg_parallel.ml | $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/digraph.cmi $host/lib/digraph.cmx $host/lib/pkg_parallel.cmi
 build $host/lib/pkg_parallel.cmi: host_compile lib/pkg_parallel.mli | $host/lib/digest_index.cmi
 build $host/lib/pkg_progress.cmx | $host/lib/pkg_progress.o: host_compile lib/pkg_progress.ml | $host/lib/pkg_progress.cmi
 build $host/lib/pkg_progress.cmi: host_compile lib/pkg_progress.mli
-build $host/lib/pkg_project.cmx | $host/lib/pkg_project.o: host_compile lib/pkg_project.ml | $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pkg_project.cmi $host/lib/pkg_vendor.cmi $host/lib/pkg_vendor.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
-build $host/lib/pkg_project.cmi: host_compile lib/pkg_project.mli | $host/lib/ocpkg_format.cmi $host/lib/pkg_vendor.cmi
-build $host/lib/pkg_toolchain.cmx | $host/lib/pkg_toolchain.o: host_compile lib/pkg_toolchain.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/pkg_parallel.cmi $host/lib/pkg_parallel.cmx $host/lib/pkg_progress.cmi $host/lib/pkg_progress.cmx $host/lib/pkg_toolchain.cmi $host/lib/runtime_build.cmi $host/lib/runtime_build.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/stdlib_build.cmi $host/lib/stdlib_build.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
-build $host/lib/pkg_toolchain.cmi: host_compile lib/pkg_toolchain.mli | $host/lib/build_mode.cmi $host/lib/digest_index.cmi $host/lib/pkg_parallel.cmi $host/lib/pkg_progress.cmi $host/lib/sha256.cmi $host/lib/target.cmi
-build $host/lib/pkg_vendor.cmx | $host/lib/pkg_vendor.o: host_compile lib/pkg_vendor.ml | $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pkg_archive.cmi $host/lib/pkg_archive.cmx $host/lib/pkg_vendor.cmi $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
+build $host/lib/pkg_project.cmx | $host/lib/pkg_project.o: host_compile lib/pkg_project.ml | $host/lib/digraph.cmi $host/lib/digraph.cmx $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pkg_build_types.cmi $host/lib/pkg_build_types.cmx $host/lib/pkg_project.cmi $host/lib/pkg_vendor.cmi $host/lib/pkg_vendor.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/pkg_project.cmi: host_compile lib/pkg_project.mli | $host/lib/ocpkg_format.cmi $host/lib/pkg_build_types.cmi $host/lib/pkg_vendor.cmi
+build $host/lib/pkg_toolchain.cmx | $host/lib/pkg_toolchain.o: host_compile lib/pkg_toolchain.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/pkg_build_types.cmi $host/lib/pkg_build_types.cmx $host/lib/pkg_parallel.cmi $host/lib/pkg_parallel.cmx $host/lib/pkg_progress.cmi $host/lib/pkg_progress.cmx $host/lib/pkg_toolchain.cmi $host/lib/runtime_build.cmi $host/lib/runtime_build.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/stdlib_build.cmi $host/lib/stdlib_build.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/pkg_toolchain.cmi: host_compile lib/pkg_toolchain.mli | $host/lib/build_mode.cmi $host/lib/digest_index.cmi $host/lib/pkg_build_types.cmi $host/lib/pkg_parallel.cmi $host/lib/pkg_progress.cmi
+build $host/lib/pkg_vendor.cmx | $host/lib/pkg_vendor.o: host_compile lib/pkg_vendor.ml | $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/digraph.cmi $host/lib/digraph.cmx $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pkg_archive.cmi $host/lib/pkg_archive.cmx $host/lib/pkg_vendor.cmi $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/pkg_vendor.cmi: host_compile lib/pkg_vendor.mli | $host/lib/digest_index.cmi $host/lib/ocpkg_format.cmi
-build $host/lib/ppx.cmx | $host/lib/ppx.o: host_compile lib/ppx.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/ppx.cmi $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
+build $host/lib/ppx.cmx | $host/lib/ppx.o: host_compile lib/ppx.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/ppx.cmi $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/ppx.cmi: host_compile lib/ppx.mli | $host/lib/build_cache.cmi $host/lib/sha256.cmi
 build $host/lib/qbe_embed.cmx | $host/lib/qbe_embed.o: host_compile lib/qbe_embed.ml | $host/lib/qbe_embed.cmi
 build $host/lib/qbe_embed.cmi: host_compile lib/qbe_embed.mli
-build $host/lib/qbe_il.cmx | $host/lib/qbe_il.o: host_compile lib/qbe_il.ml | $host/lib/qbe_il.cmi
-build $host/lib/qbe_il.cmi: host_compile lib/qbe_il.mli
-build $host/lib/runtime_build.cmx | $host/lib/runtime_build.o: host_compile lib/runtime_build.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/runtime_build.cmi $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
-build $host/lib/runtime_build.cmi: host_compile lib/runtime_build.mli | $host/lib/build_mode.cmi $host/lib/target.cmi
+build $host/lib/qbe_il.cmx | $host/lib/qbe_il.o: host_compile lib/qbe_il.ml | $host/lib/qbe_il.cmi $host/lib/qbe_types.cmi $host/lib/qbe_types.cmx
+build $host/lib/qbe_il.cmi: host_compile lib/qbe_il.mli | $host/lib/qbe_types.cmi
+build $host/lib/qbe_types.cmx | $host/lib/qbe_types.o $host/lib/qbe_types.cmi: host_compile lib/qbe_types.ml
+build $host/lib/runtime_build.cmx | $host/lib/runtime_build.o: host_compile lib/runtime_build.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/native_build_types.cmi $host/lib/native_build_types.cmx $host/lib/runtime_build.cmi $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/runtime_build.cmi: host_compile lib/runtime_build.mli | $host/lib/build_mode.cmi $host/lib/native_build_types.cmi
 build $host/lib/sha256.cmx | $host/lib/sha256.o: host_compile lib/sha256.ml | $host/lib/sha256.cmi
 build $host/lib/sha256.cmi: host_compile lib/sha256.mli
-build $host/lib/stdlib_build.cmx | $host/lib/stdlib_build.o: host_compile lib/stdlib_build.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/qbe_embed.cmi $host/lib/qbe_embed.cmx $host/lib/stdlib_build.cmi $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/lib/stdlib_build.cmx | $host/lib/stdlib_build.o: host_compile lib/stdlib_build.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/stdlib_build.cmi $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
 build $host/lib/stdlib_build.cmi: host_compile lib/stdlib_build.mli | $host/lib/anf.cmi $host/lib/build_mode.cmi $host/lib/target.cmi
 build $host/lib/sys_util.cmx | $host/lib/sys_util.o: host_compile lib/sys_util.ml | $host/lib/sys_util.cmi
 build $host/lib/sys_util.cmi: host_compile lib/sys_util.mli
 build $host/lib/target.cmx | $host/lib/target.o: host_compile lib/target.ml | $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi
 build $host/lib/target.cmi: host_compile lib/target.mli
-build $host/lib/workspace.cmx | $host/lib/workspace.o: host_compile lib/workspace.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/c_bindgen.cmi $host/lib/c_bindgen.cmx $host/lib/codegen.cmi $host/lib/codegen.cmx $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/pkg_compile.cmi $host/lib/pkg_compile.cmx $host/lib/pkg_parallel.cmi $host/lib/pkg_parallel.cmx $host/lib/pkg_progress.cmi $host/lib/pkg_progress.cmx $host/lib/pkg_project.cmi $host/lib/pkg_project.cmx $host/lib/pkg_toolchain.cmi $host/lib/pkg_toolchain.cmx $host/lib/pkg_vendor.cmi $host/lib/pkg_vendor.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/workspace.cmi
-build $host/lib/workspace.cmi: host_compile lib/workspace.mli | $host/lib/build_mode.cmi $host/lib/ocpkg_format.cmi $host/lib/pkg_project.cmi
+build $host/lib/workspace.cmx | $host/lib/workspace.o: host_compile lib/workspace.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/c_bindgen.cmi $host/lib/c_bindgen.cmx $host/lib/codegen.cmi $host/lib/codegen.cmx $host/lib/digest_index.cmi $host/lib/digest_index.cmx $host/lib/digraph.cmi $host/lib/digraph.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/linker.cmi $host/lib/linker.cmx $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/pkg_build_types.cmi $host/lib/pkg_build_types.cmx $host/lib/pkg_compile.cmi $host/lib/pkg_compile.cmx $host/lib/pkg_parallel.cmi $host/lib/pkg_parallel.cmx $host/lib/pkg_progress.cmi $host/lib/pkg_progress.cmx $host/lib/pkg_project.cmi $host/lib/pkg_project.cmx $host/lib/pkg_toolchain.cmi $host/lib/pkg_toolchain.cmx $host/lib/pkg_vendor.cmi $host/lib/pkg_vendor.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/qbe_il.cmi $host/lib/qbe_il.cmx $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx $host/lib/workspace.cmi
+build $host/lib/workspace.cmi: host_compile lib/workspace.mli | $host/lib/pkg_build_types.cmi $host/lib/pkg_project.cmi
 build $host/lib/bigarray_header.cmx | $host/lib/bigarray_header.o $host/lib/bigarray_header.cmi: host_compile $host/generated/bigarray_header.ml
-build $host/ocamlcc.cmxa | $host/ocamlcc.a: host_archive $host/lib/builtins.cmx $host/lib/ccalls.cmx $host/lib/bigarray_header.cmx $host/lib/bounds.cmx $host/lib/sha256.cmx $host/lib/sys_util.cmx $host/lib/build_mode.cmx $host/lib/qbe_embed.cmx $host/lib/qbe_il.cmx $host/lib/frontend.cmx $host/lib/lambda_leaf.cmx $host/lib/anf_ir.cmx $host/lib/build_cache.cmx $host/lib/target.cmx $host/lib/embedded_bindgen.cmx $host/lib/anf_scalar.cmx $host/lib/lambda_opt.cmx $host/lib/ppx.cmx $host/lib/linker.cmx $host/lib/anf.cmx $host/lib/c_bindgen.cmx $host/lib/runtime_build.cmx $host/lib/arc_analysis.cmx $host/lib/codegen_ctx.cmx $host/lib/embedded_c.cmx $host/lib/export_summary.cmx $host/lib/arc_views.cmx $host/lib/codegen_analysis.cmx $host/lib/codegen_apply.cmx $host/lib/codegen_scalar.cmx $host/lib/arc_pass.cmx $host/lib/codegen_expr.cmx $host/lib/codegen_fn.cmx $host/lib/codegen.cmx $host/lib/pipeline.cmx $host/lib/dep_graph.cmx $host/lib/stdlib_build.cmx $host/lib/build_units.cmx $host/lib/driver.cmx
-build $host/ocpkg.cmxa | $host/ocpkg.a: host_archive $host/lib/digest_index.cmx $host/lib/http_fetch.cmx $host/lib/ocpkg_format.cmx $host/lib/pkg_progress.cmx $host/lib/pkg_parallel.cmx $host/lib/pkg_archive.cmx $host/lib/pkg_toolchain.cmx $host/lib/pkg_vendor.cmx $host/lib/pkg_compile.cmx $host/lib/pkg_project.cmx $host/lib/workspace.cmx
-build $host/bin/main.cmx | $host/bin/main.o $host/bin/main.cmi: host_compile bin/main.ml | $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/c_bindgen.cmi $host/lib/c_bindgen.cmx $host/lib/driver.cmi $host/lib/driver.cmx $host/lib/embedded_bindgen.cmi $host/lib/embedded_bindgen.cmx $host/lib/embedded_c.cmi $host/lib/embedded_c.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
+build $host/ocamlcc.cmxa | $host/ocamlcc.a: host_archive $host/lib/ccalls.cmx $host/lib/bigarray_header.cmx $host/lib/sys_util.cmx $host/lib/bounds.cmx $host/lib/sha256.cmx $host/lib/build_mode.cmx $host/lib/lambda_leaf.cmx $host/lib/qbe_embed.cmx $host/lib/qbe_types.cmx $host/lib/digraph.cmx $host/lib/frontend.cmx $host/lib/target.cmx $host/lib/build_cache.cmx $host/lib/qbe_il.cmx $host/lib/bindgen_interface.cmx $host/lib/builtins.cmx $host/lib/native_build_types.cmx $host/lib/ppx.cmx $host/lib/anf_types.cmx $host/lib/linker.cmx $host/lib/c_bindgen.cmx $host/lib/anf_ir.cmx $host/lib/runtime_build.cmx $host/lib/anf_scalar.cmx $host/lib/lambda_opt.cmx $host/lib/anf.cmx $host/lib/arc_analysis.cmx $host/lib/codegen_ctx.cmx $host/lib/embedded_c.cmx $host/lib/export_summary.cmx $host/lib/arc_views.cmx $host/lib/codegen_analysis.cmx $host/lib/codegen_apply.cmx $host/lib/codegen_scalar.cmx $host/lib/embedded_bindgen.cmx $host/lib/pipeline_types.cmx $host/lib/arc_pass.cmx $host/lib/codegen_expr.cmx $host/lib/codegen_fn.cmx $host/lib/codegen.cmx $host/lib/pipeline.cmx $host/lib/dep_graph.cmx $host/lib/stdlib_build.cmx $host/lib/driver_config.cmx $host/lib/interface_cache.cmx $host/lib/build_units_types.cmx $host/lib/build_units.cmx $host/lib/driver.cmx
+build $host/ocpkg.cmxa | $host/ocpkg.a: host_archive $host/lib/digest_index.cmx $host/lib/http_fetch.cmx $host/lib/ocpkg_types.cmx $host/lib/pkg_progress.cmx $host/lib/pkg_parallel.cmx $host/lib/ocpkg_format.cmx $host/lib/pkg_archive.cmx $host/lib/pkg_build_types.cmx $host/lib/pkg_vendor.cmx $host/lib/pkg_toolchain.cmx $host/lib/pkg_project.cmx $host/lib/pkg_compile.cmx $host/lib/workspace.cmx
+build $host/bin/main.cmx | $host/bin/main.o $host/bin/main.cmi: host_compile bin/main.ml | $host/lib/bindgen_interface.cmi $host/lib/bindgen_interface.cmx $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/c_bindgen.cmi $host/lib/c_bindgen.cmx $host/lib/driver.cmi $host/lib/driver.cmx $host/lib/embedded_bindgen.cmi $host/lib/embedded_bindgen.cmx $host/lib/embedded_c.cmi $host/lib/embedded_c.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx
 build $host/bin/ocpkg_main.cmx | $host/bin/ocpkg_main.o $host/bin/ocpkg_main.cmi: host_compile bin/ocpkg_main.ml | $host/bin/ocpkg_version.cmi $host/lib/build_mode.cmi $host/lib/build_mode.cmx $host/lib/http_fetch.cmi $host/lib/http_fetch.cmx $host/lib/ocpkg_format.cmi $host/lib/ocpkg_format.cmx $host/lib/pkg_project.cmi $host/lib/pkg_project.cmx $host/lib/pkg_toolchain.cmi $host/lib/pkg_toolchain.cmx $host/lib/pkg_vendor.cmi $host/lib/pkg_vendor.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/target.cmi $host/lib/target.cmx $host/lib/workspace.cmi $host/lib/workspace.cmx
 build $host/bin/ocpkg_version.cmx | $host/bin/ocpkg_version.o $host/bin/ocpkg_version.cmi: host_compile $host/generated/ocpkg_version.ml
 build $host/digest_stat.o: host_c lib/digest_stat.c
@@ -272,7 +298,7 @@ build $host/qbe_embed_stub.o: host_c lib/qbe_embed_stub.c | vendor/qbe/qbe_lib.h
   cflags = -Ivendor/qbe
 build $host/ocpkg_curl.o: host_c bin/ocpkg_curl.c
 build $host/curl-link.args: host_curl_link_args tools/curl-link-flags.sh
-build bootstrap_ocpkg_sources: phony lib/anf.ml lib/anf.mli lib/anf_ir.ml lib/anf_ir.mli lib/anf_scalar.ml lib/anf_scalar.mli lib/arc_analysis.ml lib/arc_analysis.mli lib/arc_pass.ml lib/arc_pass.mli lib/arc_views.ml lib/arc_views.mli lib/bounds.ml lib/bounds.mli lib/build_cache.ml lib/build_cache.mli lib/build_mode.ml lib/build_mode.mli lib/build_units.ml lib/build_units.mli lib/builtins.ml lib/builtins.mli lib/c_bindgen.ml lib/c_bindgen.mli lib/ccalls.ml lib/ccalls.mli lib/codegen.ml lib/codegen.mli lib/codegen_analysis.ml lib/codegen_analysis.mli lib/codegen_apply.ml lib/codegen_apply.mli lib/codegen_ctx.ml lib/codegen_ctx.mli lib/codegen_expr.ml lib/codegen_expr.mli lib/codegen_fn.ml lib/codegen_fn.mli lib/codegen_scalar.ml lib/codegen_scalar.mli lib/dep_graph.ml lib/dep_graph.mli lib/digest_index.ml lib/digest_index.mli lib/driver.ml lib/driver.mli lib/embedded_bindgen.ml lib/embedded_bindgen.mli lib/embedded_c.ml lib/embedded_c.mli lib/export_summary.ml lib/export_summary.mli lib/frontend.ml lib/frontend.mli lib/http_fetch.ml lib/http_fetch.mli lib/lambda_leaf.ml lib/lambda_leaf.mli lib/lambda_opt.ml lib/lambda_opt.mli lib/linker.ml lib/linker.mli lib/ocpkg_format.ml lib/ocpkg_format.mli lib/pipeline.ml lib/pipeline.mli lib/pkg_archive.ml lib/pkg_archive.mli lib/pkg_compile.ml lib/pkg_compile.mli lib/pkg_parallel.ml lib/pkg_parallel.mli lib/pkg_progress.ml lib/pkg_progress.mli lib/pkg_project.ml lib/pkg_project.mli lib/pkg_toolchain.ml lib/pkg_toolchain.mli lib/pkg_vendor.ml lib/pkg_vendor.mli lib/ppx.ml lib/ppx.mli lib/qbe_embed.ml lib/qbe_embed.mli lib/qbe_il.ml lib/qbe_il.mli lib/runtime_build.ml lib/runtime_build.mli lib/sha256.ml lib/sha256.mli lib/stdlib_build.ml lib/stdlib_build.mli lib/sys_util.ml lib/sys_util.mli lib/target.ml lib/target.mli lib/workspace.ml lib/workspace.mli
+build bootstrap_ocpkg_sources: phony lib/anf.ml lib/anf.mli lib/anf_ir.ml lib/anf_ir.mli lib/anf_scalar.ml lib/anf_scalar.mli lib/anf_types.ml lib/arc_analysis.ml lib/arc_analysis.mli lib/arc_pass.ml lib/arc_pass.mli lib/arc_views.ml lib/arc_views.mli lib/bindgen_interface.ml lib/bounds.ml lib/bounds.mli lib/build_cache.ml lib/build_cache.mli lib/build_mode.ml lib/build_mode.mli lib/build_units.ml lib/build_units.mli lib/build_units_types.ml lib/builtins.ml lib/builtins.mli lib/c_bindgen.ml lib/c_bindgen.mli lib/ccalls.ml lib/ccalls.mli lib/codegen.ml lib/codegen.mli lib/codegen_analysis.ml lib/codegen_analysis.mli lib/codegen_apply.ml lib/codegen_apply.mli lib/codegen_ctx.ml lib/codegen_ctx.mli lib/codegen_expr.ml lib/codegen_expr.mli lib/codegen_fn.ml lib/codegen_fn.mli lib/codegen_scalar.ml lib/codegen_scalar.mli lib/dep_graph.ml lib/dep_graph.mli lib/digest_index.ml lib/digest_index.mli lib/digraph.ml lib/digraph.mli lib/driver.ml lib/driver.mli lib/driver_config.ml lib/embedded_bindgen.ml lib/embedded_bindgen.mli lib/embedded_c.ml lib/embedded_c.mli lib/export_summary.ml lib/export_summary.mli lib/frontend.ml lib/frontend.mli lib/http_fetch.ml lib/http_fetch.mli lib/interface_cache.ml lib/interface_cache.mli lib/lambda_leaf.ml lib/lambda_leaf.mli lib/lambda_opt.ml lib/lambda_opt.mli lib/linker.ml lib/linker.mli lib/native_build_types.ml lib/ocpkg_format.ml lib/ocpkg_format.mli lib/ocpkg_types.ml lib/pipeline.ml lib/pipeline.mli lib/pipeline_types.ml lib/pkg_archive.ml lib/pkg_archive.mli lib/pkg_build_types.ml lib/pkg_compile.ml lib/pkg_compile.mli lib/pkg_parallel.ml lib/pkg_parallel.mli lib/pkg_progress.ml lib/pkg_progress.mli lib/pkg_project.ml lib/pkg_project.mli lib/pkg_toolchain.ml lib/pkg_toolchain.mli lib/pkg_vendor.ml lib/pkg_vendor.mli lib/ppx.ml lib/ppx.mli lib/qbe_embed.ml lib/qbe_embed.mli lib/qbe_il.ml lib/qbe_il.mli lib/qbe_types.ml lib/runtime_build.ml lib/runtime_build.mli lib/sha256.ml lib/sha256.mli lib/stdlib_build.ml lib/stdlib_build.mli lib/sys_util.ml lib/sys_util.mli lib/target.ml lib/target.mli lib/workspace.ml lib/workspace.mli
 build $builddir/bin/occ: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/bin/main.cmx | $host/ocamlcc.a
 build $builddir/bin/ocpkg: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/ocpkg.cmxa $host/digest_stat.o $host/bin/ocpkg_version.cmx $host/bin/ocpkg_main.cmx $host/ocpkg_curl.o | $host/ocamlcc.a $host/ocpkg.a $host/curl-link.args
   link_args = -args $host/curl-link.args
@@ -359,7 +385,7 @@ build test_host_driver_test: host_golden_test $host/test/driver_test.exe | $buil
 build $host/test/embedded_bindgen_test.cmx | $host/test/embedded_bindgen_test.o $host/test/embedded_bindgen_test.cmi: host_compile test/embedded_bindgen_test.ml | $host/lib/embedded_bindgen.cmi $host/lib/embedded_bindgen.cmx
 build $host/test/embedded_bindgen_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/embedded_bindgen_test.cmx | $host/ocamlcc.a
 build test_host_embedded_bindgen_test: host_test $host/test/embedded_bindgen_test.exe
-build $host/test/embedded_c_test.cmx | $host/test/embedded_c_test.o $host/test/embedded_c_test.cmi: host_compile test/embedded_c_test.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
+build $host/test/embedded_c_test.cmx | $host/test/embedded_c_test.o $host/test/embedded_c_test.cmi: host_compile test/embedded_c_test.ml | $host/lib/embedded_c.cmi $host/lib/embedded_c.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/test/embedded_c_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $builddir/qbe/libqbe.a $host/test/embedded_c_test.cmx | $host/ocamlcc.a
 build test_host_embedded_c_test: host_test $host/test/embedded_c_test.exe
 build $host/test/export_summary_version_test.cmx | $host/test/export_summary_version_test.o $host/test/export_summary_version_test.cmi: host_compile test/export_summary_version_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
@@ -481,3 +507,452 @@ build $host/test/yield_imm_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embe
 build test_host_yield_imm_test: host_golden_test $host/test/yield_imm_test.exe | test/yield_imm_test.expected
   expected = test/yield_imm_test.expected
 build test_host: phony test_host_aggregate_test test_host_alloc8_hoist_test test_host_anf_isolation_test test_host_anf_negative_test test_host_anf_staticraise_test test_host_anf_unused_alias_test test_host_arc_checkexn_join_test test_host_arc_immediates_test test_host_arc_inline_test test_host_arc_loop_static_test test_host_arc_mutlet_test test_host_arc_static_scope_test test_host_bigarray_lowering_test test_host_borrowed_parameters_test test_host_build_cache_test test_host_builtins_test test_host_bytes_load_test test_host_bytes_store_test test_host_c_bindgen_test test_host_ccalls_test test_host_codegen_ctx_test test_host_dep_graph_test test_host_driver_test test_host_embedded_bindgen_test test_host_embedded_c_test test_host_export_summary_version_test test_host_exported_leaf_test test_host_finalizer_poll_test test_host_frontend_negative_test test_host_immediate_access_test test_host_int_selection_test test_host_integer_codegen_test test_host_internal_apply_test test_host_lambda_inline_test test_host_linker_test test_host_local_refs_test test_host_local_scalars_test test_host_mutrec_closure_tail_test test_host_native_ffi_test test_host_occ_cache_mode_test test_host_occ_ppx_test test_host_ocpkg_format_test test_host_open_modules_test test_host_pal_ctx_abi_test test_host_phi_split_test test_host_pipeline_ir_test test_host_pipeline_output_test test_host_pkg_parallel_test test_host_pkg_vendor_test test_host_primitives_ir_test test_host_pure_nested_test test_host_qbe_embed_test test_host_qbe_optimize_test test_host_qbe_pic_test test_host_sha256_test test_host_shadow_codegen_test test_host_sys_util_test test_host_target_test test_host_tupled_letrec_test test_host_yield_imm_test
+
+build $builddir/qbe/config.h: gen_config
+build $builddir/qbe/main.o: cc_qbe $qbe_dir/main.c | $qbe_dir/all.h $qbe_dir/ops.h $builddir/qbe/config.h
+build $builddir/qbe/qbe_lib.o: cc_qbe $qbe_dir/qbe_lib.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/qbe_lib.h $builddir/qbe/config.h
+build $builddir/qbe/util.o: cc_qbe $qbe_dir/util.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/parse.o: cc_qbe $qbe_dir/parse.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/abi.o: cc_qbe $qbe_dir/abi.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/cfg.o: cc_qbe $qbe_dir/cfg.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/mem.o: cc_qbe $qbe_dir/mem.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/ssa.o: cc_qbe $qbe_dir/ssa.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/alias.o: cc_qbe $qbe_dir/alias.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/load.o: cc_qbe $qbe_dir/load.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/copy.o: cc_qbe $qbe_dir/copy.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/fold.o: cc_qbe $qbe_dir/fold.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/gvn.o: cc_qbe $qbe_dir/gvn.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/gcm.o: cc_qbe $qbe_dir/gcm.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/simpl.o: cc_qbe $qbe_dir/simpl.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/ifopt.o: cc_qbe $qbe_dir/ifopt.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/live.o: cc_qbe $qbe_dir/live.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/spill.o: cc_qbe $qbe_dir/spill.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/rega.o: cc_qbe $qbe_dir/rega.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/emit.o: cc_qbe $qbe_dir/emit.c | $qbe_dir/all.h $qbe_dir/ops.h
+build $builddir/qbe/amd64/targ.o: cc_qbe $qbe_dir/amd64/targ.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/amd64/all.h
+build $builddir/qbe/amd64/sysv.o: cc_qbe $qbe_dir/amd64/sysv.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/amd64/all.h
+build $builddir/qbe/amd64/isel.o: cc_qbe $qbe_dir/amd64/isel.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/amd64/all.h
+build $builddir/qbe/amd64/emit.o: cc_qbe $qbe_dir/amd64/emit.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/amd64/all.h
+build $builddir/qbe/amd64/winabi.o: cc_qbe $qbe_dir/amd64/winabi.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/amd64/all.h
+build $builddir/qbe/arm64/targ.o: cc_qbe $qbe_dir/arm64/targ.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/arm64/all.h
+build $builddir/qbe/arm64/abi.o: cc_qbe $qbe_dir/arm64/abi.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/arm64/all.h
+build $builddir/qbe/arm64/isel.o: cc_qbe $qbe_dir/arm64/isel.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/arm64/all.h
+build $builddir/qbe/arm64/emit.o: cc_qbe $qbe_dir/arm64/emit.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/arm64/all.h
+build $builddir/qbe/rv64/targ.o: cc_qbe $qbe_dir/rv64/targ.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/rv64/all.h
+build $builddir/qbe/rv64/abi.o: cc_qbe $qbe_dir/rv64/abi.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/rv64/all.h
+build $builddir/qbe/rv64/isel.o: cc_qbe $qbe_dir/rv64/isel.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/rv64/all.h
+build $builddir/qbe/rv64/emit.o: cc_qbe $qbe_dir/rv64/emit.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/rv64/all.h
+build $builddir/qbe/qbe: link_qbe $builddir/qbe/main.o $builddir/qbe/util.o $builddir/qbe/parse.o $builddir/qbe/abi.o $builddir/qbe/cfg.o $builddir/qbe/mem.o $builddir/qbe/ssa.o $builddir/qbe/alias.o $builddir/qbe/load.o $builddir/qbe/copy.o $builddir/qbe/fold.o $builddir/qbe/gvn.o $builddir/qbe/gcm.o $builddir/qbe/simpl.o $builddir/qbe/ifopt.o $builddir/qbe/live.o $builddir/qbe/spill.o $builddir/qbe/rega.o $builddir/qbe/emit.o $builddir/qbe/amd64/targ.o $builddir/qbe/amd64/sysv.o $builddir/qbe/amd64/isel.o $builddir/qbe/amd64/emit.o $builddir/qbe/amd64/winabi.o $builddir/qbe/arm64/targ.o $builddir/qbe/arm64/abi.o $builddir/qbe/arm64/isel.o $builddir/qbe/arm64/emit.o $builddir/qbe/rv64/targ.o $builddir/qbe/rv64/abi.o $builddir/qbe/rv64/isel.o $builddir/qbe/rv64/emit.o
+build $builddir/qbe/libqbe.a: ar $builddir/qbe/qbe_lib.o $builddir/qbe/util.o $builddir/qbe/parse.o $builddir/qbe/abi.o $builddir/qbe/cfg.o $builddir/qbe/mem.o $builddir/qbe/ssa.o $builddir/qbe/alias.o $builddir/qbe/load.o $builddir/qbe/copy.o $builddir/qbe/fold.o $builddir/qbe/gvn.o $builddir/qbe/gcm.o $builddir/qbe/simpl.o $builddir/qbe/ifopt.o $builddir/qbe/live.o $builddir/qbe/spill.o $builddir/qbe/rega.o $builddir/qbe/emit.o $builddir/qbe/amd64/targ.o $builddir/qbe/amd64/sysv.o $builddir/qbe/amd64/isel.o $builddir/qbe/amd64/emit.o $builddir/qbe/amd64/winabi.o $builddir/qbe/arm64/targ.o $builddir/qbe/arm64/abi.o $builddir/qbe/arm64/isel.o $builddir/qbe/arm64/emit.o $builddir/qbe/rv64/targ.o $builddir/qbe/rv64/abi.o $builddir/qbe/rv64/isel.o $builddir/qbe/rv64/emit.o
+
+build $builddir/rt/pal.o: cc_rt runtime/pal.c | runtime/pal.h
+build $builddir/rt/pal_ctx.o: as_obj runtime/pal_ctx.S
+build $builddir/rt/arc.o: cc_rt runtime/arc.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/rt/slab.o: cc_rt runtime/slab.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/rt/cycle.o: cc_rt runtime/cycle.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/rt/weak.o: cc_rt runtime/weak.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/rt/primitives.o: cc_rt runtime/primitives.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h runtime/bigarray.inc runtime/math_primitives.inc runtime/caml_compat.inc runtime/caml/mlvalues.h runtime/caml/alloc.h runtime/caml/custom.h runtime/caml/callback.h runtime/caml/fail.h runtime/caml/hash.h runtime/caml/intext.h
+build $builddir/rt/closure.o: cc_rt runtime/closure.c | runtime/arc.h runtime/fiber.h runtime/pal.h
+build $builddir/rt/fiber.o: cc_rt runtime/fiber.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/rt/builtins.o: cc_rt runtime/builtins.c
+build $builddir/rt/main_entry.o: cc_rt runtime/main_entry.c
+build $builddir/rt/libocamlrt.a: ar $builddir/rt/pal.o $builddir/rt/pal_ctx.o $builddir/rt/arc.o $builddir/rt/slab.o $builddir/rt/cycle.o $builddir/rt/weak.o $builddir/rt/primitives.o $builddir/rt/closure.o $builddir/rt/fiber.o $builddir/rt/builtins.o $builddir/rt/main_entry.o
+build $builddir/asan/rt/pal.o: cc_rt_asan runtime/pal.c | runtime/pal.h
+build $builddir/asan/rt/pal_ctx.o: as_obj runtime/pal_ctx.S
+build $builddir/asan/rt/arc.o: cc_rt_asan runtime/arc.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/asan/rt/slab.o: cc_rt_asan runtime/slab.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/asan/rt/cycle.o: cc_rt_asan runtime/cycle.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/asan/rt/weak.o: cc_rt_asan runtime/weak.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/asan/rt/primitives.o: cc_rt_asan runtime/primitives.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h runtime/bigarray.inc runtime/math_primitives.inc runtime/caml_compat.inc runtime/caml/mlvalues.h runtime/caml/alloc.h runtime/caml/custom.h runtime/caml/callback.h runtime/caml/fail.h runtime/caml/hash.h runtime/caml/intext.h
+build $builddir/asan/rt/closure.o: cc_rt_asan runtime/closure.c | runtime/arc.h runtime/fiber.h runtime/pal.h
+build $builddir/asan/rt/fiber.o: cc_rt_asan runtime/fiber.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/asan/rt/builtins.o: cc_rt_asan runtime/builtins.c
+build $builddir/asan/rt/main_entry.o: cc_rt_asan runtime/main_entry.c
+build $builddir/asan/rt/libocamlrt.a: ar $builddir/asan/rt/pal.o $builddir/asan/rt/pal_ctx.o $builddir/asan/rt/arc.o $builddir/asan/rt/slab.o $builddir/asan/rt/cycle.o $builddir/asan/rt/weak.o $builddir/asan/rt/primitives.o $builddir/asan/rt/closure.o $builddir/asan/rt/fiber.o $builddir/asan/rt/builtins.o $builddir/asan/rt/main_entry.o
+build $builddir/tsan/rt/pal.o: cc_rt_tsan runtime/pal.c | runtime/pal.h
+build $builddir/tsan/rt/pal_ctx.o: as_obj runtime/pal_ctx.S
+build $builddir/tsan/rt/arc.o: cc_rt_tsan runtime/arc.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/tsan/rt/slab.o: cc_rt_tsan runtime/slab.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/tsan/rt/cycle.o: cc_rt_tsan runtime/cycle.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/tsan/rt/weak.o: cc_rt_tsan runtime/weak.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/tsan/rt/primitives.o: cc_rt_tsan runtime/primitives.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h runtime/bigarray.inc runtime/math_primitives.inc runtime/caml_compat.inc runtime/caml/mlvalues.h runtime/caml/alloc.h runtime/caml/custom.h runtime/caml/callback.h runtime/caml/fail.h runtime/caml/hash.h runtime/caml/intext.h
+build $builddir/tsan/rt/closure.o: cc_rt_tsan runtime/closure.c | runtime/arc.h runtime/fiber.h runtime/pal.h
+build $builddir/tsan/rt/fiber.o: cc_rt_tsan runtime/fiber.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/tsan/rt/builtins.o: cc_rt_tsan runtime/builtins.c
+build $builddir/tsan/rt/main_entry.o: cc_rt_tsan runtime/main_entry.c
+build $builddir/tsan/rt/libocamlrt.a: ar $builddir/tsan/rt/pal.o $builddir/tsan/rt/pal_ctx.o $builddir/tsan/rt/arc.o $builddir/tsan/rt/slab.o $builddir/tsan/rt/cycle.o $builddir/tsan/rt/weak.o $builddir/tsan/rt/primitives.o $builddir/tsan/rt/closure.o $builddir/tsan/rt/fiber.o $builddir/tsan/rt/builtins.o $builddir/tsan/rt/main_entry.o
+build $builddir/rt-single/arc.o: cc_rt_single runtime/arc.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/rt-single/slab.o: cc_rt_single runtime/slab.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/rt-single/cycle.o: cc_rt_single runtime/cycle.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/rt-single/weak.o: cc_rt_single runtime/weak.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/rt-single/primitives.o: cc_rt_single runtime/primitives.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h runtime/bigarray.inc runtime/math_primitives.inc runtime/caml_compat.inc runtime/caml/mlvalues.h runtime/caml/alloc.h runtime/caml/custom.h runtime/caml/callback.h runtime/caml/fail.h runtime/caml/hash.h runtime/caml/intext.h
+build $builddir/rt-single/pal.o: cc_rt_single runtime/pal.c | runtime/pal.h
+build $builddir/rt-single/fiber.o: cc_rt_single runtime/fiber.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
+build $builddir/rt-single/pal_ctx.o $builddir/rt-single/closure.o $builddir/rt-single/builtins.o $builddir/rt-single/main_entry.o: copy_rt_single $builddir/rt/pal_ctx.o $builddir/rt/closure.o $builddir/rt/builtins.o $builddir/rt/main_entry.o
+build $builddir/rt-single/libocamlrt_st.a: ar $builddir/rt-single/arc.o $builddir/rt-single/slab.o $builddir/rt-single/cycle.o $builddir/rt-single/weak.o $builddir/rt-single/primitives.o $builddir/rt-single/pal.o $builddir/rt-single/pal_ctx.o $builddir/rt-single/closure.o $builddir/rt-single/fiber.o $builddir/rt-single/builtins.o $builddir/rt-single/main_entry.o
+
+build $builddir/hello.ssa: occ_ssa examples/hello.ml | $builddir/bin/occ
+build $builddir/hello.s: qbe_ssa $builddir/hello.ssa | $builddir/qbe/qbe
+build $builddir/hello: cc_link $builddir/hello.s $builddir/rt/libocamlrt.a
+build test_hello: compare_output | $builddir/hello
+  program = $builddir/hello
+  capture = $builddir/hello.out
+  expected = tests/hello.expected
+  redirect = $builddir/hello.out
+  name = hello
+build $builddir/fib.ssa: occ_ssa examples/fib.ml | $builddir/bin/occ
+build $builddir/fib.s: qbe_ssa $builddir/fib.ssa | $builddir/qbe/qbe
+build $builddir/fib: cc_link $builddir/fib.s $builddir/rt/libocamlrt.a
+build test_fib: compare_output | $builddir/fib
+  program = $builddir/fib
+  capture = $builddir/fib.out
+  expected = tests/fib.expected
+  redirect = $builddir/fib.out
+  name = fib
+build $builddir/tail.ssa: occ_ssa examples/tail.ml | $builddir/bin/occ
+build $builddir/tail.s: qbe_ssa $builddir/tail.ssa | $builddir/qbe/qbe
+build $builddir/tail: cc_link $builddir/tail.s $builddir/rt/libocamlrt.a
+build test_tail: compare_output | $builddir/tail
+  program = $builddir/tail
+  capture = $builddir/tail.out
+  expected = tests/tail.expected
+  redirect = $builddir/tail.out
+  name = tail
+build $builddir/bools.ssa: occ_ssa examples/bools.ml | $builddir/bin/occ
+build $builddir/bools.s: qbe_ssa $builddir/bools.ssa | $builddir/qbe/qbe
+build $builddir/bools: cc_link $builddir/bools.s $builddir/rt/libocamlrt.a
+build test_bools: compare_output | $builddir/bools
+  program = $builddir/bools
+  capture = $builddir/bools.out
+  expected = tests/bools.expected
+  redirect = $builddir/bools.out
+  name = bools
+build $builddir/strings.ssa: occ_ssa examples/strings.ml | $builddir/bin/occ
+build $builddir/strings.s: qbe_ssa $builddir/strings.ssa | $builddir/qbe/qbe
+build $builddir/strings: cc_link $builddir/strings.s $builddir/rt/libocamlrt.a
+build test_strings: compare_output | $builddir/strings
+  program = $builddir/strings
+  capture = $builddir/strings.out
+  expected = tests/strings.expected
+  redirect = $builddir/strings.out
+  name = strings
+build $builddir/match.ssa: occ_ssa examples/match.ml | $builddir/bin/occ
+build $builddir/match.s: qbe_ssa $builddir/match.ssa | $builddir/qbe/qbe
+build $builddir/match: cc_link $builddir/match.s $builddir/rt/libocamlrt.a
+build test_match: compare_output | $builddir/match
+  program = $builddir/match
+  capture = $builddir/match.out
+  expected = tests/match.expected
+  redirect = $builddir/match.out
+  name = match
+build $builddir/mutual.ssa: occ_ssa examples/mutual.ml | $builddir/bin/occ
+build $builddir/mutual.s: qbe_ssa $builddir/mutual.ssa | $builddir/qbe/qbe
+build $builddir/mutual: cc_link $builddir/mutual.s $builddir/rt/libocamlrt.a
+build test_mutual: compare_output | $builddir/mutual
+  program = $builddir/mutual
+  capture = $builddir/mutual.out
+  expected = tests/mutual.expected
+  redirect = $builddir/mutual.out
+  name = mutual
+build $builddir/adt.ssa: occ_ssa examples/adt.ml | $builddir/bin/occ
+build $builddir/adt.s: qbe_ssa $builddir/adt.ssa | $builddir/qbe/qbe
+build $builddir/adt: cc_link $builddir/adt.s $builddir/rt/libocamlrt.a
+build test_adt: compare_output | $builddir/adt
+  program = $builddir/adt
+  capture = $builddir/adt.out
+  expected = tests/adt.expected
+  redirect = $builddir/adt.out
+  name = adt
+build $builddir/asan/adt: cc_link_asan $builddir/adt.s $builddir/asan/rt/libocamlrt.a
+build asan_adt: compare_output | $builddir/asan/adt
+  program = $builddir/asan/adt
+  capture = $builddir/asan/adt.out
+  expected = tests/adt.expected
+  redirect = $builddir/asan/adt.out
+  mode = (ASAN)
+  name = adt
+build $builddir/closures.ssa: occ_ssa examples/closures.ml | $builddir/bin/occ
+build $builddir/closures.s: qbe_ssa $builddir/closures.ssa | $builddir/qbe/qbe
+build $builddir/closures: cc_link $builddir/closures.s $builddir/rt/libocamlrt.a
+build test_closures: compare_output | $builddir/closures
+  program = $builddir/closures
+  capture = $builddir/closures.out
+  expected = tests/closures.expected
+  redirect = $builddir/closures.out
+  name = closures
+build $builddir/asan/closures: cc_link_asan $builddir/closures.s $builddir/asan/rt/libocamlrt.a
+build asan_closures: compare_output | $builddir/asan/closures
+  program = $builddir/asan/closures
+  capture = $builddir/asan/closures.out
+  expected = tests/closures.expected
+  redirect = $builddir/asan/closures.out
+  mode = (ASAN)
+  name = closures
+build $builddir/objects.ssa: occ_ssa examples/objects.ml | $builddir/bin/occ $stdlibdir/stdlib.cmi
+  flags = --nostdlib -I $stdlibdir
+build $builddir/objects.s: qbe_ssa $builddir/objects.ssa | $builddir/qbe/qbe
+build $builddir/objects: cc_link $builddir/objects.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
+build test_objects: compare_output | $builddir/objects
+  program = $builddir/objects
+  capture = $builddir/objects.out
+  expected = tests/objects.expected
+  redirect = $builddir/objects.out
+  name = objects
+build $builddir/loops.ssa: occ_ssa examples/loops.ml | $builddir/bin/occ
+build $builddir/loops.s: qbe_ssa $builddir/loops.ssa | $builddir/qbe/qbe
+build $builddir/loops: cc_link $builddir/loops.s $builddir/rt/libocamlrt.a
+build test_loops: compare_output | $builddir/loops
+  program = $builddir/loops
+  capture = $builddir/loops.out
+  expected = tests/loops.expected
+  redirect = $builddir/loops.out
+  name = loops
+build $builddir/arrays_bytes.ssa: occ_ssa examples/arrays_bytes.ml | $builddir/bin/occ
+build $builddir/arrays_bytes.s: qbe_ssa $builddir/arrays_bytes.ssa | $builddir/qbe/qbe
+build $builddir/arrays_bytes: cc_link $builddir/arrays_bytes.s $builddir/rt/libocamlrt.a
+build test_arrays_bytes: compare_output | $builddir/arrays_bytes
+  program = $builddir/arrays_bytes
+  capture = $builddir/arrays_bytes.out
+  expected = tests/arrays_bytes.expected
+  redirect = $builddir/arrays_bytes.out
+  name = arrays_bytes
+build $builddir/asan/arrays_bytes: cc_link_asan $builddir/arrays_bytes.s $builddir/asan/rt/libocamlrt.a
+build asan_arrays_bytes: compare_output | $builddir/asan/arrays_bytes
+  program = $builddir/asan/arrays_bytes
+  capture = $builddir/asan/arrays_bytes.out
+  expected = tests/arrays_bytes.expected
+  redirect = $builddir/asan/arrays_bytes.out
+  mode = (ASAN)
+  name = arrays_bytes
+build $builddir/arc_test.ssa: occ_ssa examples/arc_test.ml | $builddir/bin/occ
+build $builddir/arc_test.s: qbe_ssa $builddir/arc_test.ssa | $builddir/qbe/qbe
+build $builddir/arc_test: cc_link $builddir/arc_test.s $builddir/rt/libocamlrt.a
+build test_arc_test: compare_output | $builddir/arc_test
+  program = $builddir/arc_test
+  capture = $builddir/arc_test.out
+  expected = tests/arc_test.expected
+  redirect = $builddir/arc_test.out
+  name = arc_test
+build $builddir/asan/arc_test: cc_link_asan $builddir/arc_test.s $builddir/asan/rt/libocamlrt.a
+build asan_arc_test: compare_output | $builddir/asan/arc_test
+  program = $builddir/asan/arc_test
+  capture = $builddir/asan/arc_test.out
+  expected = tests/arc_test.expected
+  redirect = $builddir/asan/arc_test.out
+  mode = (ASAN)
+  name = arc_test
+build $builddir/exn.ssa: occ_ssa examples/exn.ml | $builddir/bin/occ
+build $builddir/exn.s: qbe_ssa $builddir/exn.ssa | $builddir/qbe/qbe
+build $builddir/exn: cc_link $builddir/exn.s $builddir/rt/libocamlrt.a
+build test_exn: compare_output | $builddir/exn
+  program = $builddir/exn
+  capture = $builddir/exn.out
+  expected = tests/exn.expected
+  redirect = $builddir/exn.out
+  name = exn
+build $builddir/asan/exn: cc_link_asan $builddir/exn.s $builddir/asan/rt/libocamlrt.a
+build asan_exn: compare_output | $builddir/asan/exn
+  program = $builddir/asan/exn
+  capture = $builddir/asan/exn.out
+  expected = tests/exn.expected
+  redirect = $builddir/asan/exn.out
+  mode = (ASAN)
+  name = exn
+build $builddir/weak_cycle.ssa: occ_ssa examples/weak_cycle.ml | $builddir/bin/occ
+build $builddir/weak_cycle.s: qbe_ssa $builddir/weak_cycle.ssa | $builddir/qbe/qbe
+build $builddir/weak_cycle: cc_link $builddir/weak_cycle.s $builddir/rt/libocamlrt.a
+build test_weak_cycle: compare_output | $builddir/weak_cycle
+  program = $builddir/weak_cycle
+  capture = $builddir/weak_cycle.out
+  expected = tests/weak_cycle.expected
+  redirect = $builddir/weak_cycle.out
+  name = weak_cycle
+build $builddir/asan/weak_cycle: cc_link_asan $builddir/weak_cycle.s $builddir/asan/rt/libocamlrt.a
+build asan_weak_cycle: compare_output | $builddir/asan/weak_cycle
+  program = $builddir/asan/weak_cycle
+  capture = $builddir/asan/weak_cycle.out
+  expected = tests/weak_cycle.expected
+  redirect = $builddir/asan/weak_cycle.out
+  mode = (ASAN)
+  name = weak_cycle
+build $builddir/cycle_collect.ssa: occ_ssa examples/cycle_collect.ml | $builddir/bin/occ
+build $builddir/cycle_collect.s: qbe_ssa $builddir/cycle_collect.ssa | $builddir/qbe/qbe
+build $builddir/cycle_collect: cc_link $builddir/cycle_collect.s $builddir/rt/libocamlrt.a
+build test_cycle_collect: compare_output | $builddir/cycle_collect
+  program = $builddir/cycle_collect
+  capture = $builddir/cycle_collect.out
+  expected = tests/cycle_collect.expected
+  redirect = $builddir/cycle_collect.out
+  name = cycle_collect
+build $builddir/asan/cycle_collect: cc_link_asan $builddir/cycle_collect.s $builddir/asan/rt/libocamlrt.a
+build asan_cycle_collect: compare_output | $builddir/asan/cycle_collect
+  program = $builddir/asan/cycle_collect
+  capture = $builddir/asan/cycle_collect.out
+  expected = tests/cycle_collect.expected
+  redirect = $builddir/asan/cycle_collect.out
+  mode = (ASAN)
+  name = cycle_collect
+build $builddir/mod_main: cc_link $builddir/mod_main.s $builddir/mod_lib.s $builddir/rt/libocamlrt.a
+build test_mod_main: compare_output | $builddir/mod_main
+  program = $builddir/mod_main
+  capture = $builddir/mod_main.out
+  expected = tests/mod_main.expected
+  redirect = $builddir/mod_main.out
+  name = mod_main
+build $builddir/asan/mod_main: cc_link_asan $builddir/mod_main.s $builddir/mod_lib.s $builddir/asan/rt/libocamlrt.a
+build asan_mod_main: compare_output | $builddir/asan/mod_main
+  program = $builddir/asan/mod_main
+  capture = $builddir/asan/mod_main.out
+  expected = tests/mod_main.expected
+  redirect = $builddir/asan/mod_main.out
+  mode = (ASAN)
+  name = mod_main
+build $builddir/stdlib_test.ssa: occ_ssa examples/stdlib_test.ml | $builddir/bin/occ $stdlibdir/stdlib.cmi
+  flags = --nostdlib -I $stdlibdir
+build $builddir/stdlib_test.s: qbe_ssa $builddir/stdlib_test.ssa | $builddir/qbe/qbe
+build $builddir/stdlib_test: cc_link $builddir/stdlib_test.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
+build test_stdlib_test: compare_output | $builddir/stdlib_test
+  program = $builddir/stdlib_test
+  capture = $builddir/stdlib_test.out
+  expected = tests/stdlib_test.expected
+  redirect = $builddir/stdlib_test.out
+  name = stdlib_test
+build $builddir/asan/stdlib_test: cc_link_asan $builddir/stdlib_test.s $stdlibdir/libocamlstdlib.a $builddir/asan/rt/libocamlrt.a
+build asan_stdlib_test: compare_output | $builddir/asan/stdlib_test
+  program = $builddir/asan/stdlib_test
+  capture = $builddir/asan/stdlib_test.out
+  expected = tests/stdlib_test.expected
+  redirect = $builddir/asan/stdlib_test.out
+  mode = (ASAN)
+  name = stdlib_test
+build $builddir/fiber_test.ssa: occ_ssa examples/fiber_test.ml | $builddir/bin/occ $stdlibdir/stdlib.cmi
+  flags = --nostdlib -I $stdlibdir
+build $builddir/fiber_test.s: qbe_ssa $builddir/fiber_test.ssa | $builddir/qbe/qbe
+build $builddir/fiber_test: cc_link $builddir/fiber_test.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
+build test_fiber_test: compare_output | $builddir/fiber_test
+  program = $builddir/fiber_test
+  capture = $builddir/fiber_test.out
+  expected = tests/fiber_test.expected
+  redirect = $builddir/fiber_test.out
+  name = fiber_test
+build $builddir/asan/fiber_test: cc_link_asan $builddir/fiber_test.s $stdlibdir/libocamlstdlib.a $builddir/asan/rt/libocamlrt.a
+build asan_fiber_test: compare_output | $builddir/asan/fiber_test
+  program = $builddir/asan/fiber_test
+  capture = $builddir/asan/fiber_test.out
+  expected = tests/fiber_test.expected
+  redirect = $builddir/asan/fiber_test.out
+  mode = (ASAN)
+  name = fiber_test
+build $builddir/fiber_io.ssa: occ_ssa examples/fiber_io.ml | $builddir/bin/occ $stdlibdir/stdlib.cmi
+  flags = --nostdlib -I $stdlibdir
+build $builddir/fiber_io.s: qbe_ssa $builddir/fiber_io.ssa | $builddir/qbe/qbe
+build $builddir/fiber_io: cc_link $builddir/fiber_io.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
+build test_fiber_io: compare_output | $builddir/fiber_io
+  program = $builddir/fiber_io
+  capture = $builddir/fiber_io.out
+  expected = tests/fiber_io.expected
+  redirect = $builddir/fiber_io.out
+  name = fiber_io
+build $builddir/asan/fiber_io: cc_link_asan $builddir/fiber_io.s $stdlibdir/libocamlstdlib.a $builddir/asan/rt/libocamlrt.a
+build asan_fiber_io: compare_output | $builddir/asan/fiber_io
+  program = $builddir/asan/fiber_io
+  capture = $builddir/asan/fiber_io.out
+  expected = tests/fiber_io.expected
+  redirect = $builddir/asan/fiber_io.out
+  mode = (ASAN)
+  name = fiber_io
+build $builddir/tupled_letrec.ssa: occ_ssa examples/tupled_letrec.ml | $builddir/bin/occ $stdlibdir/stdlib.cmi
+  flags = --nostdlib -I $stdlibdir
+build $builddir/tupled_letrec.s: qbe_ssa $builddir/tupled_letrec.ssa | $builddir/qbe/qbe
+build $builddir/tupled_letrec: cc_link $builddir/tupled_letrec.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
+build test_tupled_letrec: compare_output | $builddir/tupled_letrec
+  program = $builddir/tupled_letrec
+  capture = $builddir/tupled_letrec.out
+  expected = tests/tupled_letrec.expected
+  redirect = $builddir/tupled_letrec.out
+  name = tupled_letrec
+build $builddir/asan/tupled_letrec: cc_link_asan $builddir/tupled_letrec.s $stdlibdir/libocamlstdlib.a $builddir/asan/rt/libocamlrt.a
+build asan_tupled_letrec: compare_output | $builddir/asan/tupled_letrec
+  program = $builddir/asan/tupled_letrec
+  capture = $builddir/asan/tupled_letrec.out
+  expected = tests/tupled_letrec.expected
+  redirect = $builddir/asan/tupled_letrec.out
+  mode = (ASAN)
+  name = tupled_letrec
+build $builddir/primitives_test.ssa: occ_ssa examples/primitives_test.ml | $builddir/bin/occ $stdlibdir/stdlib.cmi
+  flags = --nostdlib -I $stdlibdir
+build $builddir/primitives_test.s: qbe_ssa $builddir/primitives_test.ssa | $builddir/qbe/qbe
+build $builddir/primitives_test: cc_link $builddir/primitives_test.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
+build test_primitives_test: compare_output | $builddir/primitives_test
+  program = $builddir/primitives_test
+  capture = $builddir/primitives_test.out
+  expected = tests/primitives_test.expected
+  redirect = $builddir/primitives_test.out
+  name = primitives_test
+build $builddir/asan/primitives_test: cc_link_asan $builddir/primitives_test.s $stdlibdir/libocamlstdlib.a $builddir/asan/rt/libocamlrt.a
+build asan_primitives_test: compare_output | $builddir/asan/primitives_test
+  program = $builddir/asan/primitives_test
+  capture = $builddir/asan/primitives_test.out
+  expected = tests/primitives_test.expected
+  redirect = $builddir/asan/primitives_test.out
+  mode = (ASAN)
+  name = primitives_test
+build test_pic_so: compare_output | $builddir/pic_so_host tests/pic_so.expected
+  program = env LD_LIBRARY_PATH=$builddir DYLD_LIBRARY_PATH=$builddir $builddir/pic_so_host
+  capture = $builddir/pic_so.out
+  expected = tests/pic_so.expected
+  redirect = $builddir/pic_so.out
+  name = pic_so
+build test_mt_ffi: compare_output | $builddir/mt_ffi_host tests/mt_ffi.expected
+  program = $builddir/mt_ffi_host
+  capture = $builddir/mt_ffi.out
+  expected = tests/mt_ffi.expected
+  redirect = $builddir/mt_ffi.out
+  name = mt_ffi
+build asan_mt_ffi: compare_output | $builddir/asan/mt_ffi_host tests/mt_ffi.expected
+  program = $builddir/asan/mt_ffi_host
+  capture = $builddir/asan/mt_ffi.out
+  expected = tests/mt_ffi.expected
+  redirect = $builddir/asan/mt_ffi.out
+  mode = (ASAN)
+  name = mt_ffi
+build tsan_mt_ffi: compare_output | $builddir/tsan/mt_ffi_host tests/mt_ffi.expected
+  program = $builddir/tsan/mt_ffi_host
+  capture = $builddir/tsan/mt_ffi.out
+  expected = tests/mt_ffi.expected
+  redirect = $builddir/tsan/mt_ffi.out 2>&1
+  mode = (TSAN)
+  name = mt_ffi
+build test_bindgen: compare_output | $builddir/bindgen_host tests/bindgen_host.expected
+  program = $builddir/bindgen_host
+  capture = $builddir/bindgen.out
+  expected = tests/bindgen_host.expected
+  redirect = $builddir/bindgen.out
+  name = bindgen
+build test_stdlib_runtime: compare_output | $builddir/stdlib_runtime tests/stdlib_runtime.expected
+  program = $builddir/stdlib_runtime
+  capture = $builddir/stdlib_runtime.out
+  expected = tests/stdlib_runtime.expected
+  redirect = $builddir/stdlib_runtime.out
+  name = stdlib_runtime
+build asan_bindgen: compare_output | $builddir/asan/bindgen_host_bin tests/bindgen_host.expected
+  program = $builddir/asan/bindgen_host_bin
+  capture = $builddir/asan/bindgen.out
+  expected = tests/bindgen_host.expected
+  redirect = $builddir/asan/bindgen.out
+  mode = (ASAN)
+  name = bindgen
+build asan_stdlib_runtime: compare_output | $builddir/asan/stdlib_runtime tests/stdlib_runtime.expected
+  program = $builddir/asan/stdlib_runtime
+  capture = $builddir/asan/stdlib_runtime.out
+  expected = tests/stdlib_runtime.expected
+  redirect = $builddir/asan/stdlib_runtime.out
+  mode = (ASAN)
+  name = stdlib_runtime
+build tsan_cc_reserved_race: compare_output | $builddir/tsan/cc_reserved_race tests/cc_reserved_race.expected
+  program = $builddir/tsan/cc_reserved_race
+  capture = $builddir/tsan/cc_reserved_race.out
+  expected = tests/cc_reserved_race.expected
+  redirect = $builddir/tsan/cc_reserved_race.out 2>&1
+  mode = (TSAN)
+  name = cc_reserved_race

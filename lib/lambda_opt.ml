@@ -17,109 +17,22 @@ let imported_callee_and_unit imports callee =
    field arities and emits [Llet (Alias, _, w, Pfield i p, body)] for unused
    wildcard bindings; per [lambda.mli], 0-occurrence [Alias] / [StrictOpt]
    bindings must be discarded rather than evaluated out of bounds. *)
-let drop_unused_alias_lets (lam : Lambda.lambda) : Lambda.lambda =
-  let rec go (lam : Lambda.lambda) : Lambda.lambda * Ident.Set.t =
-    match lam with
-    | Lambda.Lvar id | Lambda.Lmutvar id -> (lam, Ident.Set.singleton id)
-    | Lambda.Lconst _ -> (lam, Ident.Set.empty)
-    | Lambda.Llet (((Lambda.Alias | Lambda.StrictOpt) as kind), vk, id, arg, body) ->
-        let body', body_fvs = go body in
-        if not (Ident.Set.mem id body_fvs) then (body', body_fvs)
-        else
-          let arg', arg_fvs = go arg in
-          ( Lambda.Llet (kind, vk, id, arg', body'),
-            Ident.Set.union arg_fvs (Ident.Set.remove id body_fvs) )
-    | Lambda.Llet (Lambda.Strict, vk, id, arg, body) ->
-        let arg', arg_fvs = go arg in
-        let body', body_fvs = go body in
-        ( Lambda.Llet (Lambda.Strict, vk, id, arg', body'),
-          Ident.Set.union arg_fvs (Ident.Set.remove id body_fvs) )
-    | Lambda.Lmutlet (vk, id, arg, body) ->
-        let arg', arg_fvs = go arg in
-        let body', body_fvs = go body in
-        ( Lambda.Lmutlet (vk, id, arg', body'),
-          Ident.Set.union arg_fvs (Ident.Set.remove id body_fvs) )
-    | Lambda.Lletrec (decls, body) ->
-        let fvs = ref Ident.Set.empty in
-        let decls' =
-          List.map
-            (fun (rb : Lambda.rec_binding) ->
-              let def =
-                Lambda.map_lfunction
-                  (fun b ->
-                    let b', bfvs = go b in
-                    let bfvs =
-                      List.fold_left
-                        (fun s (p, _) -> Ident.Set.remove p s)
-                        bfvs rb.def.params
-                    in
-                    fvs := Ident.Set.union !fvs bfvs;
-                    b')
-                  rb.def
-              in
-              { rb with Lambda.def })
-            decls
-        in
-        let body', body_fvs = go body in
-        let all_fvs = Ident.Set.union !fvs body_fvs in
-        let all_fvs =
-          List.fold_left
-            (fun s (rb : Lambda.rec_binding) -> Ident.Set.remove rb.id s)
-            all_fvs decls
-        in
-        (Lambda.Lletrec (decls', body'), all_fvs)
-    | Lambda.Lfunction lf ->
-        let body_fvs = ref Ident.Set.empty in
-        let def =
-          Lambda.map_lfunction
-            (fun b ->
-              let b', bfvs = go b in
-              body_fvs := bfvs;
-              b')
-            lf
-        in
-        let fvs =
-          List.fold_left
-            (fun s (p, _) -> Ident.Set.remove p s)
-            !body_fvs lf.params
-        in
-        (Lambda.Lfunction def, fvs)
-    | Lambda.Lstaticcatch (body, (id, params), handler) ->
-        let body', body_fvs = go body in
-        let handler', handler_fvs = go handler in
-        let handler_fvs =
-          List.fold_left
-            (fun s (p, _) -> Ident.Set.remove p s)
-            handler_fvs params
-        in
-        ( Lambda.Lstaticcatch (body', (id, params), handler'),
-          Ident.Set.union body_fvs handler_fvs )
-    | Lambda.Ltrywith (body, param, handler) ->
-        let body', body_fvs = go body in
-        let handler', handler_fvs = go handler in
-        ( Lambda.Ltrywith (body', param, handler'),
-          Ident.Set.union body_fvs (Ident.Set.remove param handler_fvs) )
-    | Lambda.Lfor (v, lo, hi, dir, body) ->
-        let lo', lo_fvs = go lo in
-        let hi', hi_fvs = go hi in
-        let body', body_fvs = go body in
-        ( Lambda.Lfor (v, lo', hi', dir, body'),
-          Ident.Set.union lo_fvs
-            (Ident.Set.union hi_fvs (Ident.Set.remove v body_fvs)) )
-    | Lambda.Lassign (id, rhs) ->
-        let rhs', rhs_fvs = go rhs in
-        (Lambda.Lassign (id, rhs'), Ident.Set.add id rhs_fvs)
-    | _ ->
-        let fvs = ref Ident.Set.empty in
-        let child sub =
-          let sub', sub_fvs = go sub in
-          fvs := Ident.Set.union !fvs sub_fvs;
-          sub'
-        in
-        let lam' = Lambda.shallow_map child lam in
-        (lam', !fvs)
+let drop_unused_alias_lets lam =
+  let open Lambda in
+  (* Record only reads of an enclosing removable binding. An unused binding's
+     argument is never traversed, so it cannot keep another alias alive. *)
+  let rec visit aliases expr =
+    let mark id = Option.iter (fun used -> used := true) (Ident.Map.find_opt id aliases) in
+    match expr with
+    | Lvar id | Lmutvar id -> mark id; expr
+    | Lassign (id, rhs) -> mark id; Lassign (id, visit aliases rhs)
+    | Llet (((Alias | StrictOpt) as kind), rep, id, rhs, body) ->
+        let used = ref false in
+        let body = visit (Ident.Map.add id used aliases) body in
+        if !used then Llet (kind, rep, id, visit aliases rhs, body) else body
+    | _ -> shallow_map (visit aliases) expr
   in
-  fst (go lam)
+  visit Ident.Map.empty lam
 
 type call_uses = Calls of { arity : int; count : int } | Other_use
 
@@ -417,47 +330,61 @@ let resolve_module_projections code =
   in
   visit Ident.Map.empty code
 
+exception Local_block_escapes
+
+let rewrite_local_block id rewrite body =
+  let open Lambda in
+  let rec visit aliases expr =
+    let is_alias id = Ident.Set.mem id aliases in
+    let reject_capture fn =
+      if not (Ident.Set.disjoint aliases (free_variables (Lfunction fn))) then
+        raise Local_block_escapes
+    in
+    match expr with
+    | Llet (_, _, alias, Lvar id, body) when is_alias id ->
+        visit (Ident.Set.add alias aliases) body
+    | Lvar id | Lmutvar id | Lassign (id, _) | Lifused (id, _) when is_alias id ->
+        raise Local_block_escapes
+    | Lfunction fn -> reject_capture fn; expr
+    | Lletrec (defs, body) ->
+        List.iter (fun def -> reject_capture def.def) defs;
+        Lletrec (defs, visit aliases body)
+    | _ ->
+        let visit = visit aliases in
+        match rewrite ~is_alias ~visit expr with
+        | Some replacement -> replacement
+        | None -> shallow_map visit expr
+  in
+  visit (Ident.Set.singleton id) body
+
 (* The address of a one-field mutable block can be removed when every
    occurrence reads or writes that field. Immutable aliases have the same
    address. Closures, unknown calls and other uses can observe the block. *)
 let promote_local_refs code =
   let open Lambda in
-  let exception Escapes in
-  let rec replace slot aliases may_store_pointer = function
-    | Llet (_, _, alias, Lvar id, body) when Ident.Set.mem id aliases ->
-        replace slot (Ident.Set.add alias aliases) may_store_pointer body
-    | Lprim (Pfield (0, _, _), [ Lvar id ], _) when Ident.Set.mem id aliases ->
-        Lmutvar slot
-    | Lprim (Psetfield (0, repr, _), [ Lvar id; rhs ], _) when Ident.Set.mem id aliases ->
+  let rewrite slot may_store_pointer ~is_alias ~visit = function
+    | Lprim (Pfield (0, _, _), [Lvar id], _) when is_alias id ->
+        Some (Lmutvar slot)
+    | Lprim (Psetfield (0, repr, _), [Lvar id; rhs], _) when is_alias id ->
         if repr = Pointer then may_store_pointer := true;
-        Lassign (slot, replace slot aliases may_store_pointer rhs)
-    | Lprim (Poffsetref offset, [ Lvar id ], loc) when Ident.Set.mem id aliases ->
-        Lassign (slot, Lprim (Poffsetint offset, [ Lmutvar slot ], loc))
-    | Lvar id | Lmutvar id | Lassign (id, _) | Lifused (id, _)
-      when Ident.Set.mem id aliases -> raise Escapes
-    | Lfunction _ as expr ->
-        if not (Ident.Set.disjoint aliases (free_variables expr)) then raise Escapes;
-        expr
-    | Lletrec (defs, body) ->
-        List.iter (fun def ->
-          if not (Ident.Set.disjoint aliases (free_variables (Lfunction def.def))) then
-            raise Escapes) defs;
-        Lletrec (defs, replace slot aliases may_store_pointer body)
-    | expr -> shallow_map (replace slot aliases may_store_pointer) expr
+        Some (Lassign (slot, visit rhs))
+    | Lprim (Poffsetref offset, [Lvar id], loc) when is_alias id ->
+        Some (Lassign (slot, Lprim (Poffsetint offset, [Lmutvar slot], loc)))
+    | _ -> None
   in
   let rec visit = function
     | Llet (mode, kind, id, Lprim ((Pmakeblock (0, Mutable, shape) as p), [init], loc), body) ->
         let init = visit init in
         let body = visit body in
         let may_store_pointer = ref false in
-        (match replace id (Ident.Set.singleton id) may_store_pointer body with
+        (match rewrite_local_block id (rewrite id may_store_pointer) body with
         | body ->
             let slot_kind = match shape with
               | Some [kind] when not !may_store_pointer -> kind
               | _ -> Pgenval
             in
             Lmutlet (slot_kind, id, init, body)
-        | exception Escapes -> Llet (mode, kind, id, Lprim (p, [init], loc), body))
+        | exception Local_block_escapes -> Llet (mode, kind, id, Lprim (p, [init], loc), body))
     | expr -> shallow_map visit expr
   in
   visit code
@@ -465,9 +392,32 @@ let promote_local_refs code =
 (* An immutable block can disappear when all its uses project a field or
    inspect its known constructor. The fields still evaluate once, in the
    order used by allocation, even when the continuation ignores them. *)
+let has_result_paths = function
+  | Lambda.Llet _ | Lmutlet _ | Lsequence _ | Lifthenelse _ | Lstaticcatch _
+  | Lswitch _ | Lstringswitch _ -> true
+  | _ -> false
+
+let map_result_paths ~result ~other =
+  let open Lambda in
+  function
+  | Llet (mode, kind, id, value, body) -> Llet (mode, kind, id, other value, result body)
+  | Lmutlet (kind, id, value, body) -> Lmutlet (kind, id, other value, result body)
+  | Lsequence (value, body) -> Lsequence (other value, result body)
+  | Lifthenelse (cond, yes, no) -> Lifthenelse (other cond, result yes, result no)
+  | Lstaticcatch (body, binders, handler) -> Lstaticcatch (result body, binders, result handler)
+  | Lswitch (value, cases, loc) ->
+      let arm (tag, body) = tag, result body in
+      Lswitch (other value,
+        { cases with sw_consts = List.map arm cases.sw_consts;
+                     sw_blocks = List.map arm cases.sw_blocks;
+                     sw_failaction = Option.map result cases.sw_failaction }, loc)
+  | Lstringswitch (value, cases, fail, loc) ->
+      Lstringswitch (other value, List.map (fun (tag, body) -> tag, result body) cases,
+                     Option.map result fail, loc)
+  | _ -> assert false
+
 let replace_local_aggregates code =
   let open Lambda in
-  let exception Escapes in
   let small_aggregate fields =
     fields <> [] && List.compare_length_with fields 4 <= 0
   in
@@ -487,37 +437,22 @@ let replace_local_aggregates code =
     incr last;
     !last
   in
-  let rec replace tag fields aliases = function
-    | Llet (_, _, alias, Lvar id, body) when Ident.Set.mem id aliases ->
-        replace tag fields (Ident.Set.add alias aliases) body
-    | Lprim (Pfield (i, _, _), [Lvar id], _) when Ident.Set.mem id aliases ->
+  let rewrite tag fields ~is_alias ~visit = function
+    | Lprim (Pfield (i, _, _), [Lvar id], _) when is_alias id ->
         (match List.nth_opt fields i with
-        | Some field -> Lvar field
-        | None -> raise Escapes)
-    | Lprim (Pisint, [Lvar id], _) when Ident.Set.mem id aliases ->
-        Lconst (Const_int 0)
-    | Lifthenelse (Lvar id, yes, _) when Ident.Set.mem id aliases ->
-        replace tag fields aliases yes
-    | Lswitch (Lvar id, sw, _) when Ident.Set.mem id aliases ->
-        let arm =
-          match List.assoc_opt tag sw.sw_blocks with
+        | Some field -> Some (Lvar field)
+        | None -> raise Local_block_escapes)
+    | Lprim (Pisint, [Lvar id], _) when is_alias id -> Some (Lconst (Const_int 0))
+    | Lifthenelse (Lvar id, yes, _) when is_alias id -> Some (visit yes)
+    | Lswitch (Lvar id, sw, _) when is_alias id ->
+        let arm = match List.assoc_opt tag sw.sw_blocks with
           | Some _ as arm -> arm
           | None -> sw.sw_failaction
         in
         (match arm with
-        | Some arm -> replace tag fields aliases arm
-        | None -> raise Escapes)
-    | Lvar id | Lmutvar id | Lassign (id, _) | Lifused (id, _)
-      when Ident.Set.mem id aliases -> raise Escapes
-    | Lfunction _ as expr ->
-        if not (Ident.Set.disjoint aliases (free_variables expr)) then raise Escapes;
-        expr
-    | Lletrec (defs, body) ->
-        List.iter (fun def ->
-          if not (Ident.Set.disjoint aliases (free_variables (Lfunction def.def))) then
-            raise Escapes) defs;
-        Lletrec (defs, replace tag fields aliases body)
-    | expr -> shallow_map (replace tag fields aliases) expr
+        | Some arm -> Some (visit arm)
+        | None -> raise Local_block_escapes)
+    | _ -> None
   in
   (* Split matching branch results at a static join so the continuation is
      emitted once. Only the selected arm evaluates its field expressions. *)
@@ -526,44 +461,27 @@ let replace_local_aggregates code =
       | Lprim (Pmakeblock (tag, Immutable, _), args, _)
         when small_aggregate args -> Some (tag, List.length args)
       | Lstaticraise _ | Lprim (Praise _, _, _) -> None
-      | Llet (_, _, _, _, tail) | Lmutlet (_, _, _, tail) | Lsequence (_, tail) ->
-          shape tail
-      | Lifthenelse (_, yes, no) -> shared_shape [yes; no]
-      | Lstaticcatch (body, _, handler) -> shared_shape [body; handler]
-      | Lswitch (_, sw, _) ->
-          shared_shape (List.map snd (sw.sw_consts @ sw.sw_blocks) @ Option.to_list sw.sw_failaction)
-      | Lstringswitch (_, cases, fail, _) ->
-          shared_shape (List.map snd cases @ Option.to_list fail)
-      | _ -> raise Escapes
-    and shared_shape arms =
-      match List.filter_map shape arms with
-      | [] -> None
-      | first :: rest ->
-          if List.for_all (( = ) first) rest then Some first else raise Escapes
+      | expr when has_result_paths expr ->
+          let found = ref None in
+          let record child =
+            match shape child, !found with
+            | None, _ -> ()
+            | Some _ as shape, None -> found := shape
+            | Some shape, Some prior when shape = prior -> ()
+            | _ -> raise Local_block_escapes
+          in
+          shallow_iter ~tail:record ~non_tail:ignore expr;
+          !found
+      | _ -> raise Local_block_escapes
     in
-    let tag, arity = match shape init with Some shape -> shape | None -> raise Escapes in
+    let tag, arity = match shape init with Some shape -> shape | None -> raise Local_block_escapes in
     let fields = List.init arity (fun _ -> Ident.create_local "component") in
-    let body = replace tag fields (Ident.Set.singleton id) body in
+    let body = rewrite_local_block id (rewrite tag fields) body in
     let label = fresh_label () in
     let rec transfer = function
       | Lprim (Pmakeblock _, args, _) -> Lstaticraise (label, args)
       | (Lstaticraise _ | Lprim (Praise _, _, _)) as exit -> exit
-      | Llet (mode, rep, id, value, tail) -> Llet (mode, rep, id, value, transfer tail)
-      | Lmutlet (rep, id, value, tail) -> Lmutlet (rep, id, value, transfer tail)
-      | Lsequence (value, tail) -> Lsequence (value, transfer tail)
-      | Lifthenelse (cond, yes, no) -> Lifthenelse (cond, transfer yes, transfer no)
-      | Lstaticcatch (body, binders, handler) ->
-          Lstaticcatch (transfer body, binders, transfer handler)
-      | Lswitch (value, sw, loc) ->
-          let arm (tag, expr) = tag, transfer expr in
-          Lswitch (value,
-            { sw with sw_consts = List.map arm sw.sw_consts;
-                      sw_blocks = List.map arm sw.sw_blocks;
-                      sw_failaction = Option.map transfer sw.sw_failaction }, loc)
-      | Lstringswitch (value, cases, fail, loc) ->
-          Lstringswitch (value, List.map (fun (tag, arm) -> tag, transfer arm) cases,
-                         Option.map transfer fail, loc)
-      | _ -> assert false
+      | expr -> map_result_paths ~result:transfer ~other:Fun.id expr
     in
     Lstaticcatch (transfer init, (label, List.map (fun field -> field, Pgenval) fields), body)
   in
@@ -573,20 +491,20 @@ let replace_local_aggregates code =
         let args = List.map visit args in
         let body = visit body in
         let fields = List.map (fun _ -> Ident.create_local "component") args in
-        (match replace tag fields (Ident.Set.singleton id) body with
+        (match rewrite_local_block id (rewrite tag fields) body with
         | body ->
             let values = List.combine fields args in
             let kinds = Option.value ~default:(List.map (fun _ -> Pgenval) args) shape in
             List.fold_right2
               (fun (field, arg) kind body -> Llet (Strict, kind, field, arg, body))
               values kinds body
-        | exception Escapes -> Llet (mode, kind, id, Lprim (prim, args, loc), body))
+        | exception Local_block_escapes -> Llet (mode, kind, id, Lprim (prim, args, loc), body))
     | Llet (mode, kind, id, ((Lifthenelse _ | Lswitch _ | Lstringswitch _ | Lstaticcatch _) as init), body) ->
         let init = visit init in
         let body = visit body in
         (match join_fields id init body with
         | result -> result
-        | exception Escapes -> Llet (mode, kind, id, init, body))
+        | exception Local_block_escapes -> Llet (mode, kind, id, init, body))
     | expr -> shallow_map visit expr
   in
   visit code
@@ -763,6 +681,18 @@ let specialize_int_selector_aliases table code =
   in
   visit Ident.Map.empty code
 
+let rec fold_module_bindings add_binding env =
+  let open Lambda in
+  function
+  | Llet (_, kind, id, rhs, body) ->
+      fold_module_bindings add_binding (add_binding env kind id rhs) body
+  | Lletrec (group, body) ->
+      let env = List.fold_left (fun env rb -> add_binding env Pgenval rb.id (Lfunction rb.def)) env group in
+      fold_module_bindings add_binding env body
+  | Lmutlet (_, _, _, body) | Lsequence (_, body) | Levent (body, _)
+  | Lprim (Psetglobal _, [body], _) -> fold_module_bindings add_binding env body
+  | result -> env, result
+
 (* Recover function identities from immutable Lambda blocks, including the
    conservative field reads emitted when a signature projects a submodule.
    Mutable records can change through aliases and never establish a shape. *)
@@ -770,21 +700,14 @@ type module_value = Unknown | Known_function of Ident.t | Structure of module_va
 
 let exported_functions code =
   let open Lambda in
-  let rec scan env = function
+  let rec scan env expr =
+    let bind env _ id rhs =
+      let value = match rhs with Lfunction _ -> Known_function id | _ -> scan env rhs in
+      Ident.Map.add id value env
+    in
+    let env, result = fold_module_bindings bind env expr in
+    match result with
     | Lvar id -> Option.value ~default:Unknown (Ident.Map.find_opt id env)
-    | Llet (_, _, id, rhs, body) ->
-        let value = match rhs with
-          | Lfunction _ -> Known_function id
-          | _ -> scan env rhs
-        in
-        scan (Ident.Map.add id value env) body
-    | Lletrec (defs, body) ->
-        let env = List.fold_left (fun env rb ->
-          Ident.Map.add rb.id (Known_function rb.id) env) env defs in
-        scan env body
-    | Lmutlet (_, _, _, body) | Lsequence (_, body) | Levent (body, _) ->
-        scan env body
-    | Lprim (Psetglobal _, [body], _) -> scan env body
     | Lprim (Pmakeblock (0, Immutable, _), fields, _) ->
         Structure (Array.of_list (List.map (scan env) fields))
     | Lprim (Pfield (slot, _, _), [owner], _) ->
@@ -817,20 +740,8 @@ let propagate_immediate_constants code =
   visit Ident.Map.empty code
 
 let module_bindings code =
-  let open Lambda in
-  let rec bindings defs = function
-    | Llet (_, kind, id, rhs, body) ->
-        bindings (Ident.Map.add id (kind, rhs) defs) body
-    | Lletrec (group, body) ->
-        let defs = List.fold_left (fun defs rb ->
-          Ident.Map.add rb.id (Pgenval, Lfunction rb.def) defs) defs group
-        in
-        bindings defs body
-    | Lmutlet (_, _, _, body) | Lsequence (_, body) | Levent (body, _)
-    | Lprim (Psetglobal _, [body], _) -> bindings defs body
-    | _ -> defs
-  in
-  bindings Ident.Map.empty code
+  fst (fold_module_bindings
+    (fun defs kind id rhs -> Ident.Map.add id (kind, rhs) defs) Ident.Map.empty code)
 
 (* Seal the Unicode fast path only after recognizing the implementation's
    scalar bounds and identity success path. The cold call keeps the original
@@ -893,16 +804,13 @@ let inline_export_bodies defs exported =
   let rec returns_product = function
     | Lprim (Pmakeblock (_, Immutable, _), fields, _) ->
         List.compare_length_with fields 2 >= 0 && List.compare_length_with fields 4 <= 0
-    | Llet (_, _, _, _, tail) | Lsequence (_, tail) | Lmutlet (_, _, _, tail) ->
-        returns_product tail
-    | Lifthenelse (_, yes, no) | Lstaticcatch (yes, _, no) ->
-        returns_product yes || returns_product no
-    | Lswitch (_, sw, _) ->
-        List.exists (fun (_, arm) -> returns_product arm) (sw.sw_consts @ sw.sw_blocks)
-        || Option.exists returns_product sw.sw_failaction
-    | Lstringswitch (_, cases, fail, _) ->
-        List.exists (fun (_, arm) -> returns_product arm) cases
-        || Option.exists returns_product fail
+    | expr when has_result_paths expr ->
+        let exception Product in
+        (try
+           shallow_iter ~non_tail:ignore
+             ~tail:(fun child -> if returns_product child then raise Product) expr;
+           false
+         with Product -> true)
     | _ -> false
   in
   let function_at id =
@@ -1043,21 +951,7 @@ let specialize_mutable_slots code =
             | Lmutvar id when Ident.same id slot && consumes rep prim index -> value
             | _ -> check value) args in
           Lprim (prim, args, loc)
-      | Llet (mode, kind, id, rhs, body) -> Llet (mode, kind, id, check rhs, tail body)
-      | Lmutlet (kind, id, rhs, body) -> Lmutlet (kind, id, check rhs, tail body)
-      | Lsequence (first, body) -> Lsequence (check first, tail body)
-      | Lifthenelse (cond, yes, no) -> Lifthenelse (check cond, tail yes, tail no)
-      | Lswitch (value, cases, loc) ->
-          let arm (tag, body) = tag, tail body in
-          Lswitch (check value,
-            { cases with sw_consts = List.map arm cases.sw_consts;
-                         sw_blocks = List.map arm cases.sw_blocks;
-                         sw_failaction = Option.map tail cases.sw_failaction }, loc)
-      | Lstringswitch (value, cases, fail, loc) ->
-          Lstringswitch (check value, List.map (fun (tag, body) -> tag, tail body) cases,
-                         Option.map tail fail, loc)
-      | Lstaticcatch (body, binders, handler) ->
-          Lstaticcatch (tail body, binders, tail handler)
+      | expr when has_result_paths expr -> map_result_paths ~result:tail ~other:check expr
       | Ltrywith (body, id, handler) -> Ltrywith (tail body, id, tail handler)
       | Levent (body, event) -> Levent (tail body, event)
       | Lfunction _ ->

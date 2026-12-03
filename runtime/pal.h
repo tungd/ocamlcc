@@ -102,6 +102,7 @@ void pal_ctx_swap(PalContext *from, PalContext *to);
 
 int     pal_pipe(int fds[2]);
 int     pal_fd_set_nonblock(int fd);
+/* Retry EINTR. Return -2 for would-block and -1 for other errors, preserving errno. */
 int64_t pal_fd_read(int fd, void *buf, size_t len);
 int64_t pal_fd_write(int fd, const void *buf, size_t len);
 void    pal_fd_close(int fd);

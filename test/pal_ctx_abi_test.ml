@@ -27,15 +27,6 @@ let index_of s sub =
   in
   if sl = 0 then Some 0 else go 0
 
-let count_substr s sub =
-  let n = String.length sub in
-  let rec go i acc =
-    if i + n > String.length s then acc
-    else if String.sub s i n = sub then go (i + 1) (acc + 1)
-    else go (i + 1) acc
-  in
-  go 0 0
-
 let read_file path =
   let ic = open_in_bin path in
   Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
@@ -79,6 +70,7 @@ type arch = {
   to_marker : string;   (* memory-operand marker for the second context arg *)
   sp_off : int;
   pc_off : int;
+  stack_bias : int;
   fp_regs : string list; (* callee-saved FP registers for this ABI *)
   defines : string list; (* -D flags forcing this branch in probes *)
   undefs : string list;  (* -U flags clearing foreign-arch macros *)
@@ -92,6 +84,7 @@ let arches =
       to_marker = "[x1";
       sp_off = 96;
       pc_off = 88;
+      stack_bias = 0;
       fp_regs = List.init 8 (fun i -> "d" ^ string_of_int (i + 8));
       defines = [ "-D__aarch64__=1" ];
       undefs =
@@ -102,6 +95,7 @@ let arches =
       to_marker = "(%rdx)";
       sp_off = 64;
       pc_off = 72;
+      stack_bias = 8;
       fp_regs = List.init 10 (fun i -> "xmm" ^ string_of_int (i + 6));
       defines = [ "-D__x86_64__=1"; "-D__x86_64=1"; "-D_WIN32=1" ];
       undefs =
@@ -112,6 +106,7 @@ let arches =
       to_marker = "(%rsi)";
       sp_off = 48;
       pc_off = 56;
+      stack_bias = 8;
       fp_regs = [];
       defines = [ "-D__x86_64__=1"; "-D__x86_64=1" ];
       undefs =
@@ -122,6 +117,7 @@ let arches =
       to_marker = "(a1)";
       sp_off = 104;
       pc_off = 96;
+      stack_bias = 0;
       fp_regs = List.init 12 (fun i -> "fs" ^ string_of_int i);
       defines = [ "-D__riscv=1"; "-D__riscv_xlen=64" ];
       undefs =
@@ -333,11 +329,16 @@ let () =
     if not ok then incr failures
   in
   let root = find_repo_root () in
-  let asm = read_file (Filename.concat root "runtime/pal_ctx.S") in
+  let asm = Filename.concat root "runtime/pal_ctx.S" in
   let pal_h = read_file (Filename.concat root "runtime/pal.h") in
   let pal_c = read_file (Filename.concat root "runtime/pal.c") in
-  let guard_map = List.map (fun a -> (a.guard, a.key)) arches in
-  let sections = split_sections guard_map asm in
+  let sections = Hashtbl.create 4 in
+  List.iter (fun a ->
+    let code, source = run_capture "cc"
+      (a.undefs @ a.defines @ ["-E"; "-P"; "-x"; "assembler-with-cpp"; asm]) in
+    if code = 0 then
+      Hashtbl.add sections a.key (String.split_on_char '\n' source
+        |> List.concat_map (String.split_on_char ';'))) arches;
   let defines = pal_h_defines pal_h in
 
   List.iter
@@ -388,27 +389,15 @@ let () =
                 in
                 if depth = 0 && i > open_brace then i else till_close (i + 1) depth
             in
-            String.sub pal_c start ((till_close open_brace 0) - start)
+            String.sub pal_c start ((till_close open_brace 0) - start + 1)
         | None -> "")
     | None -> ""
   in
-  let make_guards_ok =
-    List.for_all (fun a -> has_substr ~sub:a.guard make_body) arches
-  in
-  let make_slots_ok =
-    count_substr make_body "regs[PAL_CTX_SP]" >= List.length arches
-    && count_substr make_body "regs[PAL_CTX_PC]" >= List.length arches
-  in
-  let make_fallback_only_abort = count_substr make_body "pal_abort" = 1 in
-  check "pal_ctx_make"
-    (make_guards_ok && make_slots_ok && make_fallback_only_abort);
-
-  (* Forced-branch probes: every ABI's PalContext must match the assembly
-     frame when compiled with that ABI's macros forced, on any host. *)
+  (* Force each ABI when checking the frame and running its initializer. *)
   with_temp_dir (fun tmp ->
       let probe_src = Filename.concat tmp "probe.c" in
-      let probe_obj = Filename.concat tmp "probe.o" in
-      let probes_ok = ref true in
+      let probe_bin = Filename.concat tmp "probe" in
+      let probes_ok = ref true and init_ok = ref true in
       List.iter
         (fun a ->
           let section_lines =
@@ -423,9 +412,25 @@ let () =
 _Static_assert(sizeof(PalContext) == %d, "PalContext must cover the pal_ctx.S frame");
 _Static_assert(PAL_CTX_SP * 8 == %d, "PAL_CTX_SP must match the pal_ctx.S sp slot");
 _Static_assert(PAL_CTX_PC * 8 == %d, "PAL_CTX_PC must match the pal_ctx.S pc slot");
-int probe_unused;
+void *memset(void *, int, size_t);
+void pal_abort(void) { __builtin_trap(); }
+%s
+static void entry(void) {}
+int main(void) {
+    PalContext ctx;
+    char stack[64];
+    void *top = stack + sizeof(stack);
+    uintptr_t expected_sp = ((uintptr_t)top & ~(uintptr_t)15u) - %du;
+    pal_ctx_make(&ctx, top, entry);
+    if (ctx.regs[PAL_CTX_SP] != expected_sp || ctx.regs[PAL_CTX_PC] != (uintptr_t)entry)
+        return 1;
+    for (size_t i = 0; i < PAL_CTX_REGS; i++)
+        if (i != PAL_CTX_SP && i != PAL_CTX_PC && ctx.regs[i] != 0)
+            return 1;
+    return 0;
+}
 |}
-              f.extent a.sp_off a.pc_off
+              f.extent a.sp_off a.pc_off make_body a.stack_bias
           in
           let oc = open_out probe_src in
           output_string oc body;
@@ -433,14 +438,21 @@ int probe_unused;
           let code, out =
             run_capture "cc"
               (a.undefs @ a.defines
-              @ [ "-I"; Filename.concat root "runtime"; "-c"; probe_src; "-o";
-                  probe_obj ])
+              @ [ "-I"; Filename.concat root "runtime"; probe_src; "-o"; probe_bin ])
           in
           if code <> 0 then begin
             Printf.printf "probe %s: cc rejected the ABI probe\n%s" a.key out;
-            probes_ok := false
+            probes_ok := false;
+            init_ok := false
+          end else if fst (run_capture probe_bin []) <> 0 then begin
+            Printf.printf "probe %s: pal_ctx_make produced an unexpected frame\n" a.key;
+            init_ok := false
           end)
         arches;
+      check "pal_ctx_make" !init_ok;
       check "pal_ctx_abi probes" !probes_ok);
 
-  if !failures > 0 then Printf.printf "pal_ctx_abi_test: %d FAILURES\n" !failures
+  if !failures > 0 then begin
+    Printf.eprintf "pal_ctx_abi_test: %d FAILURES\n" !failures;
+    exit 1
+  end

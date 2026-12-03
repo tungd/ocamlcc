@@ -10,33 +10,16 @@ let atom_is_imm ~pure imm (a : Anf.atom) =
   | ModuleSlot (_, kind) -> kind = Lambda.Pintval
   | BorrowedField _ -> false
 
-let is_imm_binop : Anf.binop -> bool = function
-  | Add | Sub | Mul | Div | Mod | And | Or | Xor | Lsl | Lsr | Asr | Cmp _
-  | Compare_ints | Isout | Fcmp _ | Compare_floats | Bint_cmp _
-  | Compare_bints _ ->
-      true
-  | Float_arithmetic _ | Bint_arith _ | Bint_shift _ ->
-      false
-
-let is_imm_unop : Anf.unop -> bool = function
-  | Neg | Not | Offset _ | Isint | String_length | Array_length
-  | Int_of_float | Int_of_bint _ ->
-      true
-  | Float_of_int | Fneg | Fabs | Bint_of_int _ | Bint_cvt _ | Bint_neg _ ->
-      false
-
 let cexpr_is_imm ~pure ~imm_funs imm (ce : Anf.cexpr) =
   match ce with
   | Atom a -> atom_is_imm ~pure imm a
-  | Binop (op, _, _) -> is_imm_binop op
-  | Unop (op, _) -> is_imm_unop op
-  | IntSelect _ | Field (_, Immediate_field, _) | ArrayGet (_, Lambda.Pintarray, _, _)
+  | Binop _ | Unop _ | IntSelect _ | Field (_, Immediate_field, _) | ArrayGet (_, Int_array, _, _)
   | SetField _ | FloatField _ | SetFloatField _ | SetBoxedFloatField _ | OffsetRef _ | StringGet _
   | BytesSet _ | BytesSetN _ | Bswap16 _ | ArraySet _ | Builtin _ | Assign _ | AssignImm _
   | ReadScalarSlot _ | AssignScalar _ | StoreModuleSlot _ | ImportDependency _ ->
       true
-  | BytesGetN (_, (Uint16 | Raw_word _), _, _) -> true
-  | BytesGetN (_, Boxed_word _, _, _) | BswapBint _ -> false
+  | BytesGetN _ -> true
+  | BswapBint _ -> false
   | IntegerOfInt _ | IntOfInteger _ | IntegerConvert _
   | FloatArrayGet _ | FloatArraySet _ | FloatOfInt _ | IntOfFloat _
   | FloatSign _ | FloatCompare _ | KeepAlive _ -> true
@@ -136,8 +119,8 @@ let scan_immediates ~typed_imm ~pure ~imm_funs ?(exits = []) ?mutable_slot imm e
             (binders_imm typed_imm binders !observed)
         in
         scan exits handler_imm handler && immediate
-    | Switch (_, sw) -> scan_arms exits imm (sw.consts @ sw.blocks) sw.fail
-    | StringSwitch (_, cases, fail) -> scan_arms exits imm cases fail
+    | (Switch _ | StringSwitch _) as expr ->
+        Anf.fold_children (fun immediate arm -> scan exits imm arm && immediate) true expr
     | While (cond, body) ->
         ignore (scan exits imm cond);
         ignore (scan exits imm body);
@@ -152,12 +135,6 @@ let scan_immediates ~typed_imm ~pure ~imm_funs ?(exits = []) ?mutable_slot imm e
     | DropReuse (_, _, body) | FreeReuse (_, body)
     | ShadowPush (_, _, _, body) | ShadowPop (_, _, body) ->
         scan exits imm body
-  and scan_arms : 'a. _ -> _ -> ('a * Anf.aexpr) list -> _ -> bool =
-    fun exits imm arms fail ->
-      let immediate =
-        List.fold_left (fun acc (_, arm) -> scan exits imm arm && acc) true arms
-      in
-      Option.fold ~none:true ~some:(scan exits imm) fail && immediate
   in
   scan exits imm e
 
@@ -182,40 +159,7 @@ let mutlet_is_imm ~typed_imm ~pure ~imm_funs imm slot init body =
               ~mutable_slot:(slot, valid) (Ident.Set.add slot imm) body);
     !valid
 
-let compute_imm_funs ~typed_imm ~pure (e : Anf.aexpr) : int Ident.Map.t =
-  let funs = ref [] in
-  let rec collect = function
-    | Anf.Let (id, Fun lf, body) ->
-        funs := (id, lf) :: !funs;
-        collect lf.body;
-        collect body
-    | Let (_, _, body) | MutLet (_, _, body) -> collect body
-    | LetRec (rbs, body) ->
-        List.iter
-          (fun (rb : Anf.rec_binding) ->
-            funs := (rb.id, rb.def) :: !funs;
-            collect rb.def.body)
-          rbs;
-        collect body
-    | LetJoin (_, a, b) | If (_, a, b) | ScalarIf (_, _, a, b)
-    | CheckExn (_, a, b) | While (a, b) | StaticCatch (a, _, _, b, _)
-    | TryWith (a, _, b) ->
-        collect a;
-        collect b
-    | For (_, _, _, _, body) | Retain (_, body) | Release (_, body)
-    | ReleaseMut (_, body) | DropReuse (_, _, body) | FreeReuse (_, body)
-    | ShadowPush (_, _, _, body) | ShadowPop (_, _, body) ->
-        collect body
-    | Switch (_, sw) ->
-        List.iter (fun (_, arm) -> collect arm) sw.consts;
-        List.iter (fun (_, arm) -> collect arm) sw.blocks;
-        Option.iter collect sw.fail
-    | StringSwitch (_, cases, fail) ->
-        List.iter (fun (_, arm) -> collect arm) cases;
-        Option.iter collect fail
-    | Halt _ | HaltScalar _ | StaticRaise _ | Raise _ | Unwind -> ()
-  in
-  collect e;
+let compute_imm_funs ~typed_imm ~pure funs =
   let rec fix imm_funs =
     let next, changed =
       List.fold_left
@@ -225,81 +169,37 @@ let compute_imm_funs ~typed_imm ~pure (e : Anf.aexpr) : int Ident.Map.t =
                   || aexpr_returns_imm ~typed_imm ~pure ~imm_funs (imm_params_of lf) lf.body
           then (Ident.Map.add id (List.length lf.params) acc, true)
           else (acc, ch))
-        (imm_funs, false) !funs
+        (imm_funs, false) funs
     in
     if changed then fix next else next
   in
   fix Ident.Map.empty
 
-let rec atom_vars (a : Anf.atom) : Ident.Set.t =
-  match a with
-  | Var id | MutVar id -> Ident.Set.singleton id
-  | BorrowedField (_, owner) -> atom_vars owner
-  | Int _ | Char _ | String _ | Float _ | Int32 _ | Int64 _ | Nativeint _
-  | ConstFloatArray _ | ConstBlock _ | Unit | ModuleSlot _ ->
-      Ident.Set.empty
+let atom_vars = Anf.Variables.atom Ident.Set.empty
 
-let atoms_vars (xs : Anf.atom list) : Ident.Set.t =
-  List.fold_left (fun s a -> Ident.Set.union s (atom_vars a)) Ident.Set.empty xs
+let atoms_vars = List.fold_left Anf.Variables.atom Ident.Set.empty
 
 let split_borrowed flags args =
   List.combine flags args
   |> List.partition_map (function true, a -> Either.Left a | false, a -> Either.Right a)
 
-let atom_operands (ce : Anf.cexpr) : Ident.Set.t * Anf.atom list =
-  match ce with
-  | Atom a -> (Ident.Set.empty, [ a ])
-  | Binop (_, a, b) | IntSelect (_, a, b) | LoopPollDue (a, b) ->
-      (Ident.Set.union (atom_vars a) (atom_vars b), [])
-  | Unop (_, a) -> (atom_vars a, [])
-  | MakeBlock (_, _, args) | AllocReuse (_, _, _, args) | MakeArray (_, args) ->
-      (Ident.Set.empty, args)
-  | Field (_, _, a) | FloatField (_, a) | OffsetRef (_, a) | CreateBytes a
-  | Bswap16 a | BswapBint (_, a) ->
-      (atom_vars a, [])
-  | SetField (_, Lambda.Pointer, a, rhs) -> (atom_vars a, [ rhs ])
-  | SetField (_, Immediate, a, rhs) -> (Ident.Set.union (atom_vars a) (atom_vars rhs), [])
-  | SetFloatField (_, owner, v) | SetBoxedFloatField (_, owner, v) ->
-      (Anf.scalar_operand_vars (atom_vars owner) v, [])
-  | StringGet (_, a, b) | BytesGetN (_, _, a, b) | ArrayGet (_, _, a, b) ->
-      (Ident.Set.union (atom_vars a) (atom_vars b), [])
-  | BytesSet (_, a, b, c) ->
-      ( Ident.Set.union (atom_vars a) (Ident.Set.union (atom_vars b) (atom_vars c)),
-        [] )
-  | BytesSetN (_, bytes, index, word) ->
-      (Anf.byte_store_vars (Ident.Set.union (atom_vars bytes) (atom_vars index)) word, [])
-  | ArraySet (_, _, arr, idx, v) ->
-      (Ident.Set.union (atom_vars arr) (atom_vars idx), [ v ])
-  | MakeArrayInit (len, init) -> (atom_vars len, [ init ])
-  | App (fn, args) -> (Ident.Set.empty, fn :: args)
+let atom_operands : Anf.cexpr -> Ident.Set.t * Anf.atom list = function
+  | Atom value | StoreModuleSlot (_, value) | Assign (_, value) | AssignImm (_, value) ->
+      Ident.Set.empty, [value]
+  | MakeBlock (_, _, args) | AllocReuse (_, _, _, args) | MakeArray (_, args)
+  | DirectApp ({ borrowed_entry = None; _ }, args) | Recur (None, args) ->
+      Ident.Set.empty, args
+  | App (fn, args) -> Ident.Set.empty, fn :: args
+  | Recur (Some self, args) -> Ident.Set.empty, Var self :: args
+  | SetField (_, Lambda.Pointer, owner, value) | MakeArrayInit (owner, value) ->
+      atom_vars owner, [value]
+  | ArraySet (_, _, owner, index, value) ->
+      atoms_vars [owner; index], [value]
   | DirectApp ({ borrowed_entry = Some (_, flags); _ }, args) ->
       let borrowed, consumed = split_borrowed flags args in
-      (atoms_vars borrowed, consumed)
-  | Recur (Some self, args) -> (Ident.Set.empty, Var self :: args)
-  | DirectApp (_, args) | Recur (None, args) -> (Ident.Set.empty, args)
-  | KeepAlive args -> (atoms_vars args, [])
-  | Builtin (_, _, a) -> (atom_vars a, [])
-  | ScalarValue (_, a) | BoxScalar (_, a) | IntOfFloat a | FloatSign (_, a) ->
-      (Anf.scalar_operand_vars Ident.Set.empty a, [])
-  | FloatOfInt a -> (atom_vars a, [])
-  | IntegerOfInt (_, value) -> (atom_vars value, [])
-  | IntOfInteger (_, value) | IntegerConvert (_, _, value)
-  | IntegerNeg (_, value) -> (Anf.scalar_operand_vars Ident.Set.empty value, [])
-  | IntegerShift (_, _, value, count) ->
-      (Anf.scalar_operand_vars (atom_vars count) value, [])
-  | FloatArrayGet (_, a, i) -> (atoms_vars [a; i], [])
-  | ScalarLoad (_, a, indices) -> (atoms_vars (a :: indices), [])
-  | FloatArraySet (_, a, i, v) -> (Anf.scalar_operand_vars (atoms_vars [a; i]) v, [])
-  | ScalarStore (_, a, indices, v) -> (Anf.scalar_operand_vars (atoms_vars (a :: indices)) v, [])
-  | FloatBinop (_, a, b) | FloatCompare (_, a, b) | IntegerBinop (_, _, a, b) | IntegerCompare (_, _, a, b) -> (Anf.scalar_operand_vars (Anf.scalar_operand_vars Ident.Set.empty a) b, [])
-  | BigarrayAccess (_, args) | Ccall (_, args) | NativeCcall (_, args) -> (atoms_vars args, [])
-  | GetGlobal _ | ImportDependency _ | PollFinalizers -> (Ident.Set.empty, [])
-  | StoreModuleSlot (_, a) -> (Ident.Set.empty, [ a ])
-  | Assign (_, rhs) | AssignImm (_, rhs) -> (Ident.Set.empty, [ rhs ])
-  | ReadScalarSlot (_, slot) -> (Ident.Set.singleton slot, [])
-  | AssignScalar (slot, _, value) ->
-      (Anf.scalar_operand_vars (Ident.Set.singleton slot) value, [])
-  | Fun _ -> (Ident.Set.empty, [])
+      atoms_vars borrowed, consumed
+  | ce ->
+      Anf.Variables.computation (fun _ -> Ident.Set.empty) Ident.Set.empty ce, []
 
 let pointer_parameters (lf : Anf.lfunction) =
   if lf.loop_scalars <> [] then Ident.Set.empty else
@@ -330,7 +230,7 @@ let read_only_parameters ~borrowed (lf : Anf.lfunction) =
     | Fun lf -> Ident.Set.diff params (Anf.free_vars lf.body)
     | (SetField (_, Lambda.Pointer, target, _)
       | SetBoxedFloatField (_, target, _)
-      | ArraySet (_, (Lambda.Paddrarray | Lambda.Pgenarray), target, _, _)) as ce ->
+      | ArraySet (_, (Addr_array | Generic_array), target, _, _)) as ce ->
         let remaining = remove_uses params (snd (atom_operands ce)) in
         (* The caller keeps a sole borrowed parameter alive. With multiple
            borrowed parameters, an overwrite may retire a sibling's owner. *)
@@ -347,20 +247,13 @@ let read_only_parameters ~borrowed (lf : Anf.lfunction) =
           let uncaptured = List.fold_left (fun params (rb : Anf.rec_binding) ->
             Ident.Set.diff params (Anf.free_vars rb.def.body)) params defs in
           scan uncaptured body
-      | LetJoin (_, a, b) | If (_, a, b) | ScalarIf (_, _, a, b)
-      | While (a, b) | TryWith (a, _, b) | StaticCatch (a, _, _, b, _) ->
-          scan (scan params a) b
-      | For (_, _, _, _, body) -> scan params body
-      | Switch (_, sw) -> cases params (sw.consts @ sw.blocks) sw.fail
-      | StringSwitch (_, arms, fallback) -> cases params arms fallback
+      | (LetJoin _ | If _ | ScalarIf _ | While _ | TryWith _ | StaticCatch _
+        | For _ | Switch _ | StringSwitch _) as branch ->
+          Anf.fold_children ~stop:Ident.Set.is_empty scan params branch
       | Halt a | Raise a -> remove_uses params [ a ]
       | StaticRaise (_, args) -> remove_uses params args
       | HaltScalar _ | Unwind -> params
       | _ -> Ident.Set.empty
-  and cases : 'a. Ident.Set.t -> ('a * Anf.aexpr) list -> Anf.aexpr option -> Ident.Set.t =
-    fun params arms fallback ->
-      let params = List.fold_left (fun left (_, arm) -> scan left arm) params arms in
-      Option.fold ~none:params ~some:(scan params) fallback
   in
   scan (pointer_parameters lf) lf.body
 
@@ -398,7 +291,7 @@ let operation_can_raise ~finalizers known raising = function
   | DirectApp (target, _) ->
       target.raises = May_raise || (finalizers && target.raises = Finalizer_raise)
   | Binop ((Div | Mod), _, Int n) when n <> 0 -> false
-  | Binop ((Div | Mod | Bint_arith (_, (Div_int | Rem_int))), _, _)
+  | Binop ((Div | Mod), _, _)
   | IntegerBinop (_, (Div_int | Rem_int), _, _) -> true
   | StringGet (true, _, _)
   | BytesSet (true, _, _, _)
@@ -429,101 +322,25 @@ let call_can_suspend known yielding = function
   | App _ -> true
   | _ -> false
 
-let can_raise_with operation =
-  let rec scan (e : Anf.aexpr) =
-    match e with
-    | Halt _ | HaltScalar _ | Unwind | StaticRaise _ -> false
-    | Raise _ -> true
-    | Let (_, ce, body) | MutLet (_, ce, body) ->
-        operation ce || scan body
-    | LetRec (_, body)
-    | Retain (_, body)
-    | Release (_, body)
-    | ReleaseMut (_, body)
-    | DropReuse (_, _, body)
-    | FreeReuse (_, body)
-    | ShadowPush (_, _, _, body)
-    | ShadowPop (_, _, body) ->
-        scan body
-    | LetJoin (_, a, b) | If (_, a, b) | ScalarIf (_, _, a, b) | CheckExn (_, a, b) | While (a, b) ->
-        scan a || scan b
-    | For (_, _, _, _, body) -> scan body
-    | Switch (_, sw) ->
-        List.exists (fun (_, arm) -> scan arm) sw.consts
-        || List.exists (fun (_, arm) -> scan arm) sw.blocks
-        || Option.fold ~none:false ~some:scan sw.fail
-    | StringSwitch (_, cases, fail) ->
-        List.exists (fun (_, arm) -> scan arm) cases
-        || Option.fold ~none:false ~some:scan fail
-    | StaticCatch (body, _, _, handler, _) ->
-        scan body || scan handler
-    | TryWith (_, _, handler) -> scan handler
-  in
-  scan
+let rec has_effect ~raises operation = function
+  | Anf.Raise _ -> raises
+  | TryWith (_, _, handler) when raises -> has_effect ~raises operation handler
+  | Let (_, ce, body) | MutLet (_, ce, body) ->
+      operation ce || has_effect ~raises operation body
+  | expr -> Anf.exists_child (has_effect ~raises operation) expr
 
-let compute_call_info (e : Anf.aexpr) =
-  let funs : (Ident.t * Anf.lfunction) list ref = ref [] in
-  let rec collect = function
-    | Anf.Let (id, Fun lf, body) ->
-        funs := (id, lf) :: !funs;
-        collect lf.body;
-        collect body
-    | Let (_, _, body) | MutLet (_, _, body) | For (_, _, _, _, body)
-    | Retain (_, body) | Release (_, body) | ReleaseMut (_, body)
-    | DropReuse (_, _, body) | FreeReuse (_, body)
-    | ShadowPush (_, _, _, body) | ShadowPop (_, _, body) ->
-        collect body
-    | LetRec (bindings, body) ->
-        List.iter
-          (fun (rb : Anf.rec_binding) ->
-            funs := (rb.id, rb.def) :: !funs;
-            collect rb.def.body)
-          bindings;
-        collect body
-    | LetJoin (_, a, b) | If (_, a, b) | ScalarIf (_, _, a, b) | CheckExn (_, a, b) | While (a, b)
-    | StaticCatch (a, _, _, b, _) | TryWith (a, _, b) ->
-        collect a;
-        collect b
-    | Switch (_, sw) ->
-        List.iter (fun (_, arm) -> collect arm) sw.consts;
-        List.iter (fun (_, arm) -> collect arm) sw.blocks;
-        Option.iter collect sw.fail
-    | StringSwitch (_, cases, fail) ->
-        List.iter (fun (_, arm) -> collect arm) cases;
-        Option.iter collect fail
-    | Halt _ | HaltScalar _ | StaticRaise _ | Raise _ | Unwind -> ()
-  in
-  collect e;
+let can_raise_with operation = has_effect ~raises:true operation
+
+let compute_call_info funs =
   let known =
     List.fold_left (fun acc (id, (lf : Anf.lfunction)) ->
-      Ident.Map.add id (List.length lf.params) acc) Ident.Map.empty !funs
-  in
-  let ce_yields = call_can_suspend known in
-  let rec body_yields yielding = function
-    | Anf.Let (_, ce, body) | MutLet (_, ce, body) ->
-        ce_yields yielding ce || body_yields yielding body
-    | LetRec (_, body) | For (_, _, _, _, body)
-    | Retain (_, body) | Release (_, body) | ReleaseMut (_, body)
-    | DropReuse (_, _, body) | FreeReuse (_, body)
-    | ShadowPush (_, _, _, body) | ShadowPop (_, _, body) ->
-        body_yields yielding body
-    | LetJoin (_, a, b) | If (_, a, b) | ScalarIf (_, _, a, b) | CheckExn (_, a, b) | While (a, b)
-    | StaticCatch (a, _, _, b, _) | TryWith (a, _, b) ->
-        body_yields yielding a || body_yields yielding b
-    | Switch (_, sw) ->
-        List.exists (fun (_, arm) -> body_yields yielding arm) sw.consts
-        || List.exists (fun (_, arm) -> body_yields yielding arm) sw.blocks
-        || Option.fold ~none:false ~some:(body_yields yielding) sw.fail
-    | StringSwitch (_, cases, fail) ->
-        List.exists (fun (_, arm) -> body_yields yielding arm) cases
-        || Option.fold ~none:false ~some:(body_yields yielding) fail
-    | Halt _ | HaltScalar _ | StaticRaise _ | Raise _ | Unwind -> false
+      Ident.Map.add id (List.length lf.params) acc) Ident.Map.empty funs
   in
   let solve body_has_effect =
     let rec fix effects =
       let next = List.fold_left (fun acc (id, (lf : Anf.lfunction)) ->
         if Ident.Set.mem id acc || not (body_has_effect acc lf.body) then acc
-        else Ident.Set.add id acc) effects !funs
+        else Ident.Set.add id acc) effects funs
       in
       if Ident.Set.equal effects next then next else fix next
     in
@@ -531,6 +348,7 @@ let compute_call_info (e : Anf.aexpr) =
   in
   let body_raises ~finalizers raising =
     can_raise_with (operation_can_raise ~finalizers known raising) in
+  let body_yields yielding = has_effect ~raises:false (call_can_suspend known yielding) in
   known, solve body_yields, solve (body_raises ~finalizers:true),
   solve (body_raises ~finalizers:false)
 
@@ -548,13 +366,14 @@ module Program_facts = struct
 
   let analyze ~exported (prog : Anf.program) =
     let pure = Anf.pure_defs prog.code |> List.map fst |> Ident.Set.of_list in
-    let known_funs, yielding, raising, ordinary_raising = compute_call_info prog.code in
+    let funs = Anf.function_bindings prog.code in
+    let known_funs, yielding, raising, ordinary_raising = compute_call_info funs in
     let typed_imm =
       Ident.Map.fold
         (fun id kind acc -> if kind = Lambda.Pintval then Ident.Set.add id acc else acc)
         prog.value_kinds Ident.Set.empty
     in
-    let imm_funs = compute_imm_funs ~typed_imm ~pure prog.code in
+    let imm_funs = compute_imm_funs ~typed_imm ~pure funs in
     let exported =
       List.fold_left (fun ids (_, id) -> Ident.Set.add id ids) Ident.Set.empty exported
     in

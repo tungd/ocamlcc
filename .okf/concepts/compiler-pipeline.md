@@ -5,8 +5,8 @@ description: The four-stage architecture — official OCaml frontend, middle-end
 tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
-  by: antigravity/1
-  at: 2026-12-02T07:30:00Z
+  by: codex/1
+  at: 2026-12-03T11:52:42Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -77,12 +77,15 @@ The pipeline has four stages[^design-doc]:
 
 [Native PPX](/concepts/native-ppx.md) expands implementations and interfaces
 before dependency scanning. The frontend can typecheck the prepared tree
-with the original source locations.
+with the original source locations. PPX and dependency scanning share the
+frontend's file parser. Typed frontend entry points use `Misc.protect_refs`
+to scope compiler flags and restore the load path after each request.
 
 `Pipeline.Request.t` holds the per-unit source, compiler options, `Build_mode.t`
 (`Release` default or `Debug`), `debug_info` toggle (`-g`), and import inputs.
 `compile_source` and `compile_file` return `Pipeline.Output.t` with QBE SSA,
 the selected or emitted CMI path when available, and cross-unit export facts.[^lib-pipeline]
+The pipeline re-exports both declarations from `Pipeline_types`.
 The export policy chooses ordinary code generation, in-process export
 collection, or sealed link symbols for separately built objects. When
 `debug_info` is enabled, `Anf.lower` records module-local `Location.t`
@@ -100,12 +103,40 @@ external metadata against the CMI selected by the frontend.
 
 `Codegen_ctx` owns the mutable builder and per-function state. It scopes
 nested function emission, static handler labels, try handlers, and raw loop
-indices. `Codegen_scalar` lowers boxed and unboxed numeric operators and
-Bigarray scalar accesses. `Qbe_il.optimize_blocks` simplifies branches and
-splits wide phis using caller-provided fresh-name counters.
+indices. Its temporary builders allocate result names and emit the corresponding
+QBE instructions through the same builder. `Codegen_expr` uses one join
+implementation for conditionals, switches, and exception handlers.
+`Codegen_scalar` lowers typed numeric operations and Bigarray scalar
+accesses. `Qbe_types` declares
+the IL that `Qbe_il` renders and optimizes.
+
+QBE constants share the immortal ARC header layout for strings, boxed
+numbers, float arrays, structured literals, and static closures. Local closures
+and recursive groups use the same capture layout and group-entry registration.
+The graph walk uses capture edges to diagnose ownership cycles and tail-call
+edges to plan trampolines. String switches test the case length before calling
+the runtime's byte equality primitive.
+Scalar specialization and ARC share a mapper for the keyed switch arms.
+Native code generation uses one allocator call layout for blocks, arrays,
+and closures. Native data records and value loads use the same constant
+placement rules.
+
+The native and embedded binding generators share C identifier sanitization,
+interface loading and typechecking, and the record that holds generated
+artifacts. Each generator uses its own calling convention and value
+representation. The native generator uses the same C prototype for the
+header declaration and shim definition. Its scalar descriptions pair the
+OCaml type path with the C spelling, default, and conversions. Within each
+generator, tuple and record fields use a shared representation.
+
+ANF lowers float and boxed-width integer arithmetic to typed scalar
+operations. A `BoxScalar` makes the result an owned OCaml value when needed.
+Tagged and boxed-width integer division share the division-by-zero path.
+Full-width integer division checks for a divisor of minus one before
+issuing the machine instruction.
 
 Export summary rows share a codec for object and archive sidecars. Writers
-emit v5. Loaders check the object or archive and CMI digests before using
+emit v7. Loaders check the object or archive and CMI digests before using
 the facts. Older rows without an exception field are read as raising.
 
 # ANF lowering
@@ -113,9 +144,27 @@ the facts. Older rows without an exception field are read as raising.
 `Lambda_opt.optimize` owns Lambda optimization and returns the rewritten term
 with binder representations, module slots, and export identifiers.[^lambda-opt]
 Each `Anf.lower` invocation passes its own immutable environment through
-conversion. The optimizer and converter share the import lookup for that
-invocation. `Anf_ir` owns the common IR and free-variable queries, and
-`Anf_scalar.run` selects unboxed scalar operations over that IR.[^anf-scalar]
+conversion. Expressions and binding right-hand sides share the traversal of
+lexical bindings, sequencing, and compiler wrappers. Binding conversion
+records each source location during that traversal. The optimizer and
+converter share the import lookup for the invocation. `Anf_ir` owns the
+common IR and free-variable queries. `Anf_scalar.run` uses the same scalar
+operand classification to collect representation demands and rewrite
+operands.[^anf-scalar]
+Float-array and multi-byte integer reads enter ANF as typed loads. An
+explicit boxing operation supplies the OCaml value when a consumer needs it.
+The syntax is declared in `Anf_types` and re-exported by `Anf_ir`. ARC and
+QBE analyses share its traversal of control-flow children. Each analysis
+enters function bodies explicitly, since evaluating a function binding
+does not execute its body.
+ARC, QBE, and embedded C use the same queries for function free variables
+and closure captures. ARC borrowed-entry workers and embedded C follow
+references to local function definitions through `Digraph.Reachability`.
+ARC uses the shared control-flow traversal to inspect switch arms for
+immediacy and borrowed views.
+Lambda aggregate lowering and mutable-slot specialization share the traversal
+of result positions in bindings, sequences, and branches. These passes keep
+ordinary operand evaluation in place.
 Boxed arithmetic and shifts carry the integer width and operation separately.
 ARC and QBE use those fields to classify and lower the operation.
 
@@ -186,6 +235,14 @@ gets fresh variable and static exit identifiers, and strict argument bindings
 preserve evaluation order and side effects. Partial applications, unknown
 callees, and functions marked `[@inline never]` keep ordinary calls.
 
+The local reference and aggregate rewrites share Lambda escape analysis.
+They follow immutable aliases and keep the allocation if an alias is used
+directly or captured by a closure. Each rewrite defines which field operations
+and branch tests it can replace.
+
+Before lowering, the optimizer tracks reads of enclosing removable bindings.
+It visits the right-hand side of an alias only when the body uses that binding.
+
 The tterm codepoint replay uses this path to inline the iterator, its
 callback, and the local dirty-span helpers in `State.handle_codepoints`.
 `test/lambda_inline_test.ml` checks the direct loop and the absence of
@@ -235,7 +292,8 @@ Pattern compilation in translmod produces two shapes:
   block with > 50 incoming `phi` edges is automatically split by
   `Qbe_il.optimize_blocks` into a trampoline tree so arbitrarily wide
   switches stay below QBE's `NPred = 63` parser cap without modifying
-  vendored QBE.
+  vendored QBE. The same predecessor-to-block mapping assigns phi inputs
+  and rewrites jumps to the split blocks.
 - **`Lstaticcatch`/`Lstaticraise`** — static exits for or-patterns and
   wildcards. Raise sites record their predecessor block and argument
   values; the handler block emits one phi per binder merging all sites, and
@@ -281,7 +339,11 @@ getters resolved from imported `.cmi` signatures, mutable record fields,
 calls (borrowing arguments and returning owned values), and closures
 (flash-resident `.rodata` thunks for non-capturing functions, arena-allocated
 capturing closures, partial application, and over-application via
-`ocamlcc_embedded_apply`). Generated units emit a compile-time
+`ocamlcc_embedded_apply`). The backend emits one reusable forwarding
+closure per local function or imported symbol used as a value. Embedded
+bindgen registers declarations by emitted C name across the whole module
+and emits each declaration after the types it references. Generated units
+emit a compile-time
 `_Static_assert` when required fields exceed `OCAMLCC_EMBEDDED_MAX_FIELDS`.
 Embedded compilation respects the caller's `Build_mode.t`
 (defaulting to `Release`). The SDK compiles and links the output with the
@@ -311,6 +373,12 @@ double-destroy guards), `char` (`uint8_t`), `string`/`bytes`
 (`ocamlcc_embedded_int_array_view` / `ocamlcc_embedded_int_array_buf`),
 and arena slot headroom (`[@embedded.slots N]`)
 without manual retain/release or heap allocation in user code.
+The generator models ordinary returns and state-handle updates as distinct
+call results. The same argument and result descriptions drive both the
+header and the shim's validation and marshaling.
+The emitter and shim generator use the same exported symbol encoder.
+The embedded emitter shares argument assignment between static raises and
+tail calls, evaluating all arguments before it updates any parameter.
 [Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library)
 
 # Self tail-calls
@@ -360,10 +428,11 @@ loads from the `Stdlib` module block (`Lprim (Pfield (pos, _, _), [Lprim
 compiling throwaway probe snippets against the host switch's `Stdlib`,
 `lib/builtins.ml` locates the active `stdlib.cmi` along `include_dirs`
 (falling back to `Config.standard_library`), computes each entry point's
-runtime slot index directly from `Cmi_format.read_cmi` (skipping `Val_prim`
-primitives and `Mty_alias` module aliases), and matches the Lambda AST
-directly without invoking the frontend or mutating global compiler-libs
-state. Regression-tested in `test/builtins_test.ml`.
+runtime slot index from the CMI signature, and matches the Lambda AST
+without typechecking a probe. Builtin resolution, native C bindgen, and
+embedded imports share the compiler-libs `Includemod.is_runtime_component`
+predicate. Primitives and compile-time-only module aliases consume no slot.
+See `test/builtins_test.ml` and `test/embedded_c_test.ml`.
 
 Saturated calls to `Stdlib.Int.min` and `Stdlib.Int.max` use slots from the
 selected standard library's `Stdlib__Int.cmi`. The driver passes the chosen

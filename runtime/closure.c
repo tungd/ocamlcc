@@ -17,75 +17,56 @@ _Static_assert(sizeof(ArcHeader) == 16 && offsetof(ArcHeader, tag) == 4 &&
                offsetof(ArcClosure, code) == 0 && offsetof(ArcClosure, arity) == 8,
                "closure layout used by native tail calls");
 
-typedef int64_t (*fn1_t)(int64_t, int64_t);
-typedef int64_t (*fn2_t)(int64_t, int64_t, int64_t);
-typedef int64_t (*fn3_t)(int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn4_t)(int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn5_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn6_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn7_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn8_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn9_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn10_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn11_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn12_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn13_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn14_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn15_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn16_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn17_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn18_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn19_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn20_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn21_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn22_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn23_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn24_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn25_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn26_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn27_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn28_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn29_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn30_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn31_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*fn32_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+/* Expand the same argument prefix as C types, formals, or values. */
+#define PREFIX_1(M) M(0)
+#define PREFIX_2(M) PREFIX_1(M) M(1)
+#define PREFIX_3(M) PREFIX_2(M) M(2)
+#define PREFIX_4(M) PREFIX_3(M) M(3)
+#define PREFIX_5(M) PREFIX_4(M) M(4)
+#define PREFIX_6(M) PREFIX_5(M) M(5)
+#define PREFIX_7(M) PREFIX_6(M) M(6)
+#define PREFIX_8(M) PREFIX_7(M) M(7)
+#define PREFIX_9(M) PREFIX_8(M) M(8)
+#define PREFIX_10(M) PREFIX_9(M) M(9)
+#define PREFIX_11(M) PREFIX_10(M) M(10)
+#define PREFIX_12(M) PREFIX_11(M) M(11)
+#define PREFIX_13(M) PREFIX_12(M) M(12)
+#define PREFIX_14(M) PREFIX_13(M) M(13)
+#define PREFIX_15(M) PREFIX_14(M) M(14)
+#define PREFIX_16(M) PREFIX_15(M) M(15)
+#define PREFIX_17(M) PREFIX_16(M) M(16)
+#define PREFIX_18(M) PREFIX_17(M) M(17)
+#define PREFIX_19(M) PREFIX_18(M) M(18)
+#define PREFIX_20(M) PREFIX_19(M) M(19)
+#define PREFIX_21(M) PREFIX_20(M) M(20)
+#define PREFIX_22(M) PREFIX_21(M) M(21)
+#define PREFIX_23(M) PREFIX_22(M) M(22)
+#define PREFIX_24(M) PREFIX_23(M) M(23)
+#define PREFIX_25(M) PREFIX_24(M) M(24)
+#define PREFIX_26(M) PREFIX_25(M) M(25)
+#define PREFIX_27(M) PREFIX_26(M) M(26)
+#define PREFIX_28(M) PREFIX_27(M) M(27)
+#define PREFIX_29(M) PREFIX_28(M) M(28)
+#define PREFIX_30(M) PREFIX_29(M) M(29)
+#define PREFIX_31(M) PREFIX_30(M) M(30)
+#define PREFIX_32(M) PREFIX_31(M) M(31)
+
+#define ARITIES(M) \
+    M(1) M(2) M(3) M(4) M(5) M(6) M(7) M(8) \
+    M(9) M(10) M(11) M(12) M(13) M(14) M(15) M(16) \
+    M(17) M(18) M(19) M(20) M(21) M(22) M(23) M(24) \
+    M(25) M(26) M(27) M(28) M(29) M(30) M(31) M(32)
+
+#define ARGUMENT_TYPE(i) , int64_t
+#define ENTRY(n, c) ((int64_t (*)(int64_t PREFIX_##n(ARGUMENT_TYPE)))(c)->code)
+#define INDEXED_ARGUMENT(i) , a[i]
+#define CALL_CASE(n) case n: return ENTRY(n, c)(cv PREFIX_##n(INDEXED_ARGUMENT));
 
 static int64_t invoke_closure(ArcClosure *c, uint64_t arity, const int64_t *a)
 {
     int64_t cv = (int64_t)(uintptr_t)c;
     switch (arity) {
-    case 1:  return ((fn1_t)c->code)(cv, a[0]);
-    case 2:  return ((fn2_t)c->code)(cv, a[0], a[1]);
-    case 3:  return ((fn3_t)c->code)(cv, a[0], a[1], a[2]);
-    case 4:  return ((fn4_t)c->code)(cv, a[0], a[1], a[2], a[3]);
-    case 5:  return ((fn5_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4]);
-    case 6:  return ((fn6_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5]);
-    case 7:  return ((fn7_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
-    case 8:  return ((fn8_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
-    case 9:  return ((fn9_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
-    case 10: return ((fn10_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]);
-    case 11: return ((fn11_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10]);
-    case 12: return ((fn12_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
-    case 13: return ((fn13_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12]);
-    case 14: return ((fn14_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13]);
-    case 15: return ((fn15_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14]);
-    case 16: return ((fn16_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]);
-    case 17: return ((fn17_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16]);
-    case 18: return ((fn18_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17]);
-    case 19: return ((fn19_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18]);
-    case 20: return ((fn20_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19]);
-    case 21: return ((fn21_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20]);
-    case 22: return ((fn22_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21]);
-    case 23: return ((fn23_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22]);
-    case 24: return ((fn24_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23]);
-    case 25: return ((fn25_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23], a[24]);
-    case 26: return ((fn26_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23], a[24], a[25]);
-    case 27: return ((fn27_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23], a[24], a[25], a[26]);
-    case 28: return ((fn28_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23], a[24], a[25], a[26], a[27]);
-    case 29: return ((fn29_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23], a[24], a[25], a[26], a[27], a[28]);
-    case 30: return ((fn30_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23], a[24], a[25], a[26], a[27], a[28], a[29]);
-    case 31: return ((fn31_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23], a[24], a[25], a[26], a[27], a[28], a[29], a[30]);
-    case 32: return ((fn32_t)c->code)(cv, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23], a[24], a[25], a[26], a[27], a[28], a[29], a[30], a[31]);
+    ARITIES(CALL_CASE)
     default:
         arc_release(c);
         for (uint64_t i = 0; i < arity; i++)
@@ -232,82 +213,38 @@ static ArcClosure *exact_closure(int64_t clos, uint64_t arity)
         ? c : NULL;
 }
 
-int64_t ocamlcc_apply1_raw(int64_t clos, int64_t a0)
-{
-    ArcClosure *c = exact_closure(clos, 1);
-    if (c != NULL)
-        return ((fn1_t)c->code)(clos, a0);
-    return ocamlcc_apply_n_raw(clos, 1, &a0);
-}
+#define FORMAL(i) , int64_t a##i
+#define ARGUMENT(i) , a##i
+#define ARRAY_ELEMENT(i) a##i,
 
-int64_t ocamlcc_apply1(int64_t clos, int64_t a0)
-{
-    int entered = arc_mutator_enter();
-    arc_retain_val(clos);
-    int64_t res = ocamlcc_apply1_raw(clos, a0);
-    arc_mutator_leave(entered);
-    return res;
-}
+#define FAST_APPLY(n)                                                           \
+    int64_t ocamlcc_apply##n##_raw(int64_t clos PREFIX_##n(FORMAL))              \
+    {                                                                           \
+        ArcClosure *c = exact_closure(clos, n);                                  \
+        if (c != NULL)                                                          \
+            return ENTRY(n, c)(clos PREFIX_##n(ARGUMENT));                     \
+        int64_t argv[n] = { PREFIX_##n(ARRAY_ELEMENT) };                        \
+        return ocamlcc_apply_n_raw(clos, n, argv);                               \
+    }                                                                           \
+    int64_t ocamlcc_apply##n(int64_t clos PREFIX_##n(FORMAL))                    \
+    {                                                                           \
+        int entered = arc_mutator_enter();                                      \
+        arc_retain_val(clos);                                                   \
+        int64_t result = ocamlcc_apply##n##_raw(clos PREFIX_##n(ARGUMENT));      \
+        arc_mutator_leave(entered);                                             \
+        return result;                                                          \
+    }
+
+FAST_APPLY(1)
+FAST_APPLY(2)
+FAST_APPLY(3)
+FAST_APPLY(4)
 
 int64_t ocamlcc_apply_n(int64_t clos, int64_t argc, int64_t *argv)
 {
     int entered = arc_mutator_enter();
     arc_retain_val(clos);
     int64_t res = ocamlcc_apply_n_raw(clos, argc, argv);
-    arc_mutator_leave(entered);
-    return res;
-}
-
-int64_t ocamlcc_apply2_raw(int64_t clos, int64_t a0, int64_t a1)
-{
-    ArcClosure *c = exact_closure(clos, 2);
-    if (c != NULL)
-        return ((fn2_t)c->code)(clos, a0, a1);
-    int64_t argv[2] = { a0, a1 };
-    return ocamlcc_apply_n_raw(clos, 2, argv);
-}
-
-int64_t ocamlcc_apply3_raw(int64_t clos, int64_t a0, int64_t a1, int64_t a2)
-{
-    ArcClosure *c = exact_closure(clos, 3);
-    if (c != NULL)
-        return ((fn3_t)c->code)(clos, a0, a1, a2);
-    int64_t argv[3] = { a0, a1, a2 };
-    return ocamlcc_apply_n_raw(clos, 3, argv);
-}
-
-int64_t ocamlcc_apply4_raw(int64_t clos, int64_t a0, int64_t a1, int64_t a2, int64_t a3)
-{
-    ArcClosure *c = exact_closure(clos, 4);
-    if (c != NULL)
-        return ((fn4_t)c->code)(clos, a0, a1, a2, a3);
-    int64_t argv[4] = { a0, a1, a2, a3 };
-    return ocamlcc_apply_n_raw(clos, 4, argv);
-}
-
-int64_t ocamlcc_apply2(int64_t clos, int64_t a0, int64_t a1)
-{
-    int entered = arc_mutator_enter();
-    arc_retain_val(clos);
-    int64_t res = ocamlcc_apply2_raw(clos, a0, a1);
-    arc_mutator_leave(entered);
-    return res;
-}
-
-int64_t ocamlcc_apply3(int64_t clos, int64_t a0, int64_t a1, int64_t a2)
-{
-    int entered = arc_mutator_enter();
-    arc_retain_val(clos);
-    int64_t res = ocamlcc_apply3_raw(clos, a0, a1, a2);
-    arc_mutator_leave(entered);
-    return res;
-}
-
-int64_t ocamlcc_apply4(int64_t clos, int64_t a0, int64_t a1, int64_t a2, int64_t a3)
-{
-    int entered = arc_mutator_enter();
-    arc_retain_val(clos);
-    int64_t res = ocamlcc_apply4_raw(clos, a0, a1, a2, a3);
     arc_mutator_leave(entered);
     return res;
 }

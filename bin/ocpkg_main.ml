@@ -119,8 +119,7 @@ let build_options args =
         let+ product = product target mode in
         {options with product}, List.rev positional
     | "--target" :: name :: rest -> parse options (Some name) mode positional rest
-    | "-o" :: path :: rest -> parse {options with output = Some path} target mode positional rest
-    | "--into" :: path :: rest -> parse {options with output = Some path} target mode positional rest
+    | ("-o" | "--into") :: path :: rest -> parse {options with output = Some path} target mode positional rest
     | "--test" :: name :: rest -> parse {options with test_name = Some name} target mode positional rest
     | "--test" :: [] -> Error "missing test name"
     | "--depfile" :: path :: rest -> parse {options with depfile = Some path} target mode positional rest
@@ -131,11 +130,9 @@ let build_options args =
         let* jobs = parse_jobs raw in
         parse {options with jobs} target mode positional rest
     | flag :: rest when String.starts_with ~prefix:"--jobs=" flag ->
-        let* jobs = parse_jobs (String.sub flag 7 (String.length flag - 7)) in
-        parse {options with jobs} target mode positional rest
+        parse options target mode positional ("--jobs" :: String.sub flag 7 (String.length flag - 7) :: rest)
     | flag :: rest when String.starts_with ~prefix:"-j" flag && String.length flag > 2 ->
-        let* jobs = parse_jobs (String.sub flag 2 (String.length flag - 2)) in
-        parse {options with jobs} target mode positional rest
+        parse options target mode positional ("--jobs" :: String.sub flag 2 (String.length flag - 2) :: rest)
     | ("-j" | "--jobs") :: [] -> Error "missing job count"
     | "--no-progress" :: rest -> parse {options with progress = false} target mode positional rest
     | ("--debug" | "-O0") :: rest -> parse {options with mode = Build_mode.Debug} target mode positional rest
@@ -165,11 +162,8 @@ let build_options args =
 let run = function
   | [] | ["-h"] | ["--help"] -> print_string usage; Ok ()
   | ["env"] -> env ()
-  | ["init"] ->
-      let+ _ = Pkg_project.initialize ~name:None in
-      print_endline "Created ocpkg.mod"
-  | ["init"; name] ->
-      let+ _ = Pkg_project.initialize ~name:(Some name) in
+  | "init" :: (([] | [_]) as names) ->
+      let+ _ = Pkg_project.initialize ~name:(List.nth_opt names 0) in
       print_endline "Created ocpkg.mod"
   | ("add" | "get") :: (_ :: _ as specs) ->
       with_project (fun workspace -> add workspace specs)

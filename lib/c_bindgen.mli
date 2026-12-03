@@ -1,8 +1,4 @@
-type generated = {
-  header : string; (* C99 .h header *)
-  shim_c : string; (* C99 FFI shim implementation *)
-  exported_symbols : string list; (* public C API symbols declared in header *)
-}
+include module type of struct include Bindgen_interface.Output end
 
 val generate :
   ?ast:Parsetree.signature ->

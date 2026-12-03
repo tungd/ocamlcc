@@ -1255,8 +1255,8 @@ static void test_main_shadow_stack(void)
     Fiber *main_fiber = arc_fiber_current();
     arc_fiber_push(1);
     arc_fiber_push_reuse(NULL);
-    assert(main_fiber->shadow_base == NULL);
-    assert(main_fiber->reuse_base == NULL);
+    assert(main_fiber->values.base == NULL);
+    assert(main_fiber->reuse.base == NULL);
 
     /* The scope began before the first stackful fiber was created. */
     ArcClosure *clos = arc_alloc(ARC_TAG_CLOSURE, 0, sizeof(ArcClosure));
@@ -1267,8 +1267,8 @@ static void test_main_shadow_stack(void)
     arc_fiber_pop(1);
     arc_fiber_push(1);
     arc_fiber_pop(1);
-    assert(main_fiber->shadow_base == NULL);
-    assert(main_fiber->reuse_base == NULL);
+    assert(main_fiber->values.base == NULL);
+    assert(main_fiber->reuse.base == NULL);
     arc_release_val(child);
     arc_release(clos);
 }
@@ -1302,19 +1302,19 @@ static int64_t shadow_batch_body(int64_t closure, int64_t arg)
     arc_fiber_push3(short_roots[2], short_roots[3], short_roots[4]);
     arc_fiber_push4(short_roots[5], short_roots[6], short_roots[7], short_roots[8]);
     Fiber *fiber = arc_fiber_current();
-    assert(fiber->shadow_base[0] == (uint64_t)first_value);
-    assert(fiber->reuse_base[0] == first_token);
-    assert(fiber->shadow_sp - fiber->shadow_base == count + 1 + 9);
-    assert(fiber->reuse_sp - fiber->reuse_base == count + 1);
+    assert(fiber->values.base[0] == (uint64_t)first_value);
+    assert(fiber->reuse.base[0] == (uintptr_t)first_token);
+    assert(fiber->values.next - fiber->values.base == count + 1 + 9);
+    assert(fiber->reuse.next - fiber->reuse.base == count + 1);
     for (size_t i = 0; i < 9; i++)
-        assert(fiber->shadow_base[count + 1 + i] == (uint64_t)short_roots[i]);
+        assert(fiber->values.base[count + 1 + i] == (uint64_t)short_roots[i]);
     ocamlcc_fiber_suspend(1);
     arc_fiber_pop(9);
     for (size_t i = 0; i < 9; i++)
         arc_release_val(short_roots[i]);
     arc_fiber_pop_batch(count, count);
-    assert(fiber->shadow_sp - fiber->shadow_base == 1);
-    assert(fiber->reuse_sp - fiber->reuse_base == 1);
+    assert(fiber->values.next - fiber->values.base == 1);
+    assert(fiber->reuse.next - fiber->reuse.base == 1);
     for (size_t i = 0; i < count; i++) {
         arc_release_val(roots[i]);
         arc_free_reuse((void *)(uintptr_t)roots[count + i]);

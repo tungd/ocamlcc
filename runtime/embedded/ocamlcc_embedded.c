@@ -36,6 +36,35 @@ bool ocamlcc_embedded_can_allocate(unsigned count)
     return count <= slots - live;
 }
 
+static struct block *allocate_slot(uint8_t tag, uint8_t flags, uint16_t count)
+{
+    for (unsigned i = 0; i < slots; ++i) {
+        struct block *block = &arena[i];
+        if (block->hdr.refs == 0) {
+            block->hdr = (struct ocamlcc_embedded_header){
+                .refs = 1, .tag = tag, .flags = flags,
+                .count = count, .next_drop = drop_none
+            };
+            return block;
+        }
+    }
+    __builtin_trap();
+}
+
+static ocamlcc_embedded_value publish_slot(struct block *block)
+{
+    ++allocations;
+    if (++live > peak)
+        peak = live;
+    return (ocamlcc_embedded_value)block;
+}
+
+static void initialize_fields(struct block *block, const ocamlcc_embedded_value *fields)
+{
+    for (unsigned field = 0; field < block->hdr.count; ++field)
+        block->fields[field] = fields[field];
+}
+
 ocamlcc_embedded_value ocamlcc_embedded_block_tagged(
     unsigned tag,
     unsigned count,
@@ -43,23 +72,9 @@ ocamlcc_embedded_value ocamlcc_embedded_block_tagged(
 {
     if (tag > 255u || count > OCAMLCC_EMBEDDED_MAX_FIELDS)
         __builtin_trap();
-    for (unsigned i = 0; i < slots; ++i) {
-        struct block *block = &arena[i];
-        if (block->hdr.refs == 0) {
-            block->hdr.refs = 1;
-            block->hdr.tag = (uint8_t)tag;
-            block->hdr.flags = OCAMLCC_EMBEDDED_FLAG_FIELDS;
-            block->hdr.count = (uint16_t)count;
-            block->hdr.next_drop = drop_none;
-            for (unsigned field = 0; field < count; ++field)
-                block->fields[field] = fields[field];
-            ++allocations;
-            if (++live > peak)
-                peak = live;
-            return (ocamlcc_embedded_value)block;
-        }
-    }
-    __builtin_trap();
+    struct block *block = allocate_slot((uint8_t)tag, OCAMLCC_EMBEDDED_FLAG_FIELDS, (uint16_t)count);
+    initialize_fields(block, fields);
+    return publish_slot(block);
 }
 
 ocamlcc_embedded_value ocamlcc_embedded_block(unsigned count, const ocamlcc_embedded_value *fields)
@@ -152,34 +167,34 @@ unsigned ocamlcc_embedded_tag(ocamlcc_embedded_value value)
     return read_header(value)->tag;
 }
 
-unsigned ocamlcc_embedded_block_length(ocamlcc_embedded_value value)
+static const struct ocamlcc_embedded_header *header_of_kind(
+    ocamlcc_embedded_value value, bool bytes)
 {
     const struct ocamlcc_embedded_header *hdr = read_header(value);
-    if (hdr->flags == OCAMLCC_EMBEDDED_FLAG_BYTES)
+    if ((hdr->flags == OCAMLCC_EMBEDDED_FLAG_BYTES) != bytes)
         __builtin_trap();
-    return hdr->count;
+    return hdr;
+}
+
+unsigned ocamlcc_embedded_block_length(ocamlcc_embedded_value value)
+{
+    return header_of_kind(value, false)->count;
 }
 
 unsigned ocamlcc_embedded_byte_length(ocamlcc_embedded_value value)
 {
-    const struct ocamlcc_embedded_header *hdr = read_header(value);
-    if (hdr->flags != OCAMLCC_EMBEDDED_FLAG_BYTES)
-        __builtin_trap();
-    return hdr->count;
+    return header_of_kind(value, true)->count;
 }
 
 const uint8_t *ocamlcc_embedded_bytes_ptr(ocamlcc_embedded_value value)
 {
-    const struct ocamlcc_embedded_header *hdr = read_header(value);
-    if (hdr->flags != OCAMLCC_EMBEDDED_FLAG_BYTES)
-        __builtin_trap();
-    return header_bytes(hdr);
+    return header_bytes(header_of_kind(value, true));
 }
 
 ocamlcc_embedded_value ocamlcc_embedded_field(ocamlcc_embedded_value owner, unsigned field)
 {
-    const struct ocamlcc_embedded_header *hdr = read_header(owner);
-    if (hdr->flags == OCAMLCC_EMBEDDED_FLAG_BYTES || field >= hdr->count)
+    const struct ocamlcc_embedded_header *hdr = header_of_kind(owner, false);
+    if (field >= hdr->count)
         __builtin_trap();
     return header_fields(hdr)[field];
 }
@@ -227,30 +242,17 @@ ocamlcc_embedded_value ocamlcc_embedded_array_make(
     if (len < 0 || (uint32_t)len > OCAMLCC_EMBEDDED_MAX_FIELDS)
         __builtin_trap();
     unsigned count = (unsigned)len;
-    for (unsigned i = 0; i < slots; ++i) {
-        struct block *block = &arena[i];
-        if (block->hdr.refs == 0) {
-            block->hdr.refs = 1;
-            block->hdr.tag = 0;
-            block->hdr.flags = OCAMLCC_EMBEDDED_FLAG_FIELDS;
-            block->hdr.count = (uint16_t)count;
-            block->hdr.next_drop = drop_none;
-            if (count == 0) {
-                ocamlcc_embedded_release(init);
-            } else {
-                block->fields[0] = init;
-                for (unsigned field = 1; field < count; ++field) {
-                    ocamlcc_embedded_retain(init);
-                    block->fields[field] = init;
-                }
-            }
-            ++allocations;
-            if (++live > peak)
-                peak = live;
-            return (ocamlcc_embedded_value)block;
+    struct block *block = allocate_slot(0, OCAMLCC_EMBEDDED_FLAG_FIELDS, (uint16_t)count);
+    if (count == 0) {
+        ocamlcc_embedded_release(init);
+    } else {
+        block->fields[0] = init;
+        for (unsigned field = 1; field < count; ++field) {
+            ocamlcc_embedded_retain(init);
+            block->fields[field] = init;
         }
     }
-    __builtin_trap();
+    return publish_slot(block);
 }
 
 ocamlcc_embedded_value ocamlcc_embedded_array_get(
@@ -259,13 +261,7 @@ ocamlcc_embedded_value ocamlcc_embedded_array_get(
     bool checked)
 {
     (void)checked;
-    int32_t i = ocamlcc_embedded_to_int(idx);
-    const struct ocamlcc_embedded_header *hdr = read_header(arr);
-    if (hdr->flags == OCAMLCC_EMBEDDED_FLAG_BYTES || i < 0 || (uint32_t)i >= hdr->count)
-        __builtin_trap();
-    ocamlcc_embedded_value val = header_fields(hdr)[(unsigned)i];
-    ocamlcc_embedded_retain(val);
-    return val;
+    return ocamlcc_embedded_field_owned(arr, (uint32_t)ocamlcc_embedded_to_int(idx));
 }
 
 ocamlcc_embedded_value ocamlcc_embedded_array_set(
@@ -275,14 +271,7 @@ ocamlcc_embedded_value ocamlcc_embedded_array_set(
     bool checked)
 {
     (void)checked;
-    int32_t i = ocamlcc_embedded_to_int(idx);
-    struct block *block = owned_block(arr);
-    if (block->hdr.flags == OCAMLCC_EMBEDDED_FLAG_BYTES || i < 0 || (uint32_t)i >= block->hdr.count)
-        __builtin_trap();
-    ocamlcc_embedded_value old = block->fields[(unsigned)i];
-    block->fields[(unsigned)i] = val;
-    ocamlcc_embedded_release(old);
-    return ocamlcc_embedded_int(0);
+    return ocamlcc_embedded_set_field(arr, (uint32_t)ocamlcc_embedded_to_int(idx), val);
 }
 
 ocamlcc_embedded_value ocamlcc_embedded_string_length(ocamlcc_embedded_value s)
@@ -297,8 +286,8 @@ ocamlcc_embedded_value ocamlcc_embedded_string_get(
 {
     (void)checked;
     int32_t i = ocamlcc_embedded_to_int(idx);
-    const struct ocamlcc_embedded_header *hdr = read_header(s);
-    if (hdr->flags != OCAMLCC_EMBEDDED_FLAG_BYTES || i < 0 || (uint32_t)i >= hdr->count)
+    const struct ocamlcc_embedded_header *hdr = header_of_kind(s, true);
+    if (i < 0 || (uint32_t)i >= hdr->count)
         __builtin_trap();
     return ocamlcc_embedded_int((uint32_t)header_bytes(hdr)[(unsigned)i]);
 }
@@ -308,23 +297,11 @@ ocamlcc_embedded_value ocamlcc_embedded_bytes_create(ocamlcc_embedded_value len_
     int32_t len = ocamlcc_embedded_to_int(len_val);
     if (len < 0 || (size_t)len > sizeof(((struct block *)0)->fields))
         __builtin_trap();
-    for (unsigned i = 0; i < slots; ++i) {
-        struct block *block = &arena[i];
-        if (block->hdr.refs == 0) {
-            block->hdr.refs = 1;
-            block->hdr.tag = OCAMLCC_EMBEDDED_TAG_STRING;
-            block->hdr.flags = OCAMLCC_EMBEDDED_FLAG_BYTES;
-            block->hdr.count = (uint16_t)len;
-            block->hdr.next_drop = drop_none;
-            if (len > 0)
-                memset(block->fields, 0, (size_t)len);
-            ++allocations;
-            if (++live > peak)
-                peak = live;
-            return (ocamlcc_embedded_value)block;
-        }
-    }
-    __builtin_trap();
+    struct block *block = allocate_slot(OCAMLCC_EMBEDDED_TAG_STRING,
+                                        OCAMLCC_EMBEDDED_FLAG_BYTES, (uint16_t)len);
+    if (len > 0)
+        memset(block->fields, 0, (size_t)len);
+    return publish_slot(block);
 }
 
 ocamlcc_embedded_value ocamlcc_embedded_bytes_set(
@@ -354,19 +331,26 @@ ocamlcc_embedded_value ocamlcc_embedded_bytes_of_slice(const uint8_t *data, uint
     return b;
 }
 
+static ocamlcc_embedded_status check_output_buffer(const void *data, unsigned cap, unsigned len)
+{
+    if (len > 0 && data == NULL)
+        return OCAMLCC_EMBEDDED_ERR_NULL;
+    return len > cap ? OCAMLCC_EMBEDDED_ERR_RANGE : OCAMLCC_EMBEDDED_OK;
+}
+
 ocamlcc_embedded_status ocamlcc_embedded_bytes_copy_out(
     ocamlcc_embedded_value value,
     ocamlcc_embedded_bytes_buf *out)
 {
     if (out == NULL)
         return OCAMLCC_EMBEDDED_ERR_NULL;
-    unsigned len = ocamlcc_embedded_byte_length(value);
-    if (len > 0 && out->data == NULL)
-        return OCAMLCC_EMBEDDED_ERR_NULL;
-    if (len > out->cap)
-        return OCAMLCC_EMBEDDED_ERR_RANGE;
+    const struct ocamlcc_embedded_header *hdr = header_of_kind(value, true);
+    unsigned len = hdr->count;
+    ocamlcc_embedded_status status = check_output_buffer(out->data, out->cap, len);
+    if (status != OCAMLCC_EMBEDDED_OK)
+        return status;
     if (len > 0)
-        memcpy(out->data, ocamlcc_embedded_bytes_ptr(value), len);
+        memcpy(out->data, header_bytes(hdr), len);
     out->len = len;
     return OCAMLCC_EMBEDDED_OK;
 }
@@ -387,13 +371,14 @@ ocamlcc_embedded_status ocamlcc_embedded_int_array_copy_out(
 {
     if (out == NULL)
         return OCAMLCC_EMBEDDED_ERR_NULL;
-    unsigned len = ocamlcc_embedded_block_length(value);
-    if (len > 0 && out->data == NULL)
-        return OCAMLCC_EMBEDDED_ERR_NULL;
-    if (len > out->cap)
-        return OCAMLCC_EMBEDDED_ERR_RANGE;
+    const struct ocamlcc_embedded_header *hdr = header_of_kind(value, false);
+    unsigned len = hdr->count;
+    ocamlcc_embedded_status status = check_output_buffer(out->data, out->cap, len);
+    if (status != OCAMLCC_EMBEDDED_OK)
+        return status;
+    const ocamlcc_embedded_value *fields = header_fields(hdr);
     for (unsigned i = 0; i < len; ++i)
-        out->data[i] = ocamlcc_embedded_to_int(ocamlcc_embedded_field(value, i));
+        out->data[i] = ocamlcc_embedded_to_int(fields[i]);
     out->len = len;
     return OCAMLCC_EMBEDDED_OK;
 }
@@ -407,25 +392,13 @@ ocamlcc_embedded_value ocamlcc_embedded_closure(
     unsigned count = 2u + env_count;
     if (arity == 0 || count > OCAMLCC_EMBEDDED_MAX_FIELDS)
         __builtin_trap();
-    for (unsigned i = 0; i < slots; ++i) {
-        struct block *block = &arena[i];
-        if (block->hdr.refs == 0) {
-            block->hdr.refs = 1;
-            block->hdr.tag = OCAMLCC_EMBEDDED_TAG_CLOSURE;
-            block->hdr.flags = OCAMLCC_EMBEDDED_FLAG_CLOSURE;
-            block->hdr.count = (uint16_t)count;
-            block->hdr.next_drop = drop_none;
-            memcpy(&block->fields[0], &fn, sizeof(fn));
-            block->fields[1] = ocamlcc_embedded_int(arity);
-            for (unsigned j = 0; j < env_count; ++j)
-                block->fields[2u + j] = env[j];
-            ++allocations;
-            if (++live > peak)
-                peak = live;
-            return (ocamlcc_embedded_value)block;
-        }
-    }
-    __builtin_trap();
+    struct block *block = allocate_slot(OCAMLCC_EMBEDDED_TAG_CLOSURE,
+                                        OCAMLCC_EMBEDDED_FLAG_CLOSURE, (uint16_t)count);
+    memcpy(&block->fields[0], &fn, sizeof(fn));
+    block->fields[1] = ocamlcc_embedded_int(arity);
+    for (unsigned j = 0; j < env_count; ++j)
+        block->fields[2u + j] = env[j];
+    return publish_slot(block);
 }
 
 ocamlcc_embedded_value ocamlcc_embedded_closure_env(
@@ -500,15 +473,22 @@ ocamlcc_embedded_value ocamlcc_embedded_apply(
     }
 }
 
-void ocamlcc_embedded_retain(ocamlcc_embedded_value value)
+static struct block *refcounted_block(ocamlcc_embedded_value value)
 {
     if ((value & 1u) != 0)
-        return;
+        return NULL;
     if ((value & 3u) == 2u) {
         (void)const_header(value);
-        return;
+        return NULL;
     }
-    struct block *block = owned_block(value);
+    return owned_block(value);
+}
+
+void ocamlcc_embedded_retain(ocamlcc_embedded_value value)
+{
+    struct block *block = refcounted_block(value);
+    if (block == NULL)
+        return;
     if (block->hdr.refs >= OCAMLCC_EMBEDDED_REFS_IMMORTAL - 1u)
         __builtin_trap();
     ++block->hdr.refs;
@@ -517,13 +497,9 @@ void ocamlcc_embedded_retain(ocamlcc_embedded_value value)
 
 void ocamlcc_embedded_release(ocamlcc_embedded_value value)
 {
-    if ((value & 1u) != 0)
+    struct block *block = refcounted_block(value);
+    if (block == NULL)
         return;
-    if ((value & 3u) == 2u) {
-        (void)const_header(value);
-        return;
-    }
-    struct block *block = owned_block(value);
     if (--block->hdr.refs == 0) {
         --live;
         release_children_iter(block);
@@ -532,13 +508,9 @@ void ocamlcc_embedded_release(ocamlcc_embedded_value value)
 
 ocamlcc_embedded_value ocamlcc_embedded_drop_reuse(ocamlcc_embedded_value value)
 {
-    if ((value & 1u) != 0)
+    struct block *block = refcounted_block(value);
+    if (block == NULL)
         return 0;
-    if ((value & 3u) == 2u) {
-        (void)const_header(value);
-        return 0;
-    }
-    struct block *block = owned_block(value);
     if (block->hdr.refs == 1) {
         release_children_iter(block);
         return (ocamlcc_embedded_value)block;
@@ -547,13 +519,19 @@ ocamlcc_embedded_value ocamlcc_embedded_drop_reuse(ocamlcc_embedded_value value)
     return 0;
 }
 
+static struct block *reuse_block(ocamlcc_embedded_value token)
+{
+    struct block *block = owned_block(token);
+    if (block->hdr.refs != 1 || block->hdr.count != 0)
+        __builtin_trap();
+    return block;
+}
+
 void ocamlcc_embedded_free_reuse(ocamlcc_embedded_value token)
 {
     if (token == 0)
         return;
-    struct block *block = owned_block(token);
-    if (block->hdr.refs != 1 || block->hdr.count != 0)
-        __builtin_trap();
+    struct block *block = reuse_block(token);
     block->hdr.refs = 0;
     --live;
 }
@@ -575,14 +553,11 @@ ocamlcc_embedded_value ocamlcc_embedded_alloc_reuse_tagged(
     } else {
         return ocamlcc_embedded_block_tagged(tag, count, fields);
     }
-    struct block *block = owned_block(token);
-    if (block->hdr.refs != 1 || block->hdr.count != 0)
-        __builtin_trap();
+    struct block *block = reuse_block(token);
     block->hdr.tag = (uint8_t)tag;
     block->hdr.flags = OCAMLCC_EMBEDDED_FLAG_FIELDS;
     block->hdr.count = (uint16_t)count;
-    for (unsigned field = 0; field < count; ++field)
-        block->fields[field] = fields[field];
+    initialize_fields(block, fields);
     return (ocamlcc_embedded_value)block;
 }
 

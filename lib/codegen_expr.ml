@@ -23,16 +23,9 @@ type fn_hooks = {
     Qbe_il.t;
 }
 
-let static_payload_ptr b base_name sym =
-  let dst = fresh_temp b base_name in
-  emit b (Binop (Add, Long, dst, Global sym, Int 16L));
-  mark_heap b dst
-
 let load_field b obj index =
   let addr = ptr_offset b obj (8 * index) "fldp" in
-  let dst = fresh_temp b "fld" in
-  emit b (Load (Loadl, Long, dst, addr));
-  dst
+  emit_load b "fld" Loadl Long addr
 
 let with_shadow_stack b emit_calls =
   let created = fresh_temp b "stackful" in
@@ -48,39 +41,34 @@ let with_shadow_stack b emit_calls =
   close_block b (Jmp done_);
   start_block b done_
 
-let shadow_call b fn value =
-  emit b (Call_void { fn = Global fn; args = [ (Long, value) ] })
+let call_void b fn args = emit b (Call_void { fn = Global fn; args })
+let call_value b fn value = call_void b fn [Long, value]
 
 let shadow_count n = Int (Int64.of_int n)
-
-let shadow_push_values b fn values =
-  emit b (Call_void { fn = Global fn; args = List.map (fun value -> Long, value) values })
 
 let shadow_push b values tokens =
   match values, tokens with
   | [], [] -> ()
-  | [value], [] -> shadow_call b "arc_fiber_push" value
-  | [ _; _ ], [] -> shadow_push_values b "arc_fiber_push2" values
-  | [ _; _; _ ], [] -> shadow_push_values b "arc_fiber_push3" values
-  | [ _; _; _; _ ], [] -> shadow_push_values b "arc_fiber_push4" values
-  | [], [token] -> shadow_call b "arc_fiber_push_reuse" token
+  | [value], [] -> call_value b "arc_fiber_push" value
+  | ([_; _] | [_; _; _] | [_; _; _; _]), [] ->
+      let symbol = "arc_fiber_push" ^ string_of_int (List.length values) in
+      call_void b symbol (List.map (fun value -> Long, value) values)
+  | [], [token] -> call_value b "arc_fiber_push_reuse" token
   | _ ->
       let value_count = List.length values and token_count = List.length tokens in
       let batch = shadow_batch_slot b (value_count + token_count) in
       List.iteri (fun i root ->
         let dst = ptr_offset b batch (8 * i) "shadow_arg" in
         emit b (Store (Storel, root, dst))) (values @ tokens);
-      emit b (Call_void { fn = Global "arc_fiber_push_batch";
-                         args = [Long, batch; Long, shadow_count value_count;
-                                 Long, shadow_count token_count] })
+      call_void b "arc_fiber_push_batch"
+        [Long, batch; Long, shadow_count value_count; Long, shadow_count token_count]
 
 let shadow_pop b values tokens =
   match values, tokens with
   | 0, 0 -> ()
-  | n, 0 -> shadow_call b "arc_fiber_pop" (shadow_count n)
-  | 0, n -> shadow_call b "arc_fiber_pop_reuse" (shadow_count n)
-  | _ -> emit b (Call_void { fn = Global "arc_fiber_pop_batch";
-                            args = [Long, shadow_count values; Long, shadow_count tokens] })
+  | n, 0 -> call_value b "arc_fiber_pop" (shadow_count n)
+  | 0, n -> call_value b "arc_fiber_pop_reuse" (shadow_count n)
+  | _ -> call_void b "arc_fiber_pop_batch" [Long, shadow_count values; Long, shadow_count tokens]
 
 let emit_finalizer_poll b idle =
   let check = fresh_label b "finalizers_check" in
@@ -98,13 +86,11 @@ let emit_finalizer_poll b idle =
   emit b (Cmp (Ne, Long, active, count, Int 0L));
   close_block b (Br (active, check, idle));
   start_block b check;
-  let polled = fresh_temp b "polled" in
-  emit b (Call (Long, polled, { fn = Global "ocamlcc_finalizers_due"; args = [] }));
-  let due = fresh_temp b "finalizers_due" in
-  emit b (Cmp (Ne, Long, due, polled, unit_const));
+  let polled = emit_call b "polled" Long { fn = Global "ocamlcc_finalizers_due"; args = [] } in
+  let due = emit_cmp b "finalizers_due" Ne Long polled unit_const in
   close_block b (Br (due, run, idle));
   start_block b run;
-  emit b (Call_void { fn = Global "ocamlcc_poll_finalizers"; args = [] })
+  call_void b "ocamlcc_poll_finalizers" []
 
 let module_slot b id =
   "ocamlcc_modvar_" ^ (module_prefix b) ^ "_" ^ sanitize (Ident.unique_name id)
@@ -112,27 +98,8 @@ let module_slot b id =
 let rec compile_atom hooks b (a : Anf.atom) : t =
   match a with
   | ModuleSlot (id, _) ->
-      let value = fresh_temp b "modvar" in
-      emit b (Load (Loadl, Long, value, Global (module_slot b id)));
-      value
+      emit_load b "modvar" Loadl Long (Global (module_slot b id))
   | BorrowedField (index, owner) -> load_field b (compile_atom hooks b owner) index
-  | Int n -> Int (tag_int n)
-  | Char c -> Int (tag_int (Char.code c))
-  | Unit -> unit_const
-  | String s -> static_payload_ptr b "str" (string_data b s)
-  | Float f -> static_payload_ptr b "flt" (float_data b f)
-  | Int32 n ->
-      static_payload_ptr b "i32"
-        (custom_data b custom_kind_int32 (Int64.of_int32 n))
-  | Int64 n ->
-      static_payload_ptr b "i64" (custom_data b custom_kind_int64 n)
-  | Nativeint n ->
-      static_payload_ptr b "nat"
-        (custom_data b custom_kind_nativeint (Int64.of_nativeint n))
-  | ConstFloatArray fs ->
-      static_payload_ptr b "farr" (float_array_data b fs)
-  | ConstBlock (tag, items) ->
-      static_payload_ptr b "cblk" (emit_const_block b tag items)
   | Var id -> (
       match find_ocaml_value b id with
       | Some v -> v
@@ -146,8 +113,7 @@ let rec compile_atom hooks b (a : Anf.atom) : t =
   | MutVar id -> (
       match mutable_slot_opt b id with
       | Some slot ->
-          let dst = fresh_temp b "mut" in
-          emit b (Load (Loadl, Long, dst, slot));
+          let dst = emit_load b "mut" Loadl Long slot in
           if known_heap_slot b id then mark_heap b dst else dst
       | None -> (
           match bound_value_opt b id with
@@ -156,6 +122,11 @@ let rec compile_atom hooks b (a : Anf.atom) : t =
               failwith
                 (Printf.sprintf "codegen: unbound mutable variable %s"
                    (sanitize (Ident.name id)))))
+  | Int n -> Int (tag_int n)
+  | Char c -> Int (tag_int (Char.code c))
+  | Unit -> unit_const
+  | (String _ | Float _ | Int32 _ | Int64 _ | Nativeint _ | ConstFloatArray _ | ConstBlock _) as atom ->
+      emit_constant b (Option.get (Anf.constant_of_atom atom))
 
 let compile_untagged hooks b = function
   | Anf.Var id as atom ->
@@ -164,45 +135,15 @@ let compile_untagged hooks b = function
        | None -> untag b (compile_atom hooks b atom))
   | atom -> untag b (compile_atom hooks b atom)
 
-let compile_div_mod b qop (av : t) (cv : t) : t =
-  let ua = untag b av in
-  let uc = untag b cv in
-  let divide () =
-    let raw = fresh_temp b "divr" in
-    emit b (Binop (qop, Long, raw, ua, uc));
-    retag b raw
-  in
-  match cv with
-  | Int n when n <> 1L -> divide ()
-  | _ ->
-      let lok = fresh_label b "div_ok" in
-      let lzero = fresh_label b "div_zero" in
-      let ldone = fresh_label b "div_done" in
-      let nz = fresh_temp b "div_nz" in
-      emit b (Cmp (Ne, Long, nz, uc, Int 0L));
-      close_block b (Br (nz, lok, lzero));
-      start_block b lok;
-      let res = divide () in
-      let lok_end = open_label b in
-      close_block b (Jmp ldone);
-      start_block b lzero;
-      let ex = fresh_temp b "divex" in
-      emit b (Load (Loadl, Long, ex, Global "ocamlcc_global_Division_by_zero"));
-      emit b (Call_void { fn = Global "ocamlcc_set_exn"; args = [ (Long, ex) ] });
-      let lzero_end = open_label b in
-      close_block b (Jmp ldone);
-      start_block b ldone;
-      let dst = fresh_temp b "divv" in
-      emit b (Phi (Long, dst, [ (lok_end, res); (lzero_end, unit_const) ]));
-      dst
-
 let compile_binop hooks b (op : Anf.binop) (a : Anf.atom) (c : Anf.atom) : t =
   let av = compile_atom hooks b a in
   let cv = compile_atom hooks b c in
   let arith opcode lhs rhs =
-    let dst = fresh_temp b "arith" in
-    emit b (Binop (opcode, Long, dst, lhs, rhs));
-    dst
+    emit_binop b "arith" opcode Long lhs rhs
+  in
+  let shift hint opcode lhs =
+    let rhs = untag b cv in
+    retag b (emit_binop b hint opcode Long lhs rhs)
   in
   match op with
   | Add -> (
@@ -228,86 +169,45 @@ let compile_binop hooks b (op : Anf.binop) (a : Anf.atom) (c : Anf.atom) : t =
       | _ ->
           let ua = untag b av in
           let uc = untag b cv in
-          let prod = fresh_temp b "mul" in
-          emit b (Binop (Mul, Long, prod, ua, uc));
+          let prod = emit_binop b "mul" Mul Long ua uc in
           retag b prod)
-  | Div -> compile_div_mod b Div av cv
-  | Mod -> compile_div_mod b Rem av cv
+  | Div -> tagged_div_mod b Div av cv
+  | Mod -> tagged_div_mod b Rem av cv
   | And ->
-      let dst = fresh_temp b "land" in
-      emit b (Binop (And, Long, dst, av, cv));
-      dst
+      emit_binop b "land" And Long av cv
   | Or ->
-      let dst = fresh_temp b "lor" in
-      emit b (Binop (Or, Long, dst, av, cv));
-      dst
+      emit_binop b "lor" Or Long av cv
   | Xor ->
-      let x = fresh_temp b "lxor" in
-      let dst = fresh_temp b "lxor_t" in
-      emit b (Binop (Xor, Long, x, av, cv));
-      emit b (Binop (Or, Long, dst, x, Int 1L));
-      dst
-  | Lsl ->
-      let ua = untag b av in
-      let uc = untag b cv in
-      let s = fresh_temp b "lsl" in
-      emit b (Binop (Shl, Long, s, ua, uc));
-      retag b s
-  | Asr ->
-      let ua = untag b av in
-      let uc = untag b cv in
-      let s = fresh_temp b "asr" in
-      emit b (Binop (Sar, Long, s, ua, uc));
-      retag b s
+      let x = emit_binop b "lxor" Xor Long av cv in
+      emit_binop b "lxor_t" Or Long x (Int 1L)
+  | Lsl -> shift "lsl" Shl (untag b av)
+  | Asr -> shift "asr" Sar (untag b av)
   | Lsr ->
-      let ua = fresh_temp b "lsru" in
-      emit b (Binop (Shr, Long, ua, av, Int 1L));
-      let uc = untag b cv in
-      let s = fresh_temp b "lsr" in
-      emit b (Binop (Shr, Long, s, ua, uc));
-      retag b s
+      let ua = emit_binop b "lsru" Shr Long av (Int 1L) in
+      shift "lsr" Shr ua
   | Cmp cmp ->
-      let raw = fresh_temp b "cmp" in
-      emit b (Cmp (cmp_of_ocaml cmp, Long, raw, av, cv));
+      let raw = emit_cmp b "cmp" (cmp_of_ocaml cmp) Long av cv in
       retag b raw
   | Compare_ints ->
-      let gt = fresh_temp b "cgt" in
-      let lt = fresh_temp b "clt" in
-      let diff = fresh_temp b "cdiff" in
-      emit b (Cmp (Sgt, Long, gt, av, cv));
-      emit b (Cmp (Slt, Long, lt, av, cv));
-      emit b (Binop (Sub, Long, diff, gt, lt));
-      retag b diff
+      let gt = emit_cmp b "cgt" Sgt Long av cv in
+      let lt = emit_cmp b "clt" Slt Long av cv in
+      retag b (emit_binop b "cdiff" Sub Long gt lt)
   | Isout ->
-      let raw = fresh_temp b "isout" in
-      emit b (Cmp (Ult, Long, raw, av, cv));
+      let raw = emit_cmp b "isout" Ult Long av cv in
       retag b raw
-  | Float_arithmetic op -> float_binop b ~boxed:true op av cv
-  | Fcmp cmp -> float_compare b ~boxed:true cmp av cv
   | Compare_floats -> compare_floats b av cv
-  | Bint_arith (kind, operation) -> integer_binop b ~boxed:true kind operation av cv
-  | Bint_shift (kind, shift) -> integer_shift b ~boxed:true kind shift av cv
-  | Bint_cmp (kind, cmp) -> integer_compare b ~boxed:true kind (Predicate cmp) av cv
-  | Compare_bints kind -> integer_compare b ~boxed:true kind Three_way av cv
 
 let compile_unop hooks b (op : Anf.unop) (a : Anf.atom) : t =
   let av = compile_atom hooks b a in
   match op with
   | Neg ->
-      let dst = fresh_temp b "neg" in
-      emit b (Binop (Sub, Long, dst, Int 2L, av));
-      dst
+      emit_binop b "neg" Sub Long (Int 2L) av
   | Not ->
-      let dst = fresh_temp b "not" in
-      emit b (Binop (Sub, Long, dst, Int 4L, av));
-      dst
+      emit_binop b "not" Sub Long (Int 4L) av
   | Offset k ->
-      let dst = fresh_temp b "off" in
-      emit b (Binop (Add, Long, dst, av, Int (Int64.mul (Int64.of_int k) 2L)));
-      dst
+      define_temp b "off" (fun dst -> Binop (Add, Long, dst, av, Int (Int64.mul (Int64.of_int k) 2L)))
   | Isint ->
-      let bit = fresh_temp b "isint" in
-      emit b (Binop (And, Long, bit, av, Int 1L));
+      let bit = emit_binop b "isint" And Long av (Int 1L) in
       retag b bit
   | String_length ->
       let len = string_len_raw b av in
@@ -315,65 +215,37 @@ let compile_unop hooks b (op : Anf.unop) (a : Anf.atom) : t =
   | Array_length ->
       let len = array_len_raw b av in
       retag b len
-  | Float_of_int -> box_double b (float_of_int b av)
-  | Int_of_float -> int_of_float b (load_double b av)
-  | Fneg -> box_double b (float_sign b `Neg (load_double b av))
-  | Fabs -> box_double b (float_sign b `Abs (load_double b av))
-  | Bint_of_int kind -> box_bint b kind (integer_of_int b kind av)
-  | Int_of_bint kind -> int_of_integer b kind (unbox_bint b kind av)
-  | Bint_neg kind -> integer_neg b ~boxed:true kind av
-  | Bint_cvt (src, dst) ->
-      let raw = unbox_bint b src av in
-      box_bint b dst (convert_integer b src dst raw)
 
 let self_backedge b values =
   let values = match (poll_tick b) with
     | None -> values
     | Some tick ->
-        let next = fresh_temp b "poll_next" in
-        emit b (Binop (Add, Word, next, tick, Int 1L));
+        let next = emit_binop b "poll_next" Add Word tick (Int 1L) in
         values @ [next]
   in
   jump_to_entry b values;
   unit_const
 
 let rec apply hooks b tail (fn_atom : Anf.atom) (ap_args : Anf.atom list) : t =
-  let is_self id =
-    match self b with
-    | Some s -> Ident.same s id
-    | None -> false
-  in
+  let is_self id = Option.exists (Ident.same id) (self b) in
+  let compile_args () = List.map (compile_atom hooks b) ap_args in
+  let apply_closure closure = Codegen_apply.closure b ~tail closure (compile_args ()) in
   match fn_atom with
   | Var id -> (
       match function_info_opt b id with
-      | Some info when List.length ap_args = info.arity -> (
-          let clos_prefix =
-            if info.has_closure then [ bound_value b id ] else []
+      | Some info when List.length ap_args = info.arity ->
+          let prefix = if info.has_closure then [bound_value b id] else [] in
+          let values = compile_args () in
+          let call args =
+            return_call b ~tail { fn = Global info.global; args = List.map (fun v -> Long, v) (prefix @ args) }
           in
-          match info.tag, tail, group_entry b id with
-          | Some _, true, Some entry ->
-              let args = List.map (compile_atom hooks b) ap_args in
-              jump_to_tail_entry b entry (clos_prefix @ args);
-              unit_const
-          | Some tag, _, _ ->
-              let vs =
-                pad_to info.group_arity
-                  (List.map (compile_atom hooks b) ap_args)
-              in
-              let args =
-                List.map (fun v -> (Long, v)) (clos_prefix @ (Int tag :: vs))
-              in
-              return_call b ~tail
-                { fn = Global info.global; args }
-          | None, true, _ when is_self id ->
-              self_backedge b (List.map (compile_atom hooks b) ap_args)
-          | None, _, _ ->
-              let arg_vals = List.map (compile_atom hooks b) ap_args in
-              let args =
-                List.map (fun v -> (Long, v)) (clos_prefix @ arg_vals)
-              in
-              return_call b ~tail
-                { fn = Global info.global; args })
+          (match info.tag, tail, group_entry b id with
+           | Some _, true, Some entry ->
+               jump_to_tail_entry b entry (prefix @ values);
+               unit_const
+           | Some tag, _, _ -> call (Int tag :: pad_to info.group_arity values)
+           | None, true, _ when is_self id -> self_backedge b values
+           | None, _, _ -> call values)
       | Some info when List.length ap_args > info.arity ->
           let first_args, rest_args = split_at info.arity ap_args in
           (* The tail arguments remain in this frame while the known entry
@@ -384,20 +256,14 @@ let rec apply hooks b tail (fn_atom : Anf.atom) (ap_args : Anf.atom list) : t =
           if shadow_tail then with_shadow_stack b (fun () -> shadow_push b rest_vals []);
           let clos_res = apply hooks b false fn_atom first_args in
           if shadow_tail then with_shadow_stack b (fun () -> shadow_pop b (List.length rest_vals) 0);
-          let ex = fresh_temp b "oex" in
-          emit b (Call (Long, ex, { fn = Global "ocamlcc_get_exn"; args = [] }));
+          let ex = emit_call b "oex" Long { fn = Global "ocamlcc_get_exn"; args = [] } in
           let lerr = fresh_label b "oapp_err" in
           let lok = fresh_label b "oapp_ok" in
           let ljoin = fresh_label b "oapp_join" in
-          let has_ex = fresh_temp b "ohasex" in
-          emit b (Cmp (Ne, Long, has_ex, ex, Int 0L));
+          let has_ex = emit_cmp b "ohasex" Ne Long ex (Int 0L) in
           close_block b (Br (has_ex, lerr, lok));
           start_block b lerr;
-          List.iter
-            (fun v ->
-              emit b
-                (Call_void { fn = Global "arc_release_val"; args = [ (Long, v) ] }))
-            rest_vals;
+          List.iter (call_value b "arc_release_val") rest_vals;
           let lerr_end = open_label b in
           close_block b (Jmp ljoin);
           start_block b lok;
@@ -406,28 +272,15 @@ let rec apply hooks b tail (fn_atom : Anf.atom) (ap_args : Anf.atom list) : t =
             let lok_end = open_label b in
             close_block b (Jmp ljoin);
             start_block b ljoin;
-            let dst = fresh_temp b "oapp" in
-            emit b (Phi (Long, dst, [ (lerr_end, unit_const); (lok_end, final_v) ]));
-            dst
+            emit_phi b "oapp" Long [ (lerr_end, unit_const); (lok_end, final_v) ]
           end else begin
             start_block b ljoin;
             unit_const
           end
       | Some info ->
-          let clos_val =
-            if info.has_closure then bound_value b id
-            else hooks.closure_value b id
-          in
-          let arg_vals = List.map (compile_atom hooks b) ap_args in
-          Codegen_apply.closure b ~tail clos_val arg_vals
-      | None ->
-          let clos_val = compile_atom hooks b fn_atom in
-          let arg_vals = List.map (compile_atom hooks b) ap_args in
-          Codegen_apply.closure b ~tail clos_val arg_vals)
-  | _ ->
-      let clos_val = compile_atom hooks b fn_atom in
-      let arg_vals = List.map (compile_atom hooks b) ap_args in
-      Codegen_apply.closure b ~tail clos_val arg_vals
+          apply_closure (if info.has_closure then bound_value b id else hooks.closure_value b id)
+      | None -> apply_closure (compile_atom hooks b fn_atom))
+  | _ -> apply_closure (compile_atom hooks b fn_atom)
 
 let compile_ccall hooks b sym args =
   let dst = fresh_temp b "cc" in
@@ -455,18 +308,47 @@ let compile_native_ccall hooks b (prim : Primitive.description) args =
   let args = List.map2 arg prim.prim_native_repr_args args in
   let rep = prim.prim_native_repr_res in
   let ty = Option.fold ~none:Long ~some:scalar_type (Anf.native_scalar rep) in
-  let dst = fresh_temp b "native_cc" in
-  emit b (Call (ty, dst, { fn = Global (Primitive.native_name prim); args }));
+  let dst =
+    emit_call b "native_cc" ty { fn = Global (Primitive.native_name prim); args } in
   if rep = Primitive.Untagged_immediate then retag b dst else dst
 
 let array_address b arr index =
-  let offset = fresh_temp b "aoff" in
-  emit b (Binop (Shl, Long, offset, index, Int 3L));
-  let addr = fresh_temp b "arrp" in
-  emit b (Binop (Add, Long, addr, arr, offset));
-  addr
+  let offset = emit_binop b "aoff" Shl Long index (Int 3L) in
+  emit_binop b "arrp" Add Long arr offset
+
+let swap_bytes b ty steps value =
+  let emit_bin name op lhs rhs =
+    emit_binop b name op ty lhs rhs
+  in
+  List.fold_left (fun value (mask, width) ->
+    let left_input = Option.fold ~none:value ~some:(fun mask ->
+      emit_bin "bswap_mask" And value (Int mask)) mask in
+    let left = emit_bin "bswap_left" Shl left_input (Int width) in
+    let right = emit_bin "bswap_right" Shr value (Int width) in
+    let right = Option.fold ~none:right ~some:(fun mask ->
+      emit_bin "bswap_mask" And right (Int mask)) mask in
+    emit_bin "bswap" Or left right) value steps
 
 let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
+  let array_access ?drop_on_oob ?result_type ~safe array index access =
+    if safe then
+      let index = index () in
+      let length = array_len_raw b array in
+      compile_bounds_guarded b ?on_oob ?drop_on_oob ?result_type index length access
+    else access ()
+  in
+  let string_access ?result_type ~safe ~width string index access =
+    if safe then
+      let length = string_len_raw b string in
+      compile_bytes_slice_bounds_guarded b ?on_oob ?result_type index length width access
+    else access ()
+  in
+  let scalar = compile_scalar_operand hooks b in
+  let scalar_binop rep lhs rhs emit =
+    let lhs = scalar rep lhs in
+    let rhs = scalar rep rhs in
+    emit lhs rhs
+  in
   match ce with
   | Atom a -> compile_atom hooks b a
   | LoopPollDue (index, start) ->
@@ -478,13 +360,10 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
         match compile_untagged hooks b start with
         | Int 0L -> index
         | start ->
-            let distance = fresh_temp b "poll_distance" in
-            emit b (Binop (Sub, Long, distance, index, start));
-            distance
+            emit_binop b "poll_distance" Sub Long index start
       in
       emit b (Binop (And, Long, phase, distance, Int 63L));
-      let due = fresh_temp b "loop_poll_due" in
-      emit b (Cmp (Eq, Long, due, phase, Int 0L));
+      let due = emit_cmp b "loop_poll_due" Eq Long phase (Int 0L) in
       retag b due
   | Binop (op, a, c) -> compile_binop hooks b op a c
   | IntSelect (op, a, c) ->
@@ -492,8 +371,7 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
       let rhs = compile_atom hooks b c in
       let cmp = match op with Builtins.Min -> Cmp.Sle | Max -> Cmp.Sge in
       (* The signed ordering of tagged ints is the same as their value order. *)
-      let choose_left = fresh_temp b "intcmp" in
-      emit b (Cmp (cmp, Long, choose_left, lhs, rhs));
+      let choose_left = emit_cmp b "intcmp" cmp Long lhs rhs in
       let left = fresh_label b "intleft" in
       let right = fresh_label b "intright" in
       let join = fresh_label b "intjoin" in
@@ -503,9 +381,7 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
       start_block b right;
       close_block b (Jmp join);
       start_block b join;
-      let dst = fresh_temp b "intsel" in
-      emit b (Phi (Long, dst, [ (left, lhs); (right, rhs) ]));
-      dst
+      emit_phi b "intsel" Long [ (left, lhs); (right, rhs) ]
   | Unop (op, a) -> compile_unop hooks b op a
   | MakeBlock (tag, scan, args) ->
       emit_block_alloc b scan tag (List.map (compile_atom hooks b) args)
@@ -516,60 +392,39 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
   | MakeArray (kind, args) -> (
       let vs = List.map (compile_atom hooks b) args in
       let n = List.length vs in
+      let store_words address_hint array =
+        List.iteri (fun i value ->
+          let address = ptr_offset b array (8 * i) address_hint in
+          emit b (Store (Storel, value, address))) vs
+      in
       match kind with
       | Lambda.Pfloatarray ->
-          let arr = fresh_temp b "farr" in
-          emit b
-            (Call
-               ( Long,
-                 arr,
-                 { fn = Global "arc_alloc";
-                   args =
-                     [ (Long, Int (Int64.of_int arc_tag_float_array));
-                       (Long, Int 0L);
-                       (Long, Int (Int64.of_int (8 * n))) ] } ));
+          let arr = allocate_block b "farr" ~tag:arc_tag_float_array ~scan:0 ~bytes:(8 * n) in
           List.iteri
             (fun i v ->
               let d = load_double b v in
               let addr = ptr_offset b arr (8 * i) "farrp" in
               emit b (Store (Stored, d, addr));
-              emit b (Call_void { fn = Global "arc_release_val"; args = [ (Long, v) ] }))
+              call_value b "arc_release_val" v)
             vs;
           mark_heap b arr
       | Lambda.Pgenarray when n > 0 ->
           let buf = fresh_temp b "gbuf" in
           emit_start_alloc b buf (8 * n);
-          List.iteri
-            (fun i v ->
-              let addr = ptr_offset b buf (8 * i) "gbufp" in
-              emit b (Store (Storel, v, addr)))
-            vs;
-          let arr = fresh_temp b "garr" in
-          emit b
-            (Call
-               ( Long,
-                 arr,
-                 { fn = Global "ocamlcc_gen_makearray";
-                   args = [ (Long, Int (Int64.of_int n)); (Long, buf) ] } ));
+          store_words "gbufp" buf;
+          let arr =
+            emit_call b "garr" Long { fn = Global "ocamlcc_gen_makearray";
+                                      args = [Long, Int (Int64.of_int n); Long, buf] } in
           mark_heap b arr
       | Lambda.Pintarray | Paddrarray | Pgenarray ->
-          let bytes = Long, Int (Int64.of_int (8 * n)) in
-          let allocator =
+          let bytes = 8 * n in
+          let arr =
             if kind = Lambda.Pintarray then
-              { fn = Global "ocamlcc_alloc_immediate_array";
-                args = [Word, Int (Int64.of_int (8 * n))] }
-            else
-              { fn = Global "arc_alloc";
-                args = [Long, Int (Int64.of_int arc_tag_array);
-                        Long, Int (Int64.of_int (min n 0xffff)); bytes] }
+              emit_call b "arr" Long { fn = Global "ocamlcc_alloc_immediate_array";
+                                       args = [Word, Int (Int64.of_int bytes)] }
+            else allocate_block b "arr" ~tag:arc_tag_array ~scan:(min n 0xffff) ~bytes
           in
-          let arr = fresh_temp b "arr" in
-          emit b (Call (Long, arr, allocator));
-          List.iteri
-            (fun i v ->
-              let addr = ptr_offset b arr (8 * i) "arrp" in
-              emit b (Store (Storel, v, addr)))
-            vs;
+          store_words "arrp" arr;
           mark_heap b arr)
   | Field (i, kind, arg) ->
       let obj = compile_atom hooks b arg in
@@ -583,8 +438,7 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
       (match repr with
       | Lambda.Immediate -> emit b (Store (Storel, v, addr))
       | Pointer ->
-          let old_v = fresh_temp b "oldf" in
-          emit b (Load (Loadl, Long, old_v, addr));
+          let old_v = emit_load b "oldf" Loadl Long addr in
           emit b (Store (Storel, v, addr));
           emit_arc_if_heap b `Release old_v);
       unit_const
@@ -592,85 +446,62 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
       let obj = compile_atom hooks b arg in
       let addr = ptr_offset b obj (8 * i) "ffldp" in
       load_double b addr
-  | SetFloatField (i, arg, rhs) ->
+  | SetFloatField (i, arg, rhs) | SetBoxedFloatField (i, arg, rhs) ->
       let obj = compile_atom hooks b arg in
       let d = compile_scalar_operand hooks b Double_scalar rhs in
       let addr = ptr_offset b obj (8 * i) "ffldp" in
-      emit b (Store (Stored, d, addr));
-      unit_const
-  | SetBoxedFloatField (i, arg, rhs) ->
-      let obj = compile_atom hooks b arg in
-      let d = compile_scalar_operand hooks b Double_scalar rhs in
-      let addr = ptr_offset b obj (8 * i) "ffldp" in
-      emit b (Call_void { fn = Global "ocamlcc_store_boxed_float";
-                          args = [Long, addr; Double, d] });
+      (match ce with
+       | SetFloatField _ -> emit b (Store (Stored, d, addr))
+       | _ -> call_void b "ocamlcc_store_boxed_float" [Long, addr; Double, d]);
       unit_const
   | OffsetRef (k, arg) ->
       let obj = compile_atom hooks b arg in
-      let cur = fresh_temp b "refv" in
-      emit b (Load (Loadl, Long, cur, obj));
-      let next = fresh_temp b "refn" in
-      emit b (Binop (Add, Long, next, cur, Int (Int64.mul (Int64.of_int k) 2L)));
+      let cur = emit_load b "refv" Loadl Long obj in
+      let next =
+        define_temp b "refn" (fun dst -> Binop (Add, Long, dst, cur, Int (Int64.mul (Int64.of_int k) 2L))) in
       emit b (Store (Storel, next, obj));
       unit_const
   | StringGet (safe, s, idx) ->
       let sv = compile_atom hooks b s in
       let ui = compile_untagged hooks b idx in
       let do_read () =
-        let caddr = fresh_temp b "strp" in
-        emit b (Binop (Add, Long, caddr, sv, ui));
-        let ch = fresh_temp b "chr" in
-        emit b (Load (Loadub, Long, ch, caddr));
+        let caddr = emit_binop b "strp" Add Long sv ui in
+        let ch = emit_load b "chr" Loadub Long caddr in
         retag b ch
       in
-      if safe then
-        let len = string_len_raw b sv in
-        compile_bounds_guarded b ?on_oob ui len do_read
-      else do_read ()
+      string_access ~safe ~width:1 sv ui do_read
   | BytesSet (safe, bs, idx, ch) ->
       let bsv = compile_atom hooks b bs in
       let ui = compile_untagged hooks b idx in
       let cv = compile_atom hooks b ch in
       let uc = untag b cv in
       let do_write () =
-        let caddr = fresh_temp b "strp" in
-        emit b (Binop (Add, Long, caddr, bsv, ui));
+        let caddr = emit_binop b "strp" Add Long bsv ui in
         emit b (Store (Storeb, uc, caddr));
         unit_const
       in
-      if safe then
-        let len = string_len_raw b bsv in
-        compile_bounds_guarded b ?on_oob ui len do_write
-      else do_write ()
+      string_access ~safe ~width:1 bsv ui do_write
   | BytesGetN (safe, mode, bs, idx) ->
       let bsv = compile_atom hooks b bs in
       let ui = compile_untagged hooks b idx in
       let width, load, ty = match mode with
         | Uint16 -> 2, Loaduh, Long
-        | Boxed_word Word32 | Raw_word Word32 -> 4, Loadw, Word
-        | Boxed_word Word64 | Raw_word Word64 -> 8, Loadl, Long
+        | Raw_word Word32 -> 4, Loadw, Word
+        | Raw_word Word64 -> 8, Loadl, Long
       in
       let do_read () =
-        let addr = fresh_temp b "bgptr" in
-        emit b (Binop (Add, Long, addr, bsv, ui));
-        let raw = fresh_temp b "bg" in
-        emit b (Load (load, ty, raw, addr));
+        let addr = emit_binop b "bgptr" Add Long bsv ui in
+        let raw = emit_load b "bg" load ty addr in
         match mode with
         | Uint16 -> retag b raw
         | Raw_word _ -> raw
-        | Boxed_word word -> box_bint b (Builtins.Byte_access.boxed_integer word) raw
       in
-      if safe then
-        let len = string_len_raw b bsv in
-        let result_type = match mode with Raw_word _ -> ty | _ -> Long in
-        compile_bytes_slice_bounds_guarded b ?on_oob ~result_type ui len width do_read
-      else do_read ()
+      string_access ~result_type:ty ~safe ~width bsv ui do_read
   | BytesSetN (safe, bs, idx, word) ->
       let bsv = compile_atom hooks b bs in
       let ui = compile_untagged hooks b idx in
       let do_write () =
-        let addr = fresh_temp b "bsptr" in
-        emit b (Binop (Add, Long, addr, bsv, ui));
+        let addr = emit_binop b "bsptr" Add Long bsv ui in
         let store, value = match word with
           | Uint16 v -> Storeh, compile_untagged hooks b v
           | Int32 v -> Storew, compile_scalar_operand hooks b (Integer_scalar Pint32) v
@@ -679,185 +510,80 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
         emit b (Store (store, value, addr));
         unit_const
       in
-      if safe then
-        let len = string_len_raw b bsv in
-        compile_bytes_slice_bounds_guarded b ?on_oob ui len (Anf.Byte_store.width word) do_write
-      else do_write ()
+      string_access ~safe ~width:(Anf.Byte_store.width word) bsv ui do_write
   | Bswap16 a ->
-      let av = compile_atom hooks b a in
-      let u = untag b av in
-      let lo = fresh_temp b "bs16lo" in
-      emit b (Binop (And, Long, lo, u, Int 0xffL));
-      let slo = fresh_temp b "bs16slo" in
-      emit b (Binop (Shl, Long, slo, lo, Int 8L));
-      let shi = fresh_temp b "bs16shi" in
-      emit b (Binop (Shr, Long, shi, u, Int 8L));
-      let hi = fresh_temp b "bs16hi" in
-      emit b (Binop (And, Long, hi, shi, Int 0xffL));
-      let res = fresh_temp b "bs16" in
-      emit b (Binop (Or, Long, res, slo, hi));
-      retag b res
-  | BswapBint (bi, a) ->
-      let av = compile_atom hooks b a in
-      let u = unbox_bint b bi av in
-      let mask_shift ty v mask shift_op amount name =
-        let t = fresh_temp b name in
-        (match mask with
-        | None -> emit b (Binop (shift_op, ty, t, v, Int amount))
-        | Some m ->
-            let mtmp = fresh_temp b (name ^ "_m") in
-            emit b (Binop (And, ty, mtmp, v, Int m));
-            emit b (Binop (shift_op, ty, t, mtmp, Int amount)));
-        t
-      in
-      let swapped =
-        match bi with
-        | Pint32 ->
-            let b0 = mask_shift Word u (Some 0xffL) Shl 24L "bs32_0" in
-            let b1 = mask_shift Word u (Some 0xff00L) Shl 8L "bs32_1" in
-            let b2s = mask_shift Word u None Shr 8L "bs32_2s" in
-            let b2 = fresh_temp b "bs32_2" in
-            emit b (Binop (And, Word, b2, b2s, Int 0xff00L));
-            let b3 = mask_shift Word u None Shr 24L "bs32_3" in
-            let o1 = fresh_temp b "bs32_o1" in
-            emit b (Binop (Or, Word, o1, b0, b1));
-            let o2 = fresh_temp b "bs32_o2" in
-            emit b (Binop (Or, Word, o2, b2, b3));
-            let o3 = fresh_temp b "bs32_o3" in
-            emit b (Binop (Or, Word, o3, o1, o2));
-            o3
+      let value = compile_untagged hooks b a in
+      retag b (swap_bytes b Long [Some 0xffL, 8L] value)
+  | BswapBint (kind, a) ->
+      let value = unbox_bint b kind (compile_atom hooks b a) in
+      let ty, steps = match kind with
+        | Pint32 -> Word, [Some 0x00ff00ffL, 8L; None, 16L]
         | Pint64 | Pnativeint ->
-            let swar_step x mask amt name =
-              let left = mask_shift Long x (Some mask) Shl amt (name ^ "l") in
-              let rs = mask_shift Long x None Shr amt (name ^ "rs") in
-              let right = fresh_temp b (name ^ "r") in
-              emit b (Binop (And, Long, right, rs, Int mask));
-              let out = fresh_temp b name in
-              emit b (Binop (Or, Long, out, left, right));
-              out
-            in
-            let x1 = swar_step u 0x00FF00FF00FF00FFL 8L "bs64_1" in
-            let x2 = swar_step x1 0x0000FFFF0000FFFFL 16L "bs64_2" in
-            let hi = mask_shift Long x2 None Shl 32L "bs64_3h" in
-            let lo = mask_shift Long x2 None Shr 32L "bs64_3l" in
-            let out = fresh_temp b "bs64_3" in
-            emit b (Binop (Or, Long, out, hi, lo));
-            out
+            Long, [Some 0x00ff00ff00ff00ffL, 8L; Some 0x0000ffff0000ffffL, 16L; None, 32L]
       in
-      box_bint b bi swapped
+      box_bint b kind (swap_bytes b ty steps value)
   | ArrayGet (safe, kind, arr, idx) -> (
       let av = compile_atom hooks b arr in
       match kind with
-      | Lambda.Pgenarray ->
+      | Generic_array ->
           let read () =
             let iv = compile_atom hooks b idx in
-            let dst = fresh_temp b "gavel" in
-            emit b (Call (Long, dst, { fn = Global "ocamlcc_gen_array_get";
-              args = [Long, Int 0L; Long, av; Long, iv] }));
-            dst
+            emit_call b "gavel" Long { fn = Global "ocamlcc_gen_array_get";
+                                        args = [Long, Int 0L; Long, av; Long, iv] }
           in
-          if safe then compile_bounds_guarded b ?on_oob (compile_untagged hooks b idx) (array_len_raw b av) read
-          else read ()
-      | Lambda.Pfloatarray ->
+          array_access ~safe av (fun () -> compile_untagged hooks b idx) read
+      | Addr_array | Int_array ->
           let ui = compile_untagged hooks b idx in
           let do_read () =
             let eaddr = array_address b av ui in
-            box_double b (load_double b eaddr)
-          in
-          if safe then
-            let len = array_len_raw b av in
-            compile_bounds_guarded b ?on_oob ui len do_read
-          else do_read ()
-      | Lambda.Paddrarray | Pintarray ->
-          let ui = compile_untagged hooks b idx in
-          let do_read () =
-            let eaddr = array_address b av ui in
-            let dst = fresh_temp b "avel" in
-            emit b (Load (Loadl, Long, dst, eaddr));
-            if kind = Lambda.Paddrarray then emit_arc_if_heap b `Retain dst;
+            let dst = emit_load b "avel" Loadl Long eaddr in
+            if kind = Addr_array then emit_arc_if_heap b `Retain dst;
             dst
           in
-          if safe then
-            let len = array_len_raw b av in
-            compile_bounds_guarded b ?on_oob ui len do_read
-          else do_read ())
+          array_access ~safe av (fun () -> ui) do_read)
   | ArraySet (safe, kind, arr, idx, v) -> (
       let av = compile_atom hooks b arr in
       let vv = compile_atom hooks b v in
       match kind with
-      | Lambda.Pgenarray ->
+      | Generic_array ->
           let write () =
             let iv = compile_atom hooks b idx in
-            let dst = fresh_temp b "gaset" in
-            emit b (Call (Long, dst, { fn = Global "ocamlcc_gen_array_set";
-              args = [Long, Int 0L; Long, av; Long, iv; Long, vv] }));
+            let _ = emit_call b "gaset" Long {
+              fn = Global "ocamlcc_gen_array_set";
+              args = [Long, Int 0L; Long, av; Long, iv; Long, vv] } in
             unit_const
           in
-          if safe then compile_bounds_guarded b ?on_oob ~drop_on_oob:vv
-            (compile_untagged hooks b idx) (array_len_raw b av) write
-          else write ()
-      | Lambda.Pfloatarray ->
+          array_access ~safe ~drop_on_oob:vv av (fun () -> compile_untagged hooks b idx) write
+      | Int_array | Addr_array ->
           let ui = compile_untagged hooks b idx in
           let do_write () =
-            let eaddr = array_address b av ui in
-            let d = load_double b vv in
-            emit b (Store (Stored, d, eaddr));
-            emit_arc_if_heap b `Release vv;
-            unit_const
-          in
-          if safe then
-            let len = array_len_raw b av in
-            compile_bounds_guarded b ?on_oob ~drop_on_oob:vv ui len do_write
-          else do_write ()
-      | Lambda.Pintarray | Paddrarray ->
-          let ui = compile_untagged hooks b idx in
-          let do_write () =
-            if kind = Lambda.Pintarray then begin
+            if kind = Int_array then begin
               let eaddr = array_address b av ui in
               emit b (Store (Storel, vv, eaddr))
             end else begin
               let iv = compile_atom hooks b idx in
-              emit b (Call_void { fn = Global "ocamlcc_addr_array_set";
-                args = [Long, av; Long, iv; Long, vv] })
+              call_void b "ocamlcc_addr_array_set" [Long, av; Long, iv; Long, vv]
             end;
             unit_const
           in
-          if safe then
-            let len = array_len_raw b av in
-            let drop_on_oob = if kind = Lambda.Pintarray then None else Some vv in
-            compile_bounds_guarded b ?on_oob ?drop_on_oob ui len do_write
-          else do_write ())
+          let drop_on_oob = if kind = Int_array then None else Some vv in
+          array_access ~safe ?drop_on_oob av (fun () -> ui) do_write)
   | CreateBytes len ->
       let lv = compile_atom hooks b len in
       let ul = untag b lv in
-      let dst = fresh_temp b "bytes" in
-      emit b
-        (Call (Long, dst, { fn = Global "arc_alloc_bytes"; args = [ (Long, ul) ] }));
-      dst
+      emit_call b "bytes" Long { fn = Global "arc_alloc_bytes"; args = [ (Long, ul) ] }
   | MakeArrayInit (len, init) ->
       let lv = compile_atom hooks b len in
       let iv = compile_atom hooks b init in
       let ul = untag b lv in
-      let dst = fresh_temp b "arr" in
-      emit b
-        (Call
-           ( Long,
-             dst,
-             { fn = Global "arc_alloc_array"; args = [ (Long, ul); (Long, iv) ] } ));
-      dst
+      emit_call b "arr" Long { fn = Global "arc_alloc_array"; args = [ (Long, ul); (Long, iv) ] }
   | Builtin (symbol, arg_kind, arg) ->
       let v = compile_atom hooks b arg in
-      let raw =
-        match arg_kind with
-        | Builtins.Int_arg -> untag b v
-        | Builtins.String_arg -> v
+      let args = match arg_kind with
+        | Builtins.Int_arg -> [Long, untag b v]
+        | Builtins.String_arg -> [Long, v; Long, string_len_raw b v]
       in
-      let args =
-        match arg_kind with
-        | Builtins.Int_arg -> [ (Long, raw) ]
-        | Builtins.String_arg -> [ (Long, raw); (Long, string_len_raw b v) ]
-      in
-      emit b (Call_void { fn = Global symbol; args });
+      call_void b symbol args;
       unit_const
   | ScalarLoad (access, arr, indices) ->
       let args = List.map (fun a -> Long, compile_atom hooks b a) (arr :: indices) in
@@ -872,9 +598,7 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
       let av = compile_atom hooks b arr in
       let idx = compile_untagged hooks b index in
       let load () = load_double b (array_address b av idx) in
-      if safe then
-        compile_bounds_guarded b ?on_oob ~result_type:Double idx (array_len_raw b av) load
-      else load ()
+      array_access ~safe ~result_type:Double av (fun () -> idx) load
   | FloatArraySet (safe, arr, index, value) ->
       let av = compile_atom hooks b arr in
       let idx = compile_untagged hooks b index in
@@ -883,29 +607,18 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
         emit b (Store (Stored, v, array_address b av idx));
         unit_const
       in
-      if safe then compile_bounds_guarded b ?on_oob idx (array_len_raw b av) store
-      else store ()
+      array_access ~safe av (fun () -> idx) store
   | FloatOfInt value -> float_of_int b (compile_atom hooks b value)
   | IntOfFloat value -> int_of_float b (compile_scalar_operand hooks b Double_scalar value)
   | FloatSign (op, value) -> float_sign b op (compile_scalar_operand hooks b Double_scalar value)
   | FloatCompare (op, lhs, rhs) ->
-      let l = compile_scalar_operand hooks b Double_scalar lhs in
-      let r = compile_scalar_operand hooks b Double_scalar rhs in
-      float_compare b ~boxed:false op l r
+      scalar_binop Double_scalar lhs rhs (float_compare b op)
   | FloatBinop (op, lhs, rhs) ->
-      let l = compile_scalar_operand hooks b Double_scalar lhs in
-      let r = compile_scalar_operand hooks b Double_scalar rhs in
-      float_binop b ~boxed:false op l r
+      scalar_binop Double_scalar lhs rhs (float_binop b op)
   | IntegerBinop (kind, op, lhs, rhs) ->
-      let rep = Anf.Integer_scalar kind in
-      let l = compile_scalar_operand hooks b rep lhs in
-      let r = compile_scalar_operand hooks b rep rhs in
-      integer_binop b ~boxed:false kind op l r
+      scalar_binop (Integer_scalar kind) lhs rhs (integer_binop b kind op)
   | IntegerCompare (kind, relation, lhs, rhs) ->
-      let rep = Anf.Integer_scalar kind in
-      let l = compile_scalar_operand hooks b rep lhs in
-      let r = compile_scalar_operand hooks b rep rhs in
-      integer_compare b ~boxed:false kind relation l r
+      scalar_binop (Integer_scalar kind) lhs rhs (integer_compare b kind relation)
   | IntegerOfInt (kind, value) ->
       integer_of_int b kind (compile_atom hooks b value)
   | IntOfInteger (kind, value) ->
@@ -917,11 +630,11 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
   | IntegerNeg (kind, value) ->
       let rep = Anf.Integer_scalar kind in
       let value = compile_scalar_operand hooks b rep value in
-      integer_neg b ~boxed:false kind value
+      integer_neg b kind value
   | IntegerShift (kind, op, value, count) ->
       let value = compile_scalar_operand hooks b (Integer_scalar kind) value in
       let count = compile_atom hooks b count in
-      integer_shift b ~boxed:false kind op value count
+      integer_shift b kind op value count
   | ScalarStore (access, arr, indices, value) ->
       let args = List.map (fun a -> Long, compile_atom hooks b a) (arr :: indices) in
       let rep = Option.get (Anf.scalar_rep access.kind) in
@@ -940,9 +653,8 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
   | ImportDependency _ -> unit_const
   | GetGlobal mod_name ->
       let gsym = "ocamlcc_global_" ^ sanitize mod_name in
-      let gv = fresh_temp b "glob" in
-      emit b (Load (Loadl, Long, gv, Global gsym));
-      emit b (Call_void { fn = Global "arc_retain_val"; args = [ (Long, gv) ] });
+      let gv = emit_load b "glob" Loadl Long (Global gsym) in
+      call_value b "arc_retain_val" gv;
       gv
   | StoreModuleSlot (id, atom) ->
       let name = module_slot b id in
@@ -973,11 +685,9 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
           (match ce with
           | AssignImm _ -> emit b (Store (Storel, v, slot))
           | _ ->
-              let old_v = fresh_temp b "oldm" in
-              emit b (Load (Loadl, Long, old_v, slot));
+              let old_v = emit_load b "oldm" Loadl Long slot in
               emit b (Store (Storel, v, slot));
-              emit b
-                (Call_void { fn = Global "arc_release_val"; args = [ (Long, old_v) ] }));
+              call_value b "arc_release_val" old_v);
           forget_heap_slot b id;
           unit_const
       | None ->
@@ -986,26 +696,16 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
                (sanitize (Ident.name id))))
 
 let emit_unwind b : t =
-  match try_handler b with
-  | Some lcatch ->
-      close_block b (Jmp lcatch);
-      unit_const
-  | None ->
-      if in_initializer b then begin
-        let ex = fresh_temp b "unex" in
-        emit b (Call (Long, ex, { fn = Global "ocamlcc_get_exn"; args = [] }));
-        emit b
-          (Call_void { fn = Global "arc_release_val"; args = [ (Long, ex) ] });
-        emit b
-          (Call_void { fn = Global "ocamlcc_set_exn"; args = [ (Long, Int 0L) ] });
-        emit b (Call_void { fn = Global "pal_abort"; args = [] });
-        close_block b Hlt;
-        unit_const
-      end
-      else begin
-        close_block b (Ret (Some unit_const));
-        unit_const
-      end
+  (match try_handler b with
+  | Some lcatch -> close_block b (Jmp lcatch)
+  | None when in_initializer b ->
+      let ex = emit_call b "unex" Long { fn = Global "ocamlcc_get_exn"; args = [] } in
+      call_value b "arc_release_val" ex;
+      call_value b "ocamlcc_set_exn" (Int 0L);
+      call_void b "pal_abort" [];
+      close_block b Hlt
+  | None -> close_block b (Ret (Some unit_const)));
+  unit_const
 
 let with_dereferenced_receiver b (ce : Anf.cexpr) f =
   let receiver =
@@ -1015,7 +715,7 @@ let with_dereferenced_receiver b (ce : Anf.cexpr) f =
     | BytesSet (_, obj, _, _) | BytesGetN (_, _, obj, _)
     | BytesSetN (_, obj, _, _) | ArrayGet (_, _, obj, _)
     | ArraySet (true, _, obj, _, _)
-    | ArraySet (false, (Pintarray | Pfloatarray), obj, _, _)
+    | ArraySet (false, Int_array, obj, _, _)
     | FloatArrayGet (_, obj, _) | FloatArraySet (_, obj, _, _)
     | Unop ((String_length | Array_length), obj) -> Some obj
     | _ -> None
@@ -1030,6 +730,53 @@ let with_dereferenced_receiver b (ce : Anf.cexpr) f =
 
 (* Keep each emitter's temporaries in its own frame. A recursive walk of a
    large ANF function can keep thousands of these continuations active. *)
+module Join = struct
+  type t = {
+    label : string;
+    result : Qbe_il.t;
+    ty : Qbe_il.ty;
+    mutable predecessors : (string * Qbe_il.t) list;
+  }
+
+  let create b ty label value =
+    let label = fresh_label b label in
+    let result = fresh_temp b value in
+    { label; result; ty; predecessors = [] }
+
+  let branch b join result =
+    if block_is_open b then begin
+      join.predecessors <- (open_label b, result) :: join.predecessors;
+      close_block b (Jmp join.label)
+    end
+
+  let finish ?(empty = unit_const) b join =
+    match join.predecessors with
+    | [] -> empty
+    | predecessors ->
+        start_block b join.label;
+        emit b (Phi (join.ty, join.result, List.rev predecessors));
+        join.result
+end
+
+let emit_cases b ~prefix ~exhaustive ~fallback ~branch ~emit_arm =
+  let rec go = function
+    | [] -> close_block b (Jmp fallback)
+    | [(_, arm)] when exhaustive ->
+        let label = fresh_label b (prefix ^ "arm") in
+        close_block b (Jmp label);
+        start_block b label;
+        emit_arm arm
+    | (key, arm) :: rest ->
+        let label = fresh_label b (prefix ^ "arm") in
+        let next = fresh_label b (prefix ^ "next") in
+        branch key label next;
+        start_block b label;
+        emit_arm arm;
+        start_block b next;
+        go rest
+  in
+  go
+
 let rec compile_aexpr hooks b (tail : bool) (e : Anf.aexpr) : t =
   match e with
   | Halt a -> compile_atom hooks b a
@@ -1038,9 +785,7 @@ let rec compile_aexpr hooks b (tail : bool) (e : Anf.aexpr) : t =
       hooks.compile_fun_binding (compile_aexpr hooks) b tail id lf body
   | Let (id, ((App _ | DirectApp _) as ce), Halt (Var v)) when tail && Ident.same id v ->
       emit_loc b id;
-      (match ce with
-      | DirectApp ({ inline_leaf = Some lf; _ }, args) -> inline_leaf hooks b lf args
-      | _ -> compile_cexpr hooks b ~tail:true ce)
+      compile_bound_cexpr hooks b ~tail:true ce
   | Let (id, PollFinalizers, CheckExn (exception_kind, on_err, on_ok)) ->
       compile_finalizer_poll hooks b tail id exception_kind on_err on_ok
   | Let (id, (StringGet (true, _, _) | BytesSet (true, _, _, _)
@@ -1082,8 +827,7 @@ let rec compile_aexpr hooks b (tail : bool) (e : Anf.aexpr) : t =
       compile_drop_reuse hooks b tail v_id tok_id body
   | FreeReuse (tok_id, body) ->
       let tok = bound_value b tok_id in
-      emit b
-        (Call_void { fn = Global "arc_free_reuse"; args = [ (Long, tok) ] });
+      call_value b "arc_free_reuse" tok;
       compile_aexpr hooks b tail body
   | ShadowPush (vars, muts, rtoks, body) ->
       compile_shadow_push hooks b tail vars muts rtoks body
@@ -1094,7 +838,7 @@ let rec compile_aexpr hooks b (tail : bool) (e : Anf.aexpr) : t =
   | Unwind -> emit_unwind b
   | Raise a ->
       let v = compile_atom hooks b a in
-      emit b (Call_void { fn = Global "ocamlcc_set_exn"; args = [ (Long, v) ] });
+      call_value b "ocamlcc_set_exn" v;
       emit_unwind b
   | CheckExn (exception_kind, on_err, on_ok) ->
       compile_check_exn hooks b exception_kind on_err (fun () -> compile_aexpr hooks b tail on_ok)
@@ -1116,33 +860,20 @@ and[@inline never] compile_checked_access hooks b tail id ce on_err on_ok =
   emit_loc b id;
   let on_oob () = ignore (compile_aexpr hooks b tail on_err) in
   let value = compile_cexpr ~on_oob hooks b ~tail:false ce in
-  bind_value b id value;
-  let res = with_dereferenced_receiver b ce (fun () ->
-    compile_aexpr hooks b tail on_ok) in
-  forget_value b id;
-  res
+  with_value b id value (fun () ->
+    with_dereferenced_receiver b ce (fun () -> compile_aexpr hooks b tail on_ok))
 
 and[@inline never] compile_let hooks b tail id ce body =
   emit_loc b id;
-  let v =
-    match ce with
-    | DirectApp ({ inline_leaf = Some lf; _ }, args) -> inline_leaf hooks b lf args
-    | _ -> compile_cexpr hooks b ~tail:false ce
-  in
+  let v = compile_bound_cexpr hooks b ~tail:false ce in
   if not (block_is_open b) then unit_const
-  else begin
-    bind_value b id v;
-    let res =
+  else with_value b id v (fun () ->
       match ce, body with
       | (CreateBytes _ | MakeArrayInit _), CheckExn (_, on_err, on_ok) ->
           (* Checked allocators return a tagged failure value on error. *)
           compile_check_exn hooks b Anf.May_raise on_err (fun () ->
               with_known_heap b v (fun () -> compile_aexpr hooks b tail on_ok))
-      | _ -> with_dereferenced_receiver b ce (fun () ->
-          compile_aexpr hooks b tail body) in
-    forget_value b id;
-    res
-  end
+      | _ -> with_dereferenced_receiver b ce (fun () -> compile_aexpr hooks b tail body))
 
 and[@inline never] compile_mutable_let hooks b tail id ce body =
   emit_loc b id;
@@ -1164,12 +895,7 @@ and[@inline never] compile_join hooks b tail id rhs body =
   let v = compile_aexpr hooks b false rhs in
   forget_heap_slots b;
   if not (block_is_open b) then unit_const
-  else begin
-    bind_value b id v;
-    let res = compile_aexpr hooks b tail body in
-    forget_value b id;
-    res
-  end
+  else with_value b id v (fun () -> compile_aexpr hooks b tail body)
 
 and[@inline never] compile_while hooks b cond body =
   forget_heap_slots b;
@@ -1180,8 +906,7 @@ and[@inline never] compile_while hooks b cond body =
   if block_is_open b then begin
     let lbody = fresh_label b "wbody" in
     let ldone = fresh_label b "wdone" in
-    let cv = fresh_temp b "wcmp" in
-    emit b (Cmp (Ne, Long, cv, cv_tagged, Int 1L));
+    let cv = emit_cmp b "wcmp" Ne Long cv_tagged (Int 1L) in
     close_block b (Br (cv, lbody, ldone));
     start_block b lbody;
     ignore (compile_aexpr hooks b false body);
@@ -1199,8 +924,7 @@ and[@inline never] compile_for hooks b id start_a stop_a dir body =
     | Asttypes.Upto -> (Cmp.Sle, Cmp.Slt, 1L)
     | Asttypes.Downto -> (Cmp.Sge, Cmp.Sgt, -1L)
   in
-  let enter = fresh_temp b "forenter" in
-  emit b (Cmp (enter_op, Long, enter, sv, ev));
+  let enter = emit_cmp b "forenter" enter_op Long sv ev in
   let lpre = open_label b in
   let lbody = fresh_label b "fbody" in
   let lstep = fresh_label b "fstep" in
@@ -1216,8 +940,7 @@ and[@inline never] compile_for hooks b id start_a stop_a dir body =
     (fun () -> ignore (compile_aexpr hooks b false body));
   if block_is_open b then close_block b (Jmp lstep);
   start_block b lstep;
-  let more = fresh_temp b "formore" in
-  emit b (Cmp (cont_op, Long, more, iv, ev));
+  let more = emit_cmp b "formore" cont_op Long iv ev in
   close_block b (Br (more, lnext, ldone));
   start_block b lnext;
   emit b (Binop (Add, Long, next_i, iv, Int step));
@@ -1252,54 +975,35 @@ and[@inline never] compile_releases hooks b tail cleanup =
 
 and[@inline never] compile_drop_reuse hooks b tail v_id tok_id body =
   let v = compile_atom hooks b (Var v_id) in
-  let tok = fresh_temp b "rtok" in
-  emit b
-    (Call (Long, tok, { fn = Global "arc_drop_reuse"; args = [ (Long, v) ] }));
-  bind_value b tok_id tok;
-  let res = compile_aexpr hooks b tail body in
-  forget_value b tok_id;
-  res
+  let tok = emit_call b "rtok" Long { fn = Global "arc_drop_reuse"; args = [ (Long, v) ] } in
+  with_value b tok_id tok (fun () -> compile_aexpr hooks b tail body)
 
 and[@inline never] compile_shadow_push hooks b tail vars muts rtoks body =
   if vars <> [] || muts <> [] || rtoks <> [] then
     with_shadow_stack b (fun () ->
         let values = List.map (fun id -> compile_atom hooks b (Var id)) vars in
         let mutable_values = List.map (fun mid ->
-          let v = fresh_temp b "shmut" in
-          emit b (Load (Loadl, Long, v, mutable_slot b mid));
-          v) muts in
+          define_temp b "shmut" (fun dst -> Load (Loadl, Long, dst, mutable_slot b mid))) muts in
         let tokens = List.map (bound_value b) rtoks in
         shadow_push b (values @ mutable_values) tokens);
   compile_aexpr hooks b tail body
 
 and[@inline never] compile_try_with hooks b tail body exn_id handler =
   let lcatch = fresh_label b "catch" in
-  let ljoin = fresh_label b (if tail then "ret" else "tryj") in
-  let res = fresh_temp b (if tail then "res" else "tryv") in
-  let preds = ref [] in
+  let join = Join.create b Long (if tail then "ret" else "tryj")
+      (if tail then "res" else "tryv") in
   let bv = with_try_handler b lcatch (fun () -> compile_aexpr hooks b tail body) in
-  if block_is_open b then begin
-    preds := (open_label b, bv) :: !preds;
-    close_block b (Jmp ljoin)
-  end;
+  Join.branch b join bv;
   start_block b lcatch;
-  let ex = fresh_temp b "exn" in
-  emit b (Call (Long, ex, { fn = Global "ocamlcc_get_exn"; args = [] }));
-  emit b
-    (Call_void { fn = Global "ocamlcc_set_exn"; args = [ (Long, Int 0L) ] });
-  bind_value b exn_id ex;
-  let hv = compile_aexpr hooks b tail handler in
-  forget_value b exn_id;
-  if block_is_open b then begin
-    preds := (open_label b, hv) :: !preds;
-    close_block b (Jmp ljoin)
-  end;
-  (match !preds with
-  | [] -> unit_const
-  | _ ->
-      start_block b ljoin;
-      emit b (Phi (Long, res, List.rev !preds));
-      res)
+  let ex = emit_call b "exn" Long { fn = Global "ocamlcc_get_exn"; args = [] } in
+  call_value b "ocamlcc_set_exn" (Int 0L);
+  let hv = with_value b exn_id ex (fun () -> compile_aexpr hooks b tail handler) in
+  Join.branch b join hv;
+  Join.finish b join
+
+and compile_bound_cexpr hooks b ~tail = function
+  | DirectApp ({ inline_leaf = Some lf; _ }, args) -> inline_leaf hooks b lf args
+  | ce -> compile_cexpr hooks b ~tail ce
 
 and inline_leaf hooks b (lf : Anf.lfunction) args =
   let args = List.map (compile_atom hooks b) args in
@@ -1334,8 +1038,7 @@ and compile_check_exn hooks b exception_kind on_err on_ok =
     emit b (Load (Loadl, Long, ex, Global "ocamlcc_exn_slot"))
   else
     emit b (Call (Long, ex, { fn = Global "ocamlcc_get_exn"; args = [] }));
-  let has_ex = fresh_temp b "hasex" in
-  emit b (Cmp (Ne, Long, has_ex, ex, Int 0L));
+  let has_ex = emit_cmp b "hasex" Ne Long ex (Int 0L) in
   close_block b (Br (has_ex, lerr, lok));
   start_block b lerr;
   with_compact_arc b (fun () -> ignore (compile_aexpr hooks b false on_err));
@@ -1345,80 +1048,44 @@ and compile_check_exn hooks b exception_kind on_err on_ok =
 
 and compile_if hooks b tail result_ty (cond : Anf.atom) th el =
   let v = compile_atom hooks b cond in
-  let cv = fresh_temp b "cond" in
-  emit b (Cmp (Ne, Long, cv, v, Int 1L));
+  let cv = emit_cmp b "cond" Ne Long v (Int 1L) in
   let lthen = fresh_label b "then" in
   let lelse = fresh_label b "else" in
   close_block b (Br (cv, lthen, lelse));
-  let lepi = fresh_label b (if tail then "ret" else "join") in
-  let res = fresh_temp b (if tail then "res" else "if") in
-  let preds = ref [] in
+  let join = Join.create b result_ty (if tail then "ret" else "join")
+      (if tail then "res" else "if") in
   start_block b lthen;
-  let tv = compile_aexpr hooks b tail th in
-  if block_is_open b then begin
-    preds := (open_label b, tv) :: !preds;
-    close_block b (Jmp lepi)
-  end;
+  Join.branch b join (compile_aexpr hooks b tail th);
   start_block b lelse;
-  let ev = compile_aexpr hooks b tail el in
-  if block_is_open b then begin
-    preds := (open_label b, ev) :: !preds;
-    close_block b (Jmp lepi)
-  end;
-  (match !preds with
-  | [] -> ()
-  | _ ->
-      start_block b lepi;
-      emit b (Phi (result_ty, res, List.rev !preds)));
-  res
+  Join.branch b join (compile_aexpr hooks b tail el);
+  Join.finish ~empty:join.result b join
 
 and compile_switch hooks b tail (scrut : Anf.atom) (sw : Anf.switch_cases) =
   let sv = compile_atom hooks b scrut in
   let lfail = fresh_label b "swfail" in
-  let lepi = fresh_label b (if tail then "swret" else "swjoin") in
-  let res = fresh_temp b "sw" in
-  let preds = ref [] in
-  let emit_arm arm =
-    let v = compile_aexpr hooks b tail arm in
-    if block_is_open b then begin
-      preds := (open_label b, v) :: !preds;
-      close_block b (Jmp lepi)
-    end
-  in
-  let rec emit_chain scrut_val cases =
-    match cases with
-    | [] -> close_block b (Jmp lfail)
-    | [ (_, arm) ] when sw.fail = None ->
-        let larm = fresh_label b "swarm" in
-        close_block b (Jmp larm);
-        start_block b larm;
-        emit_arm arm
-    | (k, arm) :: rest ->
-        let c = fresh_temp b "swcmp" in
-        emit b (Cmp (Eq, Long, c, scrut_val, Int k));
-        let larm = fresh_label b "swarm" in
-        let lnext = fresh_label b "swnext" in
-        close_block b (Br (c, larm, lnext));
-        start_block b larm;
-        emit_arm arm;
-        start_block b lnext;
-        emit_chain scrut_val rest
+  let result_ty = Option.fold ~none:Long ~some:scalar_type sw.result_rep in
+  let join = Join.create b result_ty (if tail then "swret" else "swjoin") "sw" in
+  let emit_arm arm = Join.branch b join (compile_aexpr hooks b tail arm) in
+  let emit_chain scrut_val =
+    let branch k arm next =
+      let c = emit_cmp b "swcmp" Eq Long scrut_val (Int k) in
+      close_block b (Br (c, arm, next))
+    in
+    emit_cases b ~prefix:"sw" ~exhaustive:(Option.is_none sw.fail)
+      ~fallback:lfail ~branch ~emit_arm
   in
   let const_cases = List.map (fun (k, arm) -> (tag_int k, arm)) sw.consts in
   let block_cases =
     List.map (fun (t, arm) -> (Int64.of_int t, arm)) sw.blocks
   in
   let emit_block_switch () =
-    let taddr = fresh_temp b "taddr" in
-    emit b (Binop (Sub, Long, taddr, sv, Int 12L));
-    let tag = fresh_temp b "tag" in
-    emit b (Load (Loaduh, Long, tag, taddr));
+    let taddr = emit_binop b "taddr" Sub Long sv (Int 12L) in
+    let tag = emit_load b "tag" Loaduh Long taddr in
     emit_chain tag block_cases
   in
   (match (const_cases, block_cases) with
   | _ :: _, _ :: _ ->
-      let isint = fresh_temp b "isint" in
-      emit b (Binop (And, Long, isint, sv, Int 1L));
+      let isint = emit_binop b "isint" And Long sv (Int 1L) in
       let lconsts = fresh_label b "swconsts" in
       let lblocks = fresh_label b "swblocks" in
       close_block b (Br (isint, lconsts, lblocks));
@@ -1429,8 +1096,7 @@ and compile_switch hooks b tail (scrut : Anf.atom) (sw : Anf.switch_cases) =
   | _ :: _, [] -> emit_chain sv const_cases
   | [], _ :: _ ->
       if sw.fail <> None then begin
-        let isint = fresh_temp b "isint" in
-        emit b (Binop (And, Long, isint, sv, Int 1L));
+        let isint = emit_binop b "isint" And Long sv (Int 1L) in
         let lblocks = fresh_label b "swblocks" in
         close_block b (Br (isint, lfail, lblocks));
         start_block b lblocks
@@ -1442,115 +1108,41 @@ and compile_switch hooks b tail (scrut : Anf.atom) (sw : Anf.switch_cases) =
       start_block b lfail;
       emit_arm fail
   | None -> ());
-  match !preds with
-  | [] -> unit_const
-  | _ ->
-      start_block b lepi;
-      let result_ty = Option.fold ~none:Long ~some:scalar_type sw.result_rep in
-      emit b (Phi (result_ty, res, List.rev !preds));
-      res
+  Join.finish b join
 
 and compile_stringswitch hooks b tail (scrut : Anf.atom) cases fail =
   let sv = compile_atom hooks b scrut in
   let slen = string_len_raw b sv in
   let lfail = fresh_label b "ssfail" in
-  let lepi = fresh_label b (if tail then "ssret" else "ssjoin") in
-  let res = fresh_temp b "ss" in
-  let preds = ref [] in
-  let emit_arm arm =
-    let v = compile_aexpr hooks b tail arm in
-    if block_is_open b then begin
-      preds := (open_label b, v) :: !preds;
-      close_block b (Jmp lepi)
+  let join = Join.create b Long (if tail then "ssret" else "ssjoin") "ss" in
+  let emit_arm arm = Join.branch b join (compile_aexpr hooks b tail arm) in
+  let branch lit larm lnext =
+    let lit_len = Int (Int64.of_int (String.length lit)) in
+    let eq_len = emit_cmp b "sslen" Eq Long slen lit_len in
+    if lit = "" then close_block b (Br (eq_len, larm, lnext))
+    else begin
+      let lchk = fresh_label b "sschk" in
+      close_block b (Br (eq_len, lchk, lnext));
+      start_block b lchk;
+      let lit_ptr = static_payload_ptr b "sslit" (string_data b lit) in
+      let equal = emit_call b "sseq" Long {
+        fn = Global "ocamlcc_bulk_equal_bytes"; args = [Long, sv; Long, lit_ptr] } in
+      let matches = emit_cmp b "ssmatch" Ne Long equal unit_const in
+      close_block b (Br (matches, larm, lnext))
     end
   in
-  let rec go = function
-    | [] -> close_block b (Jmp lfail)
-    | [ (lit, arm) ] when fail = None ->
-        ignore lit;
-        let larm = fresh_label b "ssarm" in
-        close_block b (Jmp larm);
-        start_block b larm;
-        emit_arm arm
-    | (lit, arm) :: rest ->
-        let lit_len = String.length lit in
-        let larm = fresh_label b "ssarm" in
-        let lnext = fresh_label b "ssnext" in
-        let eq_len = fresh_temp b "sslen" in
-        emit b (Cmp (Eq, Long, eq_len, slen, Int (Int64.of_int lit_len)));
-        if lit_len = 0 then begin
-          close_block b (Br (eq_len, larm, lnext));
-          start_block b larm;
-          emit_arm arm;
-          start_block b lnext;
-          go rest
-        end
-        else begin
-          let lchk = fresh_label b "sschk" in
-          close_block b (Br (eq_len, lchk, lnext));
-          start_block b lchk;
-          let sym = string_data b lit in
-          let lit_ptr = fresh_temp b "sslit" in
-          emit b (Binop (Add, Long, lit_ptr, Global sym, Int 16L));
-          let lpre = open_label b in
-          let lloop = fresh_label b "ssloop" in
-          let lstep = fresh_label b "ssstep" in
-          let lcmp = fresh_label b "sscmp" in
-          let idx = fresh_temp b "ssi" in
-          let next_idx = fresh_temp b "ssn" in
-          close_block b (Jmp lloop);
-          start_block b lloop;
-          emit b (Phi (Long, idx, [ (lpre, Int 0L); (lstep, next_idx) ]));
-          let done_c = fresh_temp b "ssdone" in
-          emit b (Cmp (Eq, Long, done_c, idx, Int (Int64.of_int lit_len)));
-          close_block b (Br (done_c, larm, lcmp));
-          start_block b lcmp;
-          let pa = fresh_temp b "sspa" in
-          let pb = fresh_temp b "sspb" in
-          let ba = fresh_temp b "ssba" in
-          let bb = fresh_temp b "ssbb" in
-          let eqb = fresh_temp b "sseqb" in
-          emit b (Binop (Add, Long, pa, sv, idx));
-          emit b (Binop (Add, Long, pb, lit_ptr, idx));
-          emit b (Load (Loadub, Long, ba, pa));
-          emit b (Load (Loadub, Long, bb, pb));
-          emit b (Cmp (Eq, Long, eqb, ba, bb));
-          close_block b (Br (eqb, lstep, lnext));
-          start_block b lstep;
-          emit b (Binop (Add, Long, next_idx, idx, Int 1L));
-          close_block b (Jmp lloop);
-          start_block b larm;
-          emit_arm arm;
-          start_block b lnext;
-          go rest
-        end
-  in
-  go cases;
-  (match fail with
-  | Some f ->
-      start_block b lfail;
-      emit_arm f
-  | None -> ());
-  match !preds with
-  | [] -> unit_const
-  | _ ->
-      start_block b lepi;
-      emit b (Phi (Long, res, List.rev !preds));
-      res
+  emit_cases b ~prefix:"ss" ~exhaustive:(Option.is_none fail)
+    ~fallback:lfail ~branch ~emit_arm cases;
+  Option.iter (fun arm -> start_block b lfail; emit_arm arm) fail;
+  Join.finish b join
 
 and staticcatch hooks b tail result_ty id binder_idents body handler =
   let handler_label = fresh_label b "catch" in
   let v, sites =
     with_static_handler b id handler_label (fun () -> compile_aexpr hooks b tail body)
   in
-  let ljoin = fresh_label b "catchjoin" in
-  let res = fresh_temp b "catch" in
-  let preds = ref [] in
-  let merge value =
-    preds := (open_label b, value) :: !preds;
-    close_block b (Jmp ljoin)
-  in
-  if block_is_open b then merge v;
+  let join = Join.create b result_ty "catchjoin" "catch" in
+  Join.branch b join v;
   if sites <> [] then begin
     start_block b handler_label;
     List.iteri
@@ -1569,11 +1161,6 @@ and staticcatch hooks b tail result_ty id binder_idents body handler =
       binder_idents;
     let hv = compile_aexpr hooks b tail handler in
     List.iter (fun bid -> forget_value b bid) binder_idents;
-    if block_is_open b then merge hv
+    Join.branch b join hv
   end;
-  match !preds with
-  | [] -> unit_const
-  | _ ->
-      start_block b ljoin;
-      emit b (Phi (result_ty, res, List.rev !preds));
-      res
+  Join.finish b join

@@ -1,35 +1,64 @@
 (* .mli -> C99 header (.h) and FFI shim (.c) generator. *)
 
-type generated = {
-  header : string;
-  shim_c : string;
-  exported_symbols : string list;
+include Bindgen_interface.Output
+module Field = Bindgen_interface.Field
+open Field
+
+type scalar = Unit | Int | Bool | Char | Float | String | Int32 | Int64 | Nativeint
+
+type scalar_format = {
+  path : Path.t;
+  key : string;
+  slug : string;
+  zero : string;
+  to_ocaml : (string -> string, unit, string) format;
+  from_ocaml : (string -> string, unit, string) format;
 }
+
+let scalar_formats =
+  let format path key slug zero to_ocaml from_ocaml =
+    { path; key; slug; zero; to_ocaml; from_ocaml }
+  in
+  [
+    Unit, format Predef.path_unit "unit" "void" ""
+      "((void)(%s), 1ll)" "((void)(%s))";
+    Int, format Predef.path_int "int" "int64_t" "0"
+      "ocamlcc_shim_tag_int(%s)" "(int64_t)((%s) >> 1)";
+    Bool, format Predef.path_bool "bool" "bool" "false"
+      "((%s) ? 3ll : 1ll)" "(((%s) >> 1) != 0)";
+    Char, format Predef.path_char "char" "uint8_t" "0"
+      "ocamlcc_shim_tag_int((int64_t)(uint8_t)(%s))" "(uint8_t)((%s) >> 1)";
+    Float, format Predef.path_float "float" "double" "0.0"
+      "ocamlcc_alloc_float(%s)" "(*(const double *)(uintptr_t)(%s))";
+    String, format Predef.path_string "string" "cstr" "NULL"
+      "ocamlcc_shim_cstr_to_ocaml(%s)" "ocamlcc_shim_ocaml_to_cstr(%s)";
+    Int32, format Predef.path_int32 "int32" "int32_t" "0"
+      "ocamlcc_alloc_custom(OCAMLCC_CUSTOM_INT32, (uint64_t)(int64_t)(%s))" "(int32_t)(*(const int64_t *)(uintptr_t)(%s))";
+    Int64, format Predef.path_int64 "int64" "int64_t" "0"
+      "ocamlcc_alloc_custom(OCAMLCC_CUSTOM_INT64, (uint64_t)(%s))" "(*(const int64_t *)(uintptr_t)(%s))";
+    Nativeint, format Predef.path_nativeint "nativeint" "intptr_t" "0"
+      "ocamlcc_alloc_custom(OCAMLCC_CUSTOM_NATIVEINT, (uint64_t)(int64_t)(%s))" "(intptr_t)(*(const int64_t *)(uintptr_t)(%s))";
+  ]
+
+let scalar_format scalar = List.assoc scalar scalar_formats
+
+let scalar_of_path path =
+  List.find_map (fun (scalar, format) -> if Path.same path format.path then Some scalar else None)
+    scalar_formats
 
 type bigarray_rank = Fixed of int | Dynamic
 
-type record_field = {
-  rf_name : string;
-  rf_type : c_type;
-}
+type field_storage = Tagged | Float
+type record_layout = Block of field_storage | Unboxed
 
-and record_info = {
+type record_info = {
   ri_cname : string;
-  ri_is_float : bool;
-  ri_is_unboxed : bool;
-  ri_fields : record_field list;
+  ri_layout : record_layout;
+  ri_fields : c_type Field.t list;
 }
 
 and c_type =
-  | CT_unit
-  | CT_int
-  | CT_bool
-  | CT_char
-  | CT_float
-  | CT_string
-  | CT_int32
-  | CT_int64
-  | CT_nativeint
+  | CT_scalar of scalar
   | CT_option of c_type
   | CT_tuple of c_type list
   | CT_record of record_info
@@ -44,20 +73,7 @@ type exported_val = {
   ev_is_fn : bool;
 }
 
-let sanitize_c s =
-  let b = Buffer.create (String.length s) in
-  String.iter
-    (fun c ->
-      if
-        (c >= 'a' && c <= 'z')
-        || (c >= 'A' && c <= 'Z')
-        || (c >= '0' && c <= '9')
-        || c = '_'
-      then Buffer.add_char b c
-      else Buffer.add_char b '_')
-    s;
-  let r = Buffer.contents b in
-  if r = "" then "_" else r
+let sanitize_c = Sys_util.c_identifier
 
 module Names = Set.Make (String)
 
@@ -99,8 +115,6 @@ let record_member_names labels =
   in
   snd (List.fold_left_map allocate used labels)
 
-let read_file = Sys_util.read_file
-
 let bigarray_name = function
   | Fixed n -> "Array" ^ string_of_int n
   | Dynamic -> "Genarray"
@@ -110,15 +124,7 @@ let bigarray_rank_arg = function
   | Dynamic -> -1
 
 let rec type_key = function
-  | CT_unit -> "unit"
-  | CT_int -> "int"
-  | CT_bool -> "bool"
-  | CT_char -> "char"
-  | CT_float -> "float"
-  | CT_string -> "string"
-  | CT_int32 -> "int32"
-  | CT_int64 -> "int64"
-  | CT_nativeint -> "nativeint"
+  | CT_scalar scalar -> (scalar_format scalar).key
   | CT_option t -> "opt_" ^ type_key t
   | CT_tuple ts -> "tup_" ^ String.concat "_" (List.map type_key ts)
   | CT_record r -> "rec_" ^ r.ri_cname
@@ -127,65 +133,38 @@ let rec type_key = function
       Printf.sprintf "%s_%s_%s" (bigarray_name rank) kind layout
 
 let rec c_slug = function
-  | CT_unit -> "void"
-  | CT_int -> "int64_t"
-  | CT_bool -> "bool"
-  | CT_char -> "uint8_t"
-  | CT_float -> "double"
-  | CT_string -> "cstr"
-  | CT_int32 -> "int32_t"
-  | CT_int64 -> "int64_t"
-  | CT_nativeint -> "intptr_t"
+  | CT_scalar scalar -> (scalar_format scalar).slug
   | CT_option t -> "opt_" ^ c_slug t
   | CT_tuple ts -> "tuple_" ^ String.concat "_" (List.map c_slug ts)
   | CT_record r -> r.ri_cname
   | CT_opaque s -> s
   | CT_bigarray _ -> "bigarray_view"
 
-let ensure_t_suffix s =
-  if String.length s >= 2 && String.sub s (String.length s - 2) 2 = "_t" then s
-  else s ^ "_t"
+let ensure_t_suffix s = if String.ends_with ~suffix:"_t" s then s else s ^ "_t"
 
 let c_type_in_struct = function
-  | CT_unit -> "uint8_t"
-  | CT_int -> "int64_t"
-  | CT_bool -> "bool"
-  | CT_char -> "uint8_t"
-  | CT_float -> "double"
-  | CT_string -> "const char *"
-  | CT_int32 -> "int32_t"
-  | CT_int64 -> "int64_t"
-  | CT_nativeint -> "intptr_t"
+  | CT_scalar Unit | CT_scalar Char -> "uint8_t"
+  | CT_scalar String -> "const char *"
   | CT_option t -> ensure_t_suffix ("ocamlcc_opt_" ^ c_slug t)
   | CT_tuple ts -> "ocamlcc_tuple_" ^ String.concat "_" (List.map c_slug ts)
-  | CT_record r -> r.ri_cname
-  | CT_opaque s -> s
   | CT_bigarray _ -> "OcamlccBigarrayView *"
-
-let c_type_param = c_type_in_struct
+  | t -> c_slug t
 
 let c_type_ret = function
-  | CT_unit -> "void"
-  | CT_string -> "char *"
+  | CT_scalar Unit -> "void"
+  | CT_scalar String -> "char *"
   | t -> c_type_in_struct t
 
 let rec needs_free = function
-  | CT_string | CT_opaque _ | CT_bigarray _ -> true
+  | CT_scalar String | CT_opaque _ | CT_bigarray _ -> true
   | CT_option t -> needs_free t
   | CT_tuple ts -> List.exists needs_free ts
   | CT_record r -> List.exists (fun rf -> needs_free rf.rf_type) r.ri_fields
-  | CT_unit | CT_int | CT_bool | CT_char | CT_float
-  | CT_int32 | CT_int64 | CT_nativeint -> false
+  | CT_scalar _ -> false
 
 let zero_expr = function
-  | CT_unit -> ""
-  | CT_int | CT_int64 -> "0"
-  | CT_int32 -> "0"
-  | CT_nativeint -> "0"
-  | CT_bool -> "false"
-  | CT_char -> "0"
-  | CT_float -> "0.0"
-  | CT_string | CT_bigarray _ -> "NULL"
+  | CT_scalar scalar -> (scalar_format scalar).zero
+  | CT_bigarray _ -> "NULL"
   | CT_option _ | CT_tuple _ | CT_record _ | CT_opaque _ -> "{0}"
 
 type header_decl =
@@ -193,6 +172,14 @@ type header_decl =
   | HD_record of record_info
   | HD_option of string * c_type
   | HD_tuple of string * c_type list
+
+let argument_name i = Printf.sprintf "a%d" i
+
+let signature ~mod_prefix ev =
+  let args = List.mapi (fun i t ->
+    c_type_in_struct t ^ " " ^ argument_name i) ev.ev_params in
+  Printf.sprintf "%s %s_%s(%s)" (c_type_ret ev.ev_ret) mod_prefix ev.ev_name
+    (String.concat ", " (args @ ["ocamlcc_error_t *err"]))
 
 let stdlib_type unit_name members =
   List.fold_left (fun path name -> Path.Pdot (path, name))
@@ -251,7 +238,6 @@ let translate_signature ~modname sg env =
   let local_types : (string, c_type) Hashtbl.t = Hashtbl.create 16 in
   let decls_rev = ref [] in
   let seen_header_decls = Hashtbl.create 16 in
-  let seen_types = Hashtbl.create 16 in
   let seen_vals = Hashtbl.create 16 in
   let check_unique tbl kind name =
     if Hashtbl.mem tbl name then
@@ -260,58 +246,38 @@ let translate_signature ~modname sg env =
   in
   let header_decls_rev = ref [] in
   let rec register_decl = function
-    | CT_opaque cname ->
+    | (CT_opaque _ | CT_record _ | CT_option _ | CT_tuple _) as ty ->
+        let cname = c_type_in_struct ty in
         if not (Hashtbl.mem seen_header_decls cname) then begin
+          let declaration = match ty with
+            | CT_opaque _ -> HD_opaque cname
+            | CT_record r ->
+                List.iter (fun field -> register_decl field.rf_type) r.ri_fields;
+                HD_record r
+            | CT_option inner -> register_decl inner; HD_option (cname, inner)
+            | CT_tuple ts -> List.iter register_decl ts; HD_tuple (cname, ts)
+            | _ -> assert false
+          in
           Hashtbl.add seen_header_decls cname ();
-          check_unique seen_types "type" cname;
-          header_decls_rev := HD_opaque cname :: !header_decls_rev
+          header_decls_rev := declaration :: !header_decls_rev
         end
-    | CT_record r ->
-        if not (Hashtbl.mem seen_header_decls r.ri_cname) then begin
-          List.iter (fun rf -> register_decl rf.rf_type) r.ri_fields;
-          Hashtbl.add seen_header_decls r.ri_cname ();
-          check_unique seen_types "type" r.ri_cname;
-          header_decls_rev := HD_record r :: !header_decls_rev
-        end
-    | CT_option inner ->
-        let sname = c_type_in_struct (CT_option inner) in
-        if not (Hashtbl.mem seen_header_decls sname) then begin
-          register_decl inner;
-          Hashtbl.add seen_header_decls sname ();
-          header_decls_rev := HD_option (sname, inner) :: !header_decls_rev
-        end
-    | CT_tuple ts ->
-        let sname = c_type_in_struct (CT_tuple ts) in
-        if not (Hashtbl.mem seen_header_decls sname) then begin
-          List.iter register_decl ts;
-          Hashtbl.add seen_header_decls sname ();
-          header_decls_rev := HD_tuple (sname, ts) :: !header_decls_rev
-        end
-    | CT_unit | CT_int | CT_bool | CT_char | CT_float | CT_bigarray _
-    | CT_string | CT_int32 | CT_int64 | CT_nativeint -> ()
+    | CT_scalar _ | CT_bigarray _ -> ()
   in
   let rec resolve_type ?(seen = []) ?(direct = false) ~ctx ty =
     let ty = Ctype.expand_head env ty in
     match Types.get_desc ty with
     | Types.Tconstr (path, args, _) ->
-        if Path.same path Predef.path_unit && args = [] then CT_unit
-        else if Path.same path Predef.path_int && args = [] then CT_int
-        else if Path.same path Predef.path_bool && args = [] then CT_bool
-        else if Path.same path Predef.path_char && args = [] then CT_char
-        else if Path.same path Predef.path_float && args = [] then CT_float
-        else if Path.same path Predef.path_string && args = [] then CT_string
-        else if Path.same path Predef.path_int32 && args = [] then CT_int32
-        else if Path.same path Predef.path_int64 && args = [] then CT_int64
-        else if Path.same path Predef.path_nativeint && args = [] then CT_nativeint
-        else if Path.same path Predef.path_option then (
+        (match (if args = [] then scalar_of_path path else None) with
+        | Some scalar -> CT_scalar scalar
+        | None when Path.same path Predef.path_option -> (
           match args with
           | [ inner ] ->
               let t = resolve_type ~seen ~ctx inner in
-              if t = CT_unit then
+              if t = CT_scalar Unit then
                 failwith (ctx ^ ": unit option is unsupported in C FFI");
               CT_option t
           | _ -> failwith (ctx ^ ": invalid option type"))
-        else (match bigarray_rank (Env.normalize_type_path None env path) with
+        | None -> (match bigarray_rank (Env.normalize_type_path None env path) with
         | Some rank -> resolve_bigarray ~rank ~direct ~ctx env args
         | None ->
           let pname = Path.name path in
@@ -322,13 +288,13 @@ let translate_signature ~modname sg env =
             | Some ct when args = [] -> ct
             | _ ->
                 failwith
-                  (Printf.sprintf "%s: unsupported type %s" ctx pname)))
+                  (Printf.sprintf "%s: unsupported type %s" ctx pname))))
     | Types.Ttuple fields ->
         let ts =
           List.map
             (fun (_, fty) ->
               let t = resolve_type ~seen ~ctx fty in
-              if t = CT_unit then
+              if t = CT_scalar Unit then
                 failwith (ctx ^ ": unit inside tuple is unsupported in C FFI");
               t)
             fields
@@ -343,38 +309,26 @@ let translate_signature ~modname sg env =
         let desc_str = Format.asprintf "%a" Printtyp.type_expr ty in
         failwith (ctx ^ ": unsupported type expression in C FFI: " ^ desc_str)
   in
-  let rec uncurry_val ty =
-    let ty' = Ctype.expand_head env ty in
-    match Types.get_desc ty' with
-    | Types.Tpoly (inner, _) -> uncurry_val inner
-    | Types.Tarrow (_, arg, ret, _) ->
-        let params, r = uncurry_val ret in
-        (arg :: params, r)
-    | _ -> ([], ty')
-  in
   let vals_rev = ref [] in
-  let slot = ref 0 in
-  List.iter
-    (fun item ->
-      match item with
-      | Types.Sig_type (id, td, _, _) ->
+  Frontend.iter_signature_slots (fun item slot ->
+      match item, slot with
+      | Types.Sig_type (id, td, _, _), _ ->
           let tname = Ident.name id in
           let cname = Printf.sprintf "%s_%s_t" mod_prefix (sanitize_c tname) in
+          let declare ct =
+            Hashtbl.replace local_types tname ct;
+            register_decl ct;
+            decls_rev := ct :: !decls_rev
+          in
           if td.Types.type_params = [] then (
             match td.Types.type_kind with
             | Types.Type_abstract _ when td.Types.type_manifest = None ->
-                let ct = CT_opaque cname in
-                Hashtbl.replace local_types tname ct;
-                register_decl ct;
-                decls_rev := ct :: !decls_rev
+                declare (CT_opaque cname)
             | Types.Type_record (labels, rep) ->
-                let is_float =
-                  match rep with Types.Record_float -> true | _ -> false
-                in
-                let is_unboxed =
-                  match rep with
-                  | Types.Record_unboxed _ -> true
-                  | _ -> false
+                let layout = match rep with
+                  | Types.Record_float -> Block Float
+                  | Types.Record_unboxed _ -> Unboxed
+                  | _ -> Block Tagged
                 in
                 let ctx = "type " ^ tname in
                 let members = record_member_names
@@ -385,52 +339,31 @@ let translate_signature ~modname sg env =
                       { rf_name; rf_type = resolve_type ~seen:[ tname ] ~ctx ld.ld_type })
                     members labels
                 in
-                let ri =
-                  { ri_cname = cname;
-                    ri_is_float = is_float;
-                    ri_is_unboxed = is_unboxed;
-                    ri_fields = rf_fields }
-                in
-                let ct = CT_record ri in
-                Hashtbl.replace local_types tname ct;
-                register_decl ct;
-                decls_rev := ct :: !decls_rev
+                declare (CT_record { ri_cname = cname; ri_layout = layout; ri_fields = rf_fields })
             | _ -> ())
-      | Types.Sig_value (id, vd, _) ->
-          let is_prim =
-            match vd.Types.val_kind with Types.Val_prim _ -> true | _ -> false
+      | Types.Sig_value (id, vd, _), Some cur_slot ->
+          let vname = Ident.name id in
+          let ctx = "val " ^ vname in
+          let raw_params, raw_ret = Frontend.split_function_type env vd.Types.val_type in
+          let params =
+            List.map (fun p -> resolve_type ~direct:true ~ctx p) raw_params
           in
-          if not is_prim then begin
-            let cur_slot = !slot in
-            incr slot;
-            let vname = Ident.name id in
-            let ctx = "val " ^ vname in
-            let raw_params, raw_ret = uncurry_val vd.Types.val_type in
-            let params =
-              List.map (fun p -> resolve_type ~direct:true ~ctx p) raw_params
-            in
-            let params =
-              match params with [ CT_unit ] -> [] | ps -> ps
-            in
-            List.iter register_decl params;
-            let ret = resolve_type ~direct:true ~ctx raw_ret in
-            register_decl ret;
-            let cname = sanitize_c vname in
-            check_unique seen_vals "value" cname;
-            vals_rev :=
-              { ev_name = cname;
-                ev_slot = cur_slot;
-                ev_params = params;
-                ev_ret = ret;
-                ev_is_fn = raw_params <> [] }
-              :: !vals_rev
-          end
-      | Types.Sig_module (_, _, md, _, _) -> (
-          match md.Types.md_type with
-          | Types.Mty_alias _ -> ()
-          | _ -> incr slot)
-      | Types.Sig_typext _ | Types.Sig_class _ -> incr slot
-      | Types.Sig_modtype _ | Types.Sig_class_type _ -> ())
+          let params =
+            match params with [ CT_scalar Unit ] -> [] | ps -> ps
+          in
+          List.iter register_decl params;
+          let ret = resolve_type ~direct:true ~ctx raw_ret in
+          register_decl ret;
+          let cname = sanitize_c vname in
+          check_unique seen_vals "value" cname;
+          vals_rev :=
+            { ev_name = cname;
+              ev_slot = cur_slot;
+              ev_params = params;
+              ev_ret = ret;
+              ev_is_fn = raw_params <> [] }
+            :: !vals_rev
+      | _ -> ())
     sg.Typedtree.sig_type;
   ( mod_prefix,
     List.rev !decls_rev,
@@ -440,16 +373,10 @@ let translate_signature ~modname sg env =
 let emit_free_field ?(indent = "    ") b ptr t =
   let p fmt = Printf.bprintf b fmt in
   match t with
-  | CT_string -> p "%socamlcc_free_string(%s);\n" indent ptr
+  | CT_scalar String -> p "%socamlcc_free_string(%s);\n" indent ptr
   | CT_opaque cname -> p "%s%s_release(%s);\n" indent cname ptr
-  | CT_option inner when needs_free inner ->
-      let sname = c_type_in_struct (CT_option inner) in
-      p "%s%s_free(&(%s));\n" indent sname ptr
-  | CT_tuple ts when List.exists needs_free ts ->
-      let sname = c_type_in_struct (CT_tuple ts) in
-      p "%s%s_free(&(%s));\n" indent sname ptr
-  | CT_record r2 when needs_free (CT_record r2) ->
-      p "%s%s_free(&(%s));\n" indent r2.ri_cname ptr
+  | (CT_option _ | CT_tuple _ | CT_record _) when needs_free t ->
+      p "%s%s_free(&(%s));\n" indent (c_type_in_struct t) ptr
   | _ -> ()
 
 let view_prefix modname = "ocamlcc_" ^ sanitize_c modname ^ "_view_"
@@ -474,6 +401,24 @@ let emit_header ~uses_views ~modname ~mod_prefix header_decls vals =
   p "    free((void *)(uintptr_t)s);\n";
   p "}\n";
   p "#endif\n\n";
+  let emit_guarded_struct sname emit =
+    let guard = "OCAMLCC_DEF_" ^ String.uppercase_ascii sname in
+    p "#ifndef %s\n#define %s\n" guard guard;
+    emit ();
+    p "#endif\n\n"
+  in
+  let emit_inline_free sname emit =
+    p "static inline void %s_free(%s *v) {\n" sname sname;
+    p "    if (v == NULL)\n        return;\n";
+    emit ();
+    p "}\n"
+  in
+  let emit_fields sname fields =
+    p "typedef struct {\n";
+    List.iter (fun field ->
+      p "    %s %s;\n" (c_type_in_struct field.rf_type) field.rf_name) fields;
+    p "} %s;\n" sname
+  in
   List.iter
     (function
       | HD_opaque cname ->
@@ -481,47 +426,25 @@ let emit_header ~uses_views ~modname ~mod_prefix header_decls vals =
           p "void %s_retain(%s h);\n" cname cname;
           p "void %s_release(%s h);\n\n" cname cname
       | HD_record r ->
-          p "typedef struct {\n";
-          List.iter
-            (fun rf -> p "    %s %s;\n" (c_type_in_struct rf.rf_type) rf.rf_name)
-            r.ri_fields;
-          p "} %s;\n" r.ri_cname;
+          emit_fields r.ri_cname r.ri_fields;
           if needs_free (CT_record r) then
             p "void %s_free(%s *v);\n" r.ri_cname r.ri_cname;
           p "\n"
       | HD_option (sname, inner) ->
-          let dg = "OCAMLCC_DEF_" ^ String.uppercase_ascii sname in
-          p "#ifndef %s\n#define %s\n" dg dg;
-          p "typedef struct {\n    bool is_some;\n    %s value;\n} %s;\n"
-            (c_type_in_struct inner) sname;
-          if needs_free (CT_option inner) then begin
-            p "static inline void %s_free(%s *v) {\n" sname sname;
-            p "    if (v == NULL)\n        return;\n";
-            p "    if (v->is_some) {\n";
-            emit_free_field ~indent:"        " b "v->value" inner;
-            p "    }\n";
-            p "}\n"
-          end;
-          p "#endif\n\n"
+          emit_guarded_struct sname (fun () ->
+            p "typedef struct {\n    bool is_some;\n    %s value;\n} %s;\n"
+              (c_type_in_struct inner) sname;
+            if needs_free inner then emit_inline_free sname (fun () ->
+              p "    if (v->is_some) {\n";
+              emit_free_field ~indent:"        " b "v->value" inner;
+              p "    }\n"))
       | HD_tuple (sname, ts) ->
-          let dg = "OCAMLCC_DEF_" ^ String.uppercase_ascii sname in
-          p "#ifndef %s\n#define %s\n" dg dg;
-          p "typedef struct {\n";
-          List.iteri
-            (fun i t -> p "    %s f%d;\n" (c_type_in_struct t) i)
-            ts;
-          p "} %s;\n" sname;
-          if needs_free (CT_tuple ts) then begin
-            p "static inline void %s_free(%s *v) {\n" sname sname;
-            p "    if (v == NULL)\n        return;\n";
-            List.iteri
-              (fun i ft ->
-                if needs_free ft then
-                  emit_free_field b (Printf.sprintf "v->f%d" i) ft)
-              ts;
-            p "}\n"
-          end;
-          p "#endif\n\n")
+          emit_guarded_struct sname (fun () ->
+            let fields = Field.tuple ts in
+            emit_fields sname fields;
+            if List.exists needs_free ts then emit_inline_free sname (fun () ->
+              List.iter (fun field ->
+                emit_free_field b ("v->" ^ field.rf_name) field.rf_type) fields)))
     header_decls;
   p "void %s_init(void);\n\n" mod_prefix;
   if uses_views then begin
@@ -536,17 +459,7 @@ let emit_header ~uses_views ~modname ~mod_prefix header_decls vals =
     p "OcamlccBigarrayView *%sretain(OcamlccBigarrayView *v);\n" prefix;
     p "void %srelease(OcamlccBigarrayView *v);\n\n" prefix
   end;
-  List.iter
-    (fun ev ->
-      let args =
-        List.mapi
-          (fun i t -> Printf.sprintf "%s a%d" (c_type_param t) i)
-          ev.ev_params
-        @ [ "ocamlcc_error_t *err" ]
-      in
-      p "%s %s_%s(%s);\n" (c_type_ret ev.ev_ret) mod_prefix ev.ev_name
-        (String.concat ", " args))
-    vals;
+  List.iter (fun ev -> p "%s;\n" (signature ~mod_prefix ev)) vals;
   p "\n#ifdef __cplusplus\n}\n#endif\n\n#endif /* %s */\n" guard;
   Buffer.contents b
 
@@ -663,93 +576,44 @@ let emit_shim ~uses_views ~modname ~mod_prefix ~header_include decls vals =
           p "    return out;\n";
           p "}\n\n"
       | CT_tuple ts ->
-          List.iter ensure_helpers ts;
-          let ct = c_type_in_struct t in
-          let n = List.length ts in
-          p "OCAMLCC_UNUSED static int64_t shim_to_ocaml_%s(%s v) {\n" k ct;
-          p "    int64_t *blk = (int64_t *)arc_alloc(0u, %du, %du);\n" n (8 * n);
-          List.iteri
-            (fun i ft ->
-              p "    blk[%d] = %s;\n" i
-                (to_ocaml_expr ft (Printf.sprintf "v.f%d" i)))
-            ts;
-          p "    return (int64_t)(uintptr_t)blk;\n";
-          p "}\n\n";
-          p "OCAMLCC_UNUSED static %s shim_from_ocaml_%s(int64_t v) {\n" ct k;
-          p "    %s out;\n" ct;
-          p "    const int64_t *blk = (const int64_t *)(uintptr_t)v;\n";
-          List.iteri
-            (fun i ft ->
-              p "    out.f%d = %s;\n" i
-                (from_ocaml_expr ft (Printf.sprintf "blk[%d]" i)))
-            ts;
-          p "    return out;\n";
-          p "}\n\n"
-      | CT_record r ->
-          List.iter (fun rf -> ensure_helpers rf.rf_type) r.ri_fields;
-          let ct = r.ri_cname in
-          let n = List.length r.ri_fields in
-          p "OCAMLCC_UNUSED static int64_t shim_to_ocaml_%s(%s v) {\n" k ct;
-          if r.ri_is_unboxed then begin
-            let rf = List.hd r.ri_fields in
-            p "    return %s;\n" (to_ocaml_expr rf.rf_type ("v." ^ rf.rf_name))
-          end
-          else if r.ri_is_float then begin
-            p "    double *blk = (double *)arc_alloc(OCAMLCC_TAG_FLOAT_ARRAY, 0u, %du);\n"
-              (8 * n);
-            List.iteri
-              (fun i rf -> p "    blk[%d] = v.%s;\n" i rf.rf_name)
-              r.ri_fields;
-            p "    return (int64_t)(uintptr_t)blk;\n"
-          end
-          else begin
-            p "    int64_t *blk = (int64_t *)arc_alloc(0u, %du, %du);\n" n (8 * n);
-            List.iteri
-              (fun i rf ->
-                p "    blk[%d] = %s;\n" i
-                  (to_ocaml_expr rf.rf_type ("v." ^ rf.rf_name)))
-              r.ri_fields;
-            p "    return (int64_t)(uintptr_t)blk;\n"
-          end;
-          p "}\n\n";
-          p "OCAMLCC_UNUSED static %s shim_from_ocaml_%s(int64_t v) {\n" ct k;
-          p "    %s out;\n" ct;
-          if r.ri_is_unboxed then begin
-            let rf = List.hd r.ri_fields in
-            p "    out.%s = %s;\n" rf.rf_name (from_ocaml_expr rf.rf_type "v")
-          end
-          else if r.ri_is_float then begin
-            p "    const double *blk = (const double *)(uintptr_t)v;\n";
-            List.iteri
-              (fun i rf -> p "    out.%s = blk[%d];\n" rf.rf_name i)
-              r.ri_fields
-          end
-          else begin
-            p "    const int64_t *blk = (const int64_t *)(uintptr_t)v;\n";
-            List.iteri
-              (fun i rf ->
-                p "    out.%s = %s;\n" rf.rf_name
-                  (from_ocaml_expr rf.rf_type (Printf.sprintf "blk[%d]" i)))
-              r.ri_fields
-          end;
-          p "    return out;\n";
-          p "}\n\n"
+          emit_fields k (c_type_in_struct t) (Block Tagged) (Field.tuple ts)
+      | CT_record r -> emit_fields k r.ri_cname r.ri_layout r.ri_fields
       | _ -> ()
     end
+  and emit_fields key cname layout fields =
+    List.iter (fun field -> ensure_helpers field.rf_type) fields;
+    let count = List.length fields in
+    p "OCAMLCC_UNUSED static int64_t shim_to_ocaml_%s(%s v) {\n" key cname;
+    (match layout with
+    | Unboxed ->
+        let field = List.hd fields in
+        p "    return %s;\n" (to_ocaml_expr field.rf_type ("v." ^ field.rf_name))
+    | Block storage ->
+        (match storage with
+        | Float -> p "    double *blk = (double *)arc_alloc(OCAMLCC_TAG_FLOAT_ARRAY, 0u, %du);\n" (8 * count)
+        | Tagged -> p "    int64_t *blk = (int64_t *)arc_alloc(0u, %du, %du);\n" count (8 * count));
+        List.iteri (fun i field ->
+          let value = "v." ^ field.rf_name in
+          let value = if storage = Tagged then to_ocaml_expr field.rf_type value else value in
+          p "    blk[%d] = %s;\n" i value) fields;
+        p "    return (int64_t)(uintptr_t)blk;\n");
+    p "}\n\nOCAMLCC_UNUSED static %s shim_from_ocaml_%s(int64_t v) {\n" cname key;
+    p "    %s out;\n" cname;
+    (match layout with
+    | Unboxed ->
+        let field = List.hd fields in
+        p "    out.%s = %s;\n" field.rf_name (from_ocaml_expr field.rf_type "v")
+    | Block storage ->
+        let field_type = match storage with Tagged -> "int64_t" | Float -> "double" in
+        p "    const %s *blk = (const %s *)(uintptr_t)v;\n" field_type field_type;
+        List.iteri (fun i field ->
+          let value = Printf.sprintf "blk[%d]" i in
+          let value = if storage = Tagged then from_ocaml_expr field.rf_type value else value in
+          p "    out.%s = %s;\n" field.rf_name value) fields);
+    p "    return out;\n}\n\n"
   and to_ocaml_expr t expr =
     match t with
-    | CT_unit -> Printf.sprintf "((void)(%s), 1ll)" expr
-    | CT_int -> Printf.sprintf "ocamlcc_shim_tag_int(%s)" expr
-    | CT_bool -> Printf.sprintf "((%s) ? 3ll : 1ll)" expr
-    | CT_char -> Printf.sprintf "ocamlcc_shim_tag_int((int64_t)(uint8_t)(%s))" expr
-    | CT_float -> Printf.sprintf "ocamlcc_alloc_float(%s)" expr
-    | CT_string -> Printf.sprintf "ocamlcc_shim_cstr_to_ocaml(%s)" expr
-    | CT_int32 ->
-        Printf.sprintf "ocamlcc_alloc_custom(OCAMLCC_CUSTOM_INT32, (uint64_t)(int64_t)(%s))" expr
-    | CT_int64 ->
-        Printf.sprintf "ocamlcc_alloc_custom(OCAMLCC_CUSTOM_INT64, (uint64_t)(%s))" expr
-    | CT_nativeint ->
-        Printf.sprintf "ocamlcc_alloc_custom(OCAMLCC_CUSTOM_NATIVEINT, (uint64_t)(int64_t)(%s))" expr
+    | CT_scalar scalar -> Printf.sprintf (scalar_format scalar).to_ocaml expr
     | CT_bigarray _ -> Printf.sprintf "ocamlcc_bigarray_view_to_value(%s)" expr
     | CT_opaque _ ->
         Printf.sprintf "(arc_retain_val((%s).raw), (%s).raw)" expr expr
@@ -757,15 +621,7 @@ let emit_shim ~uses_views ~modname ~mod_prefix ~header_include decls vals =
         Printf.sprintf "shim_to_ocaml_%s(%s)" (type_key t) expr
   and from_ocaml_expr t expr =
     match t with
-    | CT_unit -> Printf.sprintf "((void)(%s))" expr
-    | CT_int -> Printf.sprintf "(int64_t)((%s) >> 1)" expr
-    | CT_bool -> Printf.sprintf "(((%s) >> 1) != 0)" expr
-    | CT_char -> Printf.sprintf "(uint8_t)((%s) >> 1)" expr
-    | CT_float -> Printf.sprintf "(*(const double *)(uintptr_t)(%s))" expr
-    | CT_string -> Printf.sprintf "ocamlcc_shim_ocaml_to_cstr(%s)" expr
-    | CT_int32 -> Printf.sprintf "(int32_t)(*(const int64_t *)(uintptr_t)(%s))" expr
-    | CT_int64 -> Printf.sprintf "(*(const int64_t *)(uintptr_t)(%s))" expr
-    | CT_nativeint -> Printf.sprintf "(intptr_t)(*(const int64_t *)(uintptr_t)(%s))" expr
+    | CT_scalar scalar -> Printf.sprintf (scalar_format scalar).from_ocaml expr
     | CT_bigarray _ -> Printf.sprintf "ocamlcc_bigarray_view_acquire(%s)" expr
     | CT_opaque cname ->
         Printf.sprintf "(arc_retain_val(%s), (%s){ .raw = (%s) })" expr cname expr
@@ -790,16 +646,13 @@ let emit_shim ~uses_views ~modname ~mod_prefix ~header_include decls vals =
   List.iter
     (function
       | CT_opaque cname ->
-          p "void %s_retain(%s h) {\n" cname cname;
-          p "    int _entered = arc_mutator_enter();\n";
-          p "    arc_retain_val(h.raw);\n";
-          p "    arc_mutator_leave(_entered);\n";
-          p "}\n";
-          p "void %s_release(%s h) {\n" cname cname;
-          p "    int _entered = arc_mutator_enter();\n";
-          p "    arc_release_val(h.raw);\n";
-          p "    arc_mutator_leave(_entered);\n";
-          p "}\n\n"
+          List.iter (fun action ->
+            p "void %s_%s(%s h) {\n" cname action cname;
+            p "    int _entered = arc_mutator_enter();\n";
+            p "    arc_%s_val(h.raw);\n" action;
+            p "    arc_mutator_leave(_entered);\n";
+            p "}\n") ["retain"; "release"];
+          p "\n"
       | CT_record r when needs_free (CT_record r) ->
           p "void %s_free(%s *v) {\n" r.ri_cname r.ri_cname;
           p "    if (v == NULL)\n        return;\n";
@@ -813,19 +666,12 @@ let emit_shim ~uses_views ~modname ~mod_prefix ~header_include decls vals =
     decls;
   List.iter
     (fun ev ->
-      let args =
-        List.mapi
-          (fun i t -> Printf.sprintf "%s a%d" (c_type_param t) i)
-          ev.ev_params
-        @ [ "ocamlcc_error_t *err" ]
-      in
-      p "%s %s_%s(%s) {\n" (c_type_ret ev.ev_ret) mod_prefix ev.ev_name
-        (String.concat ", " args);
+      p "%s {\n" (signature ~mod_prefix ev);
       p "    int _entered = arc_mutator_enter();\n";
       let return_error () =
         p "        arc_mutator_leave(_entered);\n";
         match ev.ev_ret with
-        | CT_unit -> p "        return;\n"
+        | CT_scalar Unit -> p "        return;\n"
         | t -> p "        return (%s)%s;\n" (c_type_ret t) (zero_expr t)
       in
       p "    if (ocamlcc_global_%s == 0 || ocamlcc_global_%s == -2) {\n" mod_sym mod_sym;
@@ -838,7 +684,7 @@ let emit_shim ~uses_views ~modname ~mod_prefix ~header_include decls vals =
       p "    const int64_t *mod = (const int64_t *)(uintptr_t)ocamlcc_global_%s;\n"
         mod_sym;
       List.iteri (fun i -> function
-        | CT_int ->
+        | CT_scalar Int ->
             p "    if (!ocamlcc_shim_int_fits(a%d)) {\n" i;
             p "        if (err != NULL) {\n";
             p "            err->code = 1;\n";
@@ -872,39 +718,25 @@ let emit_shim ~uses_views ~modname ~mod_prefix ~header_include decls vals =
         p "    int64_t res = mod[%d];\n" ev.ev_slot;
         p "    ocamlcc_shim_clear_err(err);\n";
         (match ev.ev_ret with
-        | CT_unit ->
+        | CT_scalar Unit ->
             p "    (void)res;\n";
             p "    arc_mutator_leave(_entered);\n"
         | t -> emit_result t)
       end
       else begin
         let clos_expr = Printf.sprintf "mod[%d]" ev.ev_slot in
+        let args = List.mapi (fun i t -> to_ocaml_expr t (argument_name i)) ev.ev_params in
         let call_expr =
-          match ev.ev_params with
+          match args with
           | [] -> Printf.sprintf "ocamlcc_apply1(%s, 1ll)" clos_expr
-          | [ a0 ] ->
-              Printf.sprintf "ocamlcc_apply1(%s, %s)" clos_expr
-                (to_ocaml_expr a0 "a0")
-          | [ a0; a1 ] ->
-              Printf.sprintf "ocamlcc_apply2(%s, %s, %s)" clos_expr
-                (to_ocaml_expr a0 "a0") (to_ocaml_expr a1 "a1")
-          | [ a0; a1; a2 ] ->
-              Printf.sprintf "ocamlcc_apply3(%s, %s, %s, %s)" clos_expr
-                (to_ocaml_expr a0 "a0") (to_ocaml_expr a1 "a1")
-                (to_ocaml_expr a2 "a2")
-          | [ a0; a1; a2; a3 ] ->
-              Printf.sprintf "ocamlcc_apply4(%s, %s, %s, %s, %s)" clos_expr
-                (to_ocaml_expr a0 "a0") (to_ocaml_expr a1 "a1")
-                (to_ocaml_expr a2 "a2") (to_ocaml_expr a3 "a3")
-          | ps ->
-              let n = List.length ps in
-              p "    int64_t argv[%d];\n" n;
-              List.iteri
-                (fun i t ->
-                  p "    argv[%d] = %s;\n" i
-                    (to_ocaml_expr t (Printf.sprintf "a%d" i)))
-                ps;
-              Printf.sprintf "ocamlcc_apply_n(%s, %d, argv)" clos_expr n
+          | args ->
+              let n = List.length args in
+              if n <= 4 then Printf.sprintf "ocamlcc_apply%d(%s, %s)" n clos_expr (String.concat ", " args)
+              else begin
+                p "    int64_t argv[%d];\n" n;
+                List.iteri (fun i expr -> p "    argv[%d] = %s;\n" i expr) args;
+                Printf.sprintf "ocamlcc_apply_n(%s, %d, argv)" clos_expr n
+              end
         in
         p "    int64_t res = %s;\n" call_expr;
         p "    if (ocamlcc_shim_check_exn(err)) {\n";
@@ -912,7 +744,7 @@ let emit_shim ~uses_views ~modname ~mod_prefix ~header_include decls vals =
         p "    }\n";
         p "    ocamlcc_shim_clear_err(err);\n";
         match ev.ev_ret with
-        | CT_unit ->
+        | CT_scalar Unit ->
             p "    arc_release_val(res);\n";
             p "    arc_mutator_leave(_entered);\n"
         | CT_opaque cname ->
@@ -927,57 +759,48 @@ let emit_shim ~uses_views ~modname ~mod_prefix ~header_include decls vals =
 
 let generate ?ast ?(include_dirs = []) ?(nopervasives = false) ?(nostdlib = false)
     ?header_include ~filename ~modname source : (generated, string) result =
-  match
-    Frontend.with_typed_interface ?ast ~include_dirs ~nopervasives ~nostdlib ~filename
-      source (fun sg env ->
-        try
-          let mod_prefix, decls, header_decls, vals =
-            translate_signature ~modname sg env
-          in
-          let hdr_inc =
-            match header_include with
-            | Some h -> h
-            | None -> mod_prefix ^ ".h"
-          in
-          let uses_views = List.exists (fun v -> is_bigarray v.ev_ret || List.exists is_bigarray v.ev_params) vals in
-          let header =
-            emit_header ~uses_views ~modname ~mod_prefix header_decls vals
-          in
-          let shim_c =
-            emit_shim ~uses_views ~modname ~mod_prefix ~header_include:hdr_inc decls vals
-          in
-          let decl_syms =
-            List.concat_map
-              (function
-                | CT_opaque cname -> [ cname ^ "_retain"; cname ^ "_release" ]
-                | CT_record r when needs_free (CT_record r) ->
-                    [ r.ri_cname ^ "_free" ]
-                | _ -> [])
-              decls
-          in
-          let val_syms =
-            List.map (fun ev -> mod_prefix ^ "_" ^ ev.ev_name) vals
-          in
-          let view_syms =
-            if uses_views then
-              List.map ((^) (view_prefix modname)) ["import"; "info"; "retain"; "release"]
-            else []
-          in
-          let exported_symbols = (mod_prefix ^ "_init") :: (decl_syms @ val_syms @ view_syms) in
-          Ok { header; shim_c; exported_symbols }
-        with Failure msg -> Error msg)
-  with
-  | Error { msg } -> Error msg
-  | Ok r -> r
+  Bindgen_interface.translate ?ast ~include_dirs ~nopervasives ~nostdlib
+    ~filename source (fun sg env ->
+    let mod_prefix, decls, header_decls, vals =
+      translate_signature ~modname sg env
+    in
+    let hdr_inc =
+      match header_include with
+      | Some h -> h
+      | None -> mod_prefix ^ ".h"
+    in
+    let uses_views = List.exists (fun v -> is_bigarray v.ev_ret || List.exists is_bigarray v.ev_params) vals in
+    let header =
+      emit_header ~uses_views ~modname ~mod_prefix header_decls vals
+    in
+    let shim_c =
+      emit_shim ~uses_views ~modname ~mod_prefix ~header_include:hdr_inc decls vals
+    in
+    let decl_syms =
+      List.concat_map
+        (function
+          | CT_opaque cname -> [ cname ^ "_retain"; cname ^ "_release" ]
+          | CT_record r when needs_free (CT_record r) ->
+              [ r.ri_cname ^ "_free" ]
+          | _ -> [])
+        decls
+    in
+    let val_syms =
+      List.map (fun ev -> mod_prefix ^ "_" ^ ev.ev_name) vals
+    in
+    let view_syms =
+      if uses_views then
+        List.map ((^) (view_prefix modname)) ["import"; "info"; "retain"; "release"]
+      else []
+    in
+    let exported_symbols = (mod_prefix ^ "_init") :: (decl_syms @ val_syms @ view_syms) in
+    Ok { header; shim_c; exported_symbols })
 
 let generate_file ?ast ?(include_dirs = []) ?(nopervasives = false)
     ?(nostdlib = false) ?header_include ~filename ~modname () :
     (generated, string) result =
-  match (if Option.is_some ast then "" else read_file filename) with
-  | exception Sys_error msg -> Error msg
-  | source ->
-      generate ?ast ~include_dirs ~nopervasives ~nostdlib ?header_include ~filename
-        ~modname source
+  Bindgen_interface.from_file ~ast ~filename
+    (generate ?ast ~include_dirs ~nopervasives ~nostdlib ?header_include ~filename ~modname)
 
 type headers = { shim_files : string list; symbols : string list }
 

@@ -1,9 +1,5 @@
-type t = { root : string; manifest : Ocpkg_format.manifest }
-type path_package = {
-  path_pkg_name : Ocpkg_format.Package_name.t;
-  path_root : string;
-  path_manifest : Ocpkg_format.manifest;
-}
+include module type of struct include Pkg_build_types.Project end
+
 module Catalog : sig
   type t
 end

@@ -6,7 +6,7 @@ tags: [build, ninja, ocamlopt, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-03T01:41:27Z
+  at: 2026-12-03T11:52:42Z
 sources:
   - id: build-ninja
     resource: ../build.ninja
@@ -33,11 +33,23 @@ The top-level `build.ninja` drives the build.[^build-ninja]
 | `build/<name>` | `occ compile x.ml -o x.ssa` → `qbe x.ssa > x.s` → `cc x.s libocamlstdlib.a libocamlrt.a`. |
 | `build/asan/<name>` | ASan + UBSan (`-fsanitize=address,undefined -fno-sanitize-recover=all`) runtime `build/asan/rt/libocamlrt.a` linked with compiled examples. |
 
-`tools/host-ninja.py` uses `ocamldep` to generate `host.ninja`. Ninja
-regenerates the included graph when a source or directory changes and
-preserves its timestamp when the graph stays identical. The same scan emits
+`tools/host-ninja.py` uses `ocamldep` to generate the OCaml edges in
+`host.ninja`. The generator also enumerates QBE objects, the native runtime
+variants, and example targets from their source lists. Native and sanitizer
+fixtures share the output comparison rule. ThreadSanitizer captures both
+output streams. Ninja regenerates the
+included graph when its inputs change and preserves its timestamp when the
+graph stays identical. The same scan emits
 the compiler source order for the [self-hosting bootstrap](/concepts/self-hosting.md#bootstrap-artifacts-and-verification).
 Host objects and test executables live under `build/host/`.
+
+AddressSanitizer and ThreadSanitizer both track `fiber.h` when building
+`closure.c`.
+
+`Target` shares resource lookup between installed toolchains and source
+checkouts. Host detection and explicit target aliases use the same table of
+QBE targets, operating systems, and architectures. The build driver and
+package tool share executable discovery and sorted artifact enumeration.
 
 `ninja smoke` builds and runs `build/hello`. `ninja test` runs the host
 OCaml suites, native examples, and `ocpkg` integration tests. Use
@@ -130,20 +142,55 @@ Each unit's generated `ocamlcc_init_<Mod>` first calls `ocamlcc_init_try_enter` 
 
 # Driver modules
 
+The unit compiler uses one cache lookup and copy path for interfaces and
+implementations. Its implementation steps also publish assembly and the
+compiled export summary. Package group compilation and in-process package
+cache hits publish their interface paths and loaded export facts through the
+same update.
+Both build entry points select the prepared PPX tree by the input path and
+use the same helper to publish the resulting CMI under the output prefix.
+The driver and package manager share source-built stdlib archive assembly
+and C shim object naming. Each supplies its existing execution policy for
+the native compilation tasks.
+
+`Driver_config` declares the options and defaults re-exported by `Driver`.
+The CLI parser fills that record directly. `Native_build_types` declares
+the requests re-exported by the linker and runtime builder.
+The driver uses one object-cache
+path for assembly and C, with a header
+scan for C cache keys. `Interface_cache` traverses imported CMI files for
+both build entry points. Each caller supplies the lookup rules and sidecars
+its compilation mode uses.
+
+`Linker` runs QBE for compiler units, the source-built stdlib, and package
+objects. The driver can use embedded QBE or an external executable. Package
+assembly uses its resolved external QBE. Package and stdlib archives share
+the command for updating members.
+
 `Target` resolves host and cross targets, toolchain commands, resource paths,
 and the shared cache root (`Target.cache_dir`: `--cache-dir` → `$OCC_CACHE`
 → `$OCPKG_CACHE` → `$XDG_CACHE_HOME/ocpkg` → `~/.cache/ocpkg`). `Build_mode`
 defines `Release` (`-O2`, full optimization, default) and `Debug` (`-O0 -g`,
 skipping speculative inlining and bounds-check elision) plus optional DWARF
 source-line emission (`-g`/`-g0`). `Build_cache` and `Sha256` live in
-`ocamlcc.cmxa` (with `Unix.lockf` in `bootstrap/unix`) so both `occ` and
-`ocpkg` reuse lock-protected content-addressed caching without linking
-`Digest_index`'s host C stub into the bootstrap compiler. `Dep_graph` scans
+`ocamlcc.cmxa`. Both `occ` and `ocpkg` reuse lock-protected content-addressed
+caching, using the ARC Unix port during bootstrap, without linking
+`Digest_index`'s host C stub into the bootstrap compiler. The build cache,
+stat index, and package locks use the same file-lock helper. `Build_cache`
+owns the lock, digest, and data paths for an entry. Native object builds,
+package entry objects, and PPX driver and AST caches use its single-file
+publication helper. Temporary build
+directories share a cleanup helper. Package unit, archive, and binding
+cache keys share the sorted dependency-digest fields. `Dep_graph` scans
 source dependencies and returns either a flattened topological step list
 (`plan_build_order`) or the SCC-condensed dependency DAG (`plan_build_dag`)
 for parallel unit scheduling, restoring the caller's compiler-libs dependency
-state after each scan. `Linker` owns native compilation commands, final archive
-and linker arguments, symbol visibility, and XCFramework packaging.
+state after each scan. `Digraph` supplies the Tarjan traversal for both
+module dependencies and mutual tail-call groups. Its ready queue releases
+dependents on completion and serves both the build planner and the package
+scheduler. The planner breaks ties by input order. `Linker` owns native
+compilation commands, final archive and linker arguments, symbol visibility,
+and XCFramework packaging.
 `Build_units` compiles the ordered interfaces and implementations with
 per-unit `<cache>/occ-unit` caching (keeping executable startup
 `ocamlcc_entry.s` separate from module assemblies so module artifacts remain
@@ -172,6 +219,7 @@ the prebuilt archive and the compiled-from-source path.
 
 `Sys_util` owns binary file IO, temporary file publication, directory
 operations, and direct subprocess invocation for the compiler CLI and driver.
+`occ` and `ocpkg` share the helpers for resolving output and workspace paths.
 `write_if_changed` keeps an identical file in place and uses a same-directory
 rename for new contents. Export summaries use the shared atomic writer.
 

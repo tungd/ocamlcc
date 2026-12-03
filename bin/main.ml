@@ -8,6 +8,8 @@
      occ bindgen [flags] <file.mli> [-o <out.h>] [--shim <out.c>]  emit C header + shim
      occ dump-lambda [flags] <file.ml>                 print the Lambda IR *)
 
+open Sys_util.Result_syntax
+
 let usage =
   "usage: occ build [--target t] [--shared|--static|--exe|-c|-S] \
    [--debug|--release] [-g] [-I dir] [--nostdlib] [--nopervasives] [--no-main] \
@@ -26,10 +28,8 @@ let usage =
    \       occ dump-lambda [-I dir] [--nostdlib] [--nopervasives] <file.ml>"
 
 type cli_opts = {
-  include_dirs : string list;
+  driver : Driver.config;
   open_modules : string list;
-  nostdlib : bool;
-  nopervasives : bool;
   no_alias_deps : bool;
   nolabels : bool;
   emit_cmi : bool;
@@ -37,39 +37,14 @@ type cli_opts = {
   cmi_prefix : string option;
   is_mod : bool;
   shim_out : string option;
-  out : string option;
-  inputs : string list;
-  target : string option;
-  kind : Driver.output_kind option;
-  no_main : bool;
-  emit_header : string option;
-  qbe_path : string option;
-  cc_path : string option;
-  ar_path : string option;
-  sysroot : string option;
-  runtime_dir : string option;
-  runtime_objects_dir : string option;
-  inline_single_thread_rc : bool;
-  stdlib_dir : string option;
-  work_dir : string option;
-  mode : Build_mode.t;
   debug_info : bool option;
-  cache_dir : string option;
-  no_cache : bool;
-  extra_cflags : string list;
-  extra_ldflags : string list;
-  verbose : bool;
-  ppx : Ppx.spec list;
-  dump_source : bool;
   embedded : bool;
   generated_header : string option;
 }
 
 let default_opts =
-  { include_dirs = [];
+  { driver = Driver.default_config ();
     open_modules = [];
-    nostdlib = false;
-    nopervasives = false;
     no_alias_deps = false;
     nolabels = false;
     emit_cmi = false;
@@ -77,55 +52,36 @@ let default_opts =
     cmi_prefix = None;
     is_mod = false;
     shim_out = None;
-    out = None;
-    inputs = [];
-    target = None;
-    kind = None;
-    no_main = false;
-    emit_header = None;
-    qbe_path = None;
-    cc_path = None;
-    ar_path = None;
-    sysroot = None;
-    runtime_dir = None;
-    runtime_objects_dir = None;
-    inline_single_thread_rc = false;
-    stdlib_dir = None;
-    work_dir = None;
-    mode = Build_mode.Release;
     debug_info = None;
-    cache_dir = None;
-    no_cache = false;
-    extra_cflags = [];
-    extra_ldflags = [];
-    verbose = false;
-    ppx = [];
-    dump_source = false;
     embedded = false;
     generated_header = None }
 
 let parse_opts args =
-  let rec go opts = function
+  let rec go opts args =
+    let driver = opts.driver in
+    let go_driver driver rest = go { opts with driver } rest in
+    match args with
     | [] ->
-        Ok
-          { opts with
-            include_dirs = List.rev opts.include_dirs;
-            open_modules = List.rev opts.open_modules;
-            inputs = List.rev opts.inputs;
-            ppx = List.rev opts.ppx;
-            extra_cflags = List.rev opts.extra_cflags;
-            extra_ldflags = List.rev opts.extra_ldflags }
+        let driver =
+          { driver with
+            include_dirs = List.rev driver.include_dirs;
+            inputs = List.rev driver.inputs;
+            ppx = List.rev driver.ppx;
+            extra_cflags = List.rev driver.extra_cflags;
+            extra_ldflags = List.rev driver.extra_ldflags }
+        in
+        Ok { opts with driver; open_modules = List.rev opts.open_modules }
     | "-I" :: dir :: rest ->
-        go { opts with include_dirs = dir :: opts.include_dirs } rest
+        go_driver { driver with include_dirs = dir :: driver.include_dirs } rest
     | ("-open" | "--open") :: m :: rest ->
         go { opts with open_modules = m :: opts.open_modules } rest
     | ("-ppx" | "--ppx") :: cmd :: rest ->
         (match Ppx.parse_command cmd with
-        | Ok spec -> go { opts with ppx = spec :: opts.ppx } rest
+        | Ok spec -> go_driver { driver with ppx = spec :: driver.ppx } rest
         | Error _ as error -> error)
-    | ("-dsource" | "--dsource") :: rest -> go { opts with dump_source = true } rest
-    | "--nostdlib" :: rest -> go { opts with nostdlib = true } rest
-    | "--nopervasives" :: rest -> go { opts with nopervasives = true } rest
+    | ("-dsource" | "--dsource") :: rest -> go_driver { driver with dump_source = true } rest
+    | "--nostdlib" :: rest -> go_driver { driver with nostdlib = true } rest
+    | "--nopervasives" :: rest -> go_driver { driver with nopervasives = true } rest
     | "--no-alias-deps" :: rest -> go { opts with no_alias_deps = true } rest
     | "--nolabels" :: rest -> go { opts with nolabels = true } rest
     | "--emit-opt" :: rest -> go { opts with emit_opt = true } rest
@@ -137,53 +93,50 @@ let parse_opts args =
     | "--embedded" :: rest -> go { opts with embedded = true } rest
     | "--generated-header" :: path :: rest ->
         go { opts with generated_header = Some path } rest
-    | "--target" :: t :: rest -> go { opts with target = Some t } rest
+    | "--target" :: t :: rest -> go_driver { driver with target = Some t } rest
     | "--shared" :: rest ->
-        go { opts with kind = Some Driver.Kind_shared } rest
+        go_driver { driver with kind = Some Driver.Kind_shared } rest
     | "--static" :: rest ->
-        go { opts with kind = Some Driver.Kind_static } rest
-    | "--exe" :: rest -> go { opts with kind = Some Driver.Kind_exe } rest
-    | "-c" :: rest -> go { opts with kind = Some Driver.Kind_obj } rest
+        go_driver { driver with kind = Some Driver.Kind_static } rest
+    | "--exe" :: rest -> go_driver { driver with kind = Some Driver.Kind_exe } rest
+    | "-c" :: rest -> go_driver { driver with kind = Some Driver.Kind_obj } rest
     | ("-S" | "--emit-asm") :: rest ->
-        go { opts with kind = Some Driver.Kind_asm } rest
-    | "--no-main" :: rest -> go { opts with no_main = true } rest
+        go_driver { driver with kind = Some Driver.Kind_asm } rest
+    | "--no-main" :: rest -> go_driver { driver with no_main = true } rest
     | "--emit-header" :: p :: rest ->
-        go { opts with emit_header = Some p } rest
-    | "--qbe" :: p :: rest -> go { opts with qbe_path = Some p } rest
-    | "--cc" :: p :: rest -> go { opts with cc_path = Some p } rest
-    | "--ar" :: p :: rest -> go { opts with ar_path = Some p } rest
-    | "--sysroot" :: p :: rest -> go { opts with sysroot = Some p } rest
+        go_driver { driver with emit_header = Some p } rest
+    | "--qbe" :: p :: rest -> go_driver { driver with qbe_path = Some p } rest
+    | "--cc" :: p :: rest -> go_driver { driver with cc_path = Some p } rest
+    | "--ar" :: p :: rest -> go_driver { driver with ar_path = Some p } rest
+    | "--sysroot" :: p :: rest -> go_driver { driver with sysroot = Some p } rest
     | "--runtime-dir" :: p :: rest ->
-        go { opts with runtime_dir = Some p } rest
+        go_driver { driver with runtime_dir = Some p } rest
     | ("--single-thread-rc" | "--inline-single-thread-rc") :: rest ->
-        go { opts with inline_single_thread_rc = true } rest
+        go_driver { driver with inline_single_thread_rc = true } rest
     | "--runtime-objects-dir" :: p :: rest ->
-        go { opts with runtime_objects_dir = Some p } rest
+        go_driver { driver with prebuilt_rt_dir = Some p } rest
     | "--stdlib-dir" :: p :: rest ->
-        go { opts with stdlib_dir = Some p } rest
-    | "--work-dir" :: p :: rest -> go { opts with work_dir = Some p } rest
-    | ("--debug" | "-O0") :: rest -> go { opts with mode = Build_mode.Debug } rest
-    | ("--release" | "-O2") :: rest -> go { opts with mode = Build_mode.Release } rest
+        go_driver { driver with prebuilt_stdlib_dir = Some p } rest
+    | "--work-dir" :: p :: rest -> go_driver { driver with work_dir = Some p } rest
+    | ("--debug" | "-O0") :: rest -> go_driver { driver with mode = Build_mode.Debug } rest
+    | ("--release" | "-O2") :: rest -> go_driver { driver with mode = Build_mode.Release } rest
     | "-g" :: rest -> go { opts with debug_info = Some true } rest
     | "-g0" :: rest -> go { opts with debug_info = Some false } rest
-    | "--cache-dir" :: p :: rest -> go { opts with cache_dir = Some p } rest
-    | "--no-cache" :: rest -> go { opts with no_cache = true } rest
+    | "--cache-dir" :: p :: rest -> go_driver { driver with cache_dir = Some p } rest
+    | "--no-cache" :: rest -> go_driver { driver with no_cache = true } rest
     | "--cflags" :: f :: rest ->
-        go { opts with extra_cflags = f :: opts.extra_cflags } rest
+        go_driver { driver with extra_cflags = f :: driver.extra_cflags } rest
     | "--ldflags" :: f :: rest ->
-        go { opts with extra_ldflags = f :: opts.extra_ldflags } rest
-    | ("-v" | "--verbose") :: rest -> go { opts with verbose = true } rest
-    | "-o" :: path :: rest -> go { opts with out = Some path } rest
+        go_driver { driver with extra_ldflags = f :: driver.extra_ldflags } rest
+    | ("-v" | "--verbose") :: rest -> go_driver { driver with verbose = true } rest
+    | "-o" :: path :: rest -> go_driver { driver with output = Some path } rest
     | arg :: _ when String.length arg > 0 && arg.[0] = '-' ->
         Error (Printf.sprintf "unknown flag: %s" arg)
-    | file :: rest -> go { opts with inputs = file :: opts.inputs } rest
+    | file :: rest -> go_driver { driver with inputs = file :: driver.inputs } rest
   in
   go default_opts args
 
-let resolve_debug_info opts =
-  match opts.debug_info with
-  | Some b -> b
-  | None -> opts.mode = Build_mode.Debug
+let resolve_debug_info opts = Build_mode.debug_info opts.driver.mode opts.debug_info
 
 let write_out out ssa =
   match out with
@@ -191,314 +144,183 @@ let write_out out ssa =
   | None -> print_string ssa
 
 let single_input opts =
-  match opts.inputs with
+  match opts.driver.inputs with
   | [ f ] -> Some f
   | _ -> None
 
-let prepare_source opts parse print filename =
-  if opts.ppx = [] && not opts.dump_source then Ok None
-  else
-    Result.map (fun ast ->
-      if opts.dump_source then Format.eprintf "%a@." print ast;
-      Some ast) (parse ~specs:opts.ppx ~filename)
+let usage_error () =
+  prerr_endline usage;
+  2
+
+let command_error message =
+  prerr_endline ("occ: error: " ^ message);
+  2
+
+let command_status = function
+  | Ok _ -> 0
+  | Error message -> command_error message
+
+let with_input opts use =
+  match single_input opts with
+  | Some file -> command_status (use file)
+  | None -> usage_error ()
+
+let with_output_error write =
+  try write (); Ok () with Sys_error message -> Error message
+
+let cmi_prefix opts source =
+  match opts.cmi_prefix with
+  | Some _ as prefix -> prefix
+  | None when opts.emit_cmi -> Some (Filename.remove_extension source)
+  | None -> None
+
+let compile_request opts ~filename ~modname =
+  { (Pipeline.Request.create ~filename ~modname) with
+    include_dirs = opts.driver.include_dirs; open_modules = opts.open_modules;
+    nopervasives = opts.driver.nopervasives; nostdlib = opts.driver.nostdlib;
+    no_alias_deps = opts.no_alias_deps; nolabels = opts.nolabels }
+
+let prepare_impl opts = Ppx.prepare_implementation ~specs:opts.driver.ppx ~dump_source:opts.driver.dump_source
+let prepare_intf opts = Ppx.prepare_interface ~specs:opts.driver.ppx ~dump_source:opts.driver.dump_source
 
 let compile opts =
-  let target = Target.resolve (Option.value opts.target ~default:"host") in
-  match single_input opts, target with
-  | None, _ ->
-      prerr_endline usage;
-      2
-  | Some _, Error msg ->
-      prerr_endline ("occ: error: " ^ msg);
-      2
-  | Some file, Ok target -> (
-      let output_prefix =
-        match opts.cmi_prefix with
-        | Some _ as p -> p
-        | None when opts.emit_cmi -> Some (Filename.remove_extension file)
-        | None -> None
-      in
-      let modname =
-        match output_prefix with
-        | Some p -> Pipeline.module_name_of_file (p ^ ".ml")
-        | None -> Pipeline.module_name_of_file file
-      in
-      let include_dirs =
-        match opts.stdlib_dir with
-        | Some dir when not (List.mem dir opts.include_dirs) -> opts.include_dirs @ [dir]
-        | _ -> opts.include_dirs
-      in
-      let archive = Option.bind opts.stdlib_dir Export_summary.find_archive in
-      let summaries =
-        if opts.emit_opt && Option.is_none opts.stdlib_dir then None
-        else Some (Export_summary.Loader.create ?archive ()) in
-      let debug_info = resolve_debug_info opts in
-      let request =
-        { (Pipeline.Request.create ~filename:file ~modname) with
-          include_dirs; output_prefix; stdlib_dir = opts.stdlib_dir; summaries;
-          export_policy = (if opts.emit_opt then Seal else Omit);
-          emit_cmi = opts.emit_cmi; nopervasives = opts.nopervasives;
-          nostdlib = opts.nostdlib; no_alias_deps = opts.no_alias_deps;
-          nolabels = opts.nolabels; open_modules = opts.open_modules;
-          inline_single_thread_rc = opts.inline_single_thread_rc;
-          target; mode = opts.mode; debug_info;
-          emit_entry = not opts.is_mod }
-      in
-      match
-        let open Sys_util.Result_syntax in
-        let* ast = prepare_source opts Ppx.parse_and_rewrite_impl Pprintast.structure file in
-        Pipeline.compile_file ?ast request
-      with
-      | Ok { ssa; exports; _ } ->
-          (try
-             if opts.emit_opt then begin
-               let prefix = Option.value ~default:(Filename.remove_extension file) output_prefix in
-               Export_summary.write_unit ~prefix exports
-             end;
-             write_out opts.out ssa;
-             0
-           with Sys_error msg ->
-             prerr_endline ("occ: error: " ^ msg);
-             2)
-      | Error msg ->
-          prerr_endline ("occ: error: " ^ msg);
-          2)
+  let target = Target.resolve (Option.value opts.driver.target ~default:"host") in
+  with_input opts (fun file ->
+    let* target = target in
+    let output_prefix = cmi_prefix opts file in
+    let modname = Pipeline.module_name_of_file
+      (Option.fold ~none:file ~some:(fun prefix -> prefix ^ ".ml") output_prefix) in
+    let stdlib_dir = opts.driver.prebuilt_stdlib_dir in
+    let include_dirs =
+      match stdlib_dir with
+      | Some dir when not (List.mem dir opts.driver.include_dirs) -> opts.driver.include_dirs @ [dir]
+      | _ -> opts.driver.include_dirs
+    in
+    let summaries =
+      if opts.emit_opt && Option.is_none stdlib_dir then None
+      else Some (Export_summary.Loader.create ?archive:(Option.bind stdlib_dir Export_summary.find_archive) ())
+    in
+    let request =
+      { (compile_request opts ~filename:file ~modname) with
+        include_dirs; output_prefix; stdlib_dir; summaries; emit_cmi = opts.emit_cmi;
+        export_policy = (if opts.emit_opt then Seal else Omit);
+        inline_single_thread_rc = opts.driver.inline_single_thread_rc;
+        target; mode = opts.driver.mode; debug_info = resolve_debug_info opts;
+        emit_entry = not opts.is_mod }
+    in
+    let* ast = prepare_impl opts file in
+    let* { Pipeline.Output.ssa; exports; _ } = Pipeline.compile_file ?ast request in
+    with_output_error (fun () ->
+      if opts.emit_opt then begin
+        let prefix = Option.value ~default:(Filename.remove_extension file) output_prefix in
+        Export_summary.write_unit ~prefix exports
+      end;
+      write_out opts.driver.output ssa))
 
 let compile_embedded opts =
-  let open Sys_util.Result_syntax in
   let run () =
-    let* filename = match single_input opts with
-      | Some file -> Ok file
-      | None -> Error "compile-embedded expects one .ml input" in
-    if Option.is_some opts.out && opts.out = opts.emit_header then
+    let* filename = Option.to_result ~none:"compile-embedded expects one .ml input" (single_input opts) in
+    if Option.is_some opts.driver.output && opts.driver.output = opts.driver.emit_header then
       Error "embedded C and header outputs must have different paths"
     else
       let modname = Pipeline.module_name_of_file filename in
-      let output_prefix =
-        match opts.cmi_prefix with
-        | Some p -> Some p
-        | None when opts.emit_cmi ->
-            Some (Filename.remove_extension (Option.value ~default:filename opts.out))
-        | None -> None
-      in
+      let output_prefix = cmi_prefix opts (Option.value ~default:filename opts.driver.output) in
       let request = { (Pipeline.Request.create ~filename ~modname) with
-        include_dirs = opts.include_dirs; open_modules = opts.open_modules;
+        include_dirs = opts.driver.include_dirs; open_modules = opts.open_modules;
         emit_cmi = opts.emit_cmi; output_prefix } in
-      let* ast = prepare_source opts Ppx.parse_and_rewrite_impl Pprintast.structure filename in
-      let* { Embedded_c.source; header } = Pipeline.compile_embedded_file ?ast request in
-      Option.iter (fun path -> Sys_util.write_if_changed path header) opts.emit_header;
-      (match opts.out with
+      let* ast = prepare_impl opts filename in
+      let+ { Embedded_c.source; header } = Pipeline.compile_embedded_file ?ast request in
+      Option.iter (fun path -> Sys_util.write_if_changed path header) opts.driver.emit_header;
+      match opts.driver.output with
       | Some path -> Sys_util.write_if_changed path source
-      | None -> print_string source);
-      Ok ()
+      | None -> print_string source
   in
-  let result =
-    try run () with
-    | Sys_error msg -> Error msg
-    | Unix.Unix_error (err, op, path) ->
-        Error (Printf.sprintf "%s %s: %s" op path (Unix.error_message err))
-  in
-  match result with
-  | Ok () -> 0
-  | Error msg -> prerr_endline ("occ: error: " ^ msg); 2
+  command_status (Sys_util.io_result run)
 
 let archive_opt opts =
-  match opts.inputs with
+  match opts.driver.inputs with
   | archive :: (_ :: _ as units) ->
-      (try Export_summary.write_archive ~archive ~units; 0
-       with Sys_error msg ->
-         prerr_endline ("occ: error: " ^ msg);
-         2)
-  | _ -> prerr_endline usage; 2
+      command_status (with_output_error (fun () -> Export_summary.write_archive ~archive ~units))
+  | _ -> usage_error ()
 
 let object_opt opts =
-  match opts.inputs with
+  match opts.driver.inputs with
   | [unit] when Filename.check_suffix unit ".opt" ->
-      (try Export_summary.write_unit_object unit; 0
-       with Sys_error msg ->
-         prerr_endline ("occ: error: " ^ msg);
-         2)
-  | _ -> prerr_endline usage; 2
+      command_status (with_output_error (fun () -> Export_summary.write_unit_object unit))
+  | _ -> usage_error ()
 
 let compile_mli opts =
-  match single_input opts with
-  | None ->
-      prerr_endline usage;
-      2
-  | Some file -> (
-      let output_prefix =
-        match (opts.cmi_prefix, opts.out) with
-        | Some p, _ -> Some p
-        | None, Some path -> Some (Filename.remove_extension path)
-        | None, None -> Some (Filename.remove_extension file)
-      in
-      let modname =
-        match output_prefix with
-        | Some p -> Pipeline.module_name_of_file (p ^ ".mli")
-        | None -> Pipeline.module_name_of_file file
-      in
-      let request =
-        { (Pipeline.Request.create ~filename:file ~modname) with
-          include_dirs = opts.include_dirs; output_prefix;
-          nopervasives = opts.nopervasives; nostdlib = opts.nostdlib;
-          no_alias_deps = opts.no_alias_deps; nolabels = opts.nolabels;
-          open_modules = opts.open_modules }
-      in
-      match
-        let open Sys_util.Result_syntax in
-        let* ast = prepare_source opts Ppx.parse_and_rewrite_intf Pprintast.signature file in
-        Pipeline.compile_interface_file ?ast request
-      with
-      | Ok _ -> 0
-      | Error msg ->
-          prerr_endline ("occ: error: " ^ msg);
-          2)
+  with_input opts (fun file ->
+    let prefix = match opts.cmi_prefix with
+      | Some prefix -> prefix
+      | None -> Filename.remove_extension (Option.value ~default:file opts.driver.output)
+    in
+    let modname = Pipeline.module_name_of_file (prefix ^ ".mli") in
+    let request = { (compile_request opts ~filename:file ~modname) with output_prefix = Some prefix } in
+    let* ast = prepare_intf opts file in
+    Pipeline.compile_interface_file ?ast request)
 
 let dump_lambda opts =
-  match single_input opts with
-  | None ->
-      prerr_endline usage;
-      2
-  | Some file -> (
-      let modname = Pipeline.module_name_of_file file in
-      let open Sys_util.Result_syntax in
-      let result =
-        let* ast = prepare_source opts Ppx.parse_and_rewrite_impl Pprintast.structure file in
-        let* source =
-          try Ok (if Option.is_some ast then "" else Sys_util.read_file file)
-          with Sys_error msg -> Error msg
-        in
-        Frontend.compile_implementation ?ast ~include_dirs:opts.include_dirs
-          ~nopervasives:opts.nopervasives ~nostdlib:opts.nostdlib
-          ~open_modules:opts.open_modules ~filename:file ~modname source
-        |> Result.map_error (fun {Frontend.msg} -> msg)
-      in
-      match result with
-      | Error msg ->
-          prerr_endline ("occ: error: " ^ msg);
-          2
-      | Ok program ->
-          Printlambda.lambda Format.std_formatter program.Lambda.code;
-          Format.pp_print_newline Format.std_formatter ();
-          0)
+  with_input opts (fun file ->
+    let modname = Pipeline.module_name_of_file file in
+    let* ast = prepare_impl opts file in
+    let* source =
+      try Ok (if Option.is_some ast then "" else Sys_util.read_file file)
+      with Sys_error msg -> Error msg
+    in
+    let+ program =
+      Frontend.compile_implementation ?ast ~include_dirs:opts.driver.include_dirs
+        ~nopervasives:opts.driver.nopervasives ~nostdlib:opts.driver.nostdlib
+        ~open_modules:opts.open_modules ~filename:file ~modname source
+      |> Result.map_error (fun {Frontend.msg} -> msg)
+    in
+    Printlambda.lambda Format.std_formatter program.Lambda.code;
+    Format.pp_print_newline Format.std_formatter ())
 
 let bindgen opts =
-  match single_input opts with
-  | None ->
-      prerr_endline usage;
-      2
-  | Some file -> (
-      let modname = Pipeline.module_name_of_file file in
-      let header_include =
-        match opts.out with
-        | Some h -> Some (Filename.basename h)
-        | None -> None
-      in
-      match
-        let open Sys_util.Result_syntax in
-        let* ast = prepare_source opts Ppx.parse_and_rewrite_intf Pprintast.signature file in
-        if opts.embedded then
-          let* { Embedded_bindgen.header; shim_c; _ } =
-            Embedded_bindgen.generate_file ?ast ~include_dirs:opts.include_dirs
-              ?header_include ?generated_header:opts.generated_header
-              ~filename:file ~modname ()
-          in
-          Ok (header, shim_c)
-        else
-          let* { C_bindgen.header; shim_c; _ } =
-            C_bindgen.generate_file ?ast ~include_dirs:opts.include_dirs
-              ~nopervasives:opts.nopervasives ~nostdlib:opts.nostdlib
-              ?header_include ~filename:file ~modname ()
-          in
-          Ok (header, shim_c)
-      with
-      | Error msg ->
-          prerr_endline ("occ: error: " ^ msg);
-          2
-      | Ok (header, shim_c) ->
-          write_out opts.out header;
-          (let shim_path =
-             match (opts.shim_out, opts.out) with
-             | Some p, _ -> Some p
-             | None, Some h ->
-                 Some (Filename.remove_extension h ^ "_shim.c")
-             | None, None -> None
-           in
-           match shim_path with
-           | Some p -> write_out (Some p) shim_c
-           | None -> ());
-          0)
+  with_input opts (fun file ->
+    let modname = Pipeline.module_name_of_file file in
+    let header_include = Option.map Filename.basename opts.driver.output in
+    let* ast = prepare_intf opts file in
+    let* { Bindgen_interface.Output.header; shim_c; _ } =
+      if opts.embedded then
+        Embedded_bindgen.generate_file ?ast ~include_dirs:opts.driver.include_dirs
+          ?header_include ?generated_header:opts.generated_header ~filename:file ~modname ()
+      else
+        C_bindgen.generate_file ?ast ~include_dirs:opts.driver.include_dirs
+          ~nopervasives:opts.driver.nopervasives ~nostdlib:opts.driver.nostdlib
+          ?header_include ~filename:file ~modname ()
+    in
+    write_out opts.driver.output header;
+    let shim_path = match opts.shim_out with
+      | Some _ as path -> path
+      | None -> Option.map (fun header -> Filename.remove_extension header ^ "_shim.c") opts.driver.output
+    in
+    Option.iter (fun path -> write_out (Some path) shim_c) shim_path;
+    Ok ())
 
 let build opts =
-  if opts.inputs = [] then begin
-    prerr_endline usage;
-    2
-  end
-  else
-    let cfg =
-      { (Driver.default_config ()) with
-        inputs = opts.inputs;
-        ppx = opts.ppx;
-        dump_source = opts.dump_source;
-        output = opts.out;
-        target = opts.target;
-        kind = opts.kind;
-        include_dirs = opts.include_dirs;
-        nostdlib = opts.nostdlib;
-        nopervasives = opts.nopervasives;
-        no_main = opts.no_main;
-        emit_header = opts.emit_header;
-        qbe_path = opts.qbe_path;
-        cc_path = opts.cc_path;
-        ar_path = opts.ar_path;
-        sysroot = opts.sysroot;
-        runtime_dir = opts.runtime_dir;
-        prebuilt_rt_dir = opts.runtime_objects_dir;
-        inline_single_thread_rc = opts.inline_single_thread_rc;
-        prebuilt_stdlib_dir = opts.stdlib_dir;
-        work_dir = opts.work_dir;
-        mode = opts.mode;
-        debug_info = resolve_debug_info opts;
-        cache_dir = opts.cache_dir;
-        no_cache = opts.no_cache;
-        extra_cflags = opts.extra_cflags;
-        extra_ldflags = opts.extra_ldflags;
-        verbose = opts.verbose }
-    in
-    match Driver.build cfg with
-    | Ok _ -> 0
-    | Error msg ->
-        prerr_endline ("occ: error: " ^ msg);
-        2
+  if opts.driver.inputs = [] then usage_error ()
+  else command_status (Driver.build { opts.driver with debug_info = resolve_debug_info opts })
+
+let dispatch command opts =
+  match command with
+  | "build" -> build opts
+  | "compile" -> compile opts
+  | "compile-embedded" -> compile_embedded opts
+  | "archive-opt" -> archive_opt opts
+  | "object-opt" -> object_opt opts
+  | "compile-mli" -> compile_mli opts
+  | "bindgen" -> bindgen opts
+  | "dump-lambda" -> dump_lambda opts
+  | _ -> usage_error ()
 
 let () =
-  let rest =
-    if Array.length Sys.argv > 2 then
-      List.init (Array.length Sys.argv - 2) (fun i -> Sys.argv.(i + 2))
-    else []
-  in
-  let code =
-    if Array.length Sys.argv < 2 then begin
-      prerr_endline usage;
-      2
-    end
-    else
-      match parse_opts rest with
-      | Error msg ->
-          prerr_endline ("occ: " ^ msg);
-          2
-      | Ok opts -> (
-          match Sys.argv.(1) with
-          | "build" -> build opts
-          | "compile" -> compile opts
-          | "compile-embedded" -> compile_embedded opts
-          | "archive-opt" -> archive_opt opts
-          | "object-opt" -> object_opt opts
-          | "compile-mli" -> compile_mli opts
-          | "bindgen" -> bindgen opts
-          | "dump-lambda" -> dump_lambda opts
-          | _ ->
-              prerr_endline usage;
-              2)
+  let code = match Array.to_list Sys.argv with
+    | _ :: command :: args ->
+        (match parse_opts args with
+         | Ok opts -> dispatch command opts
+         | Error msg -> prerr_endline ("occ: " ^ msg); 2)
+    | _ -> usage_error ()
   in
   exit code

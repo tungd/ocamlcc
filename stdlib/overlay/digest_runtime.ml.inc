@@ -1,42 +1,4 @@
-(**************************************************************************)
-(*                                                                        *)
-(*                                 OCaml                                  *)
-(*                                                                        *)
-(*             Xavier Leroy, projet Cristal, INRIA Rocquencourt           *)
-(*                                                                        *)
-(*   Copyright 1996 Institut National de Recherche en Informatique et     *)
-(*     en Automatique.                                                    *)
-(*                                                                        *)
-(*   All rights reserved.  This file is distributed under the terms of    *)
-(*   the GNU Lesser General Public License version 2.1, with the          *)
-(*   special exception on linking described in the file LICENSE.          *)
-(*                                                                        *)
-(**************************************************************************)
-
-(* Pure OCaml Digest (MD5 + BLAKE2b) overlay for ocamlcc. *)
-
-let hex_of_string d =
-  let char_hex n =
-    Char.chr (if n < 10 then Char.code '0' + n
-                        else Char.code 'a' + n - 10) in
-  let len = String.length d in
-  let result = Bytes.create (len * 2) in
-  for i = 0 to len - 1 do
-    let x = Char.code d.[i] in
-    Bytes.unsafe_set result (i * 2) (char_hex (x lsr 4));
-    Bytes.unsafe_set result (i * 2 + 1) (char_hex (x land 0x0f));
-  done;
-  Bytes.unsafe_to_string result
-
-let string_of_hex s =
-  let digit c =
-    match c with
-    | '0' .. '9' -> Char.code c - Char.code '0'
-    | 'A' .. 'F' -> Char.code c - Char.code 'A' + 10
-    | 'a' .. 'f' -> Char.code c - Char.code 'a' + 10
-    | _ -> invalid_arg "Digest.of_hex" in
-  let byte i = (digit s.[i] lsl 4) + digit s.[i + 1] in
-  String.init (String.length s / 2) (fun i -> Char.chr (byte (2 * i)))
+(* Pure OCaml MD5 and BLAKE2b with the upstream Digest interface. *)
 
 let le32_of_bytes b o =
   Char.code (Bytes.unsafe_get b o)
@@ -49,41 +11,64 @@ let le64_of_bytes b o =
   let hi = le32_of_bytes b (o + 4) in
   Int64.logor (Int64.of_int lo) (Int64.shift_left (Int64.of_int hi) 32)
 
-let channel_digest ~create ~update ~final ic toread =
-  let buf_size = 4096 in
-  let buf = Bytes.create buf_size in
-  let st = create () in
-  if toread < 0 then begin
-    let rec do_read () =
-      let n = In_channel.input ic buf 0 buf_size in
-      if n = 0 then final st
-      else (update st buf 0 n; do_read ())
-    in do_read ()
-  end else begin
-    let rec do_read rem =
-      if rem = 0 then final st else begin
-        let n = In_channel.input ic buf 0 (Int.min buf_size rem) in
-        if n = 0 then raise End_of_file
-        else (update st buf 0 n; do_read (rem - n))
-      end
-    in do_read toread
-  end
-
-module type S = sig
-  type t = string
+module type Algorithm = sig
+  type state
   val hash_length : int
-  val compare : t -> t -> int
-  val equal : t -> t -> bool
-  val string : string -> t
-  val bytes : bytes -> t
-  val substring : string -> int -> int -> t
-  val subbytes : bytes -> int -> int -> t
-  val channel : in_channel -> int -> t
-  val file : string -> t
-  val output : out_channel -> t -> unit
-  val input : in_channel -> t
-  val to_hex : t -> string
-  val of_hex : string -> t
+  val create : unit -> state
+  val update : state -> bytes -> int -> int -> unit
+  val finish : state -> string
+end
+
+module Make (Hash : Algorithm) : S = struct
+  type t = string
+  let hash_length = Hash.hash_length
+  let compare = String.compare
+  let equal = String.equal
+
+  let digest bytes ofs len =
+    let state = Hash.create () in
+    Hash.update state bytes ofs len;
+    Hash.finish state
+
+  let subbytes bytes ofs len =
+    if ofs < 0 || len < 0 || ofs > Bytes.length bytes - len then invalid_arg "Digest.subbytes";
+    digest bytes ofs len
+
+  let substring string ofs len =
+    if ofs < 0 || len < 0 || ofs > String.length string - len then invalid_arg "Digest.substring";
+    digest (Bytes.unsafe_of_string string) ofs len
+
+  let string s = substring s 0 (String.length s)
+  let bytes b = subbytes b 0 (Bytes.length b)
+
+  let channel input length =
+    let capacity = 4096 in
+    let buffer = Bytes.create capacity in
+    let state = Hash.create () in
+    let rec read remaining =
+      if remaining = 0 then Hash.finish state
+      else
+        let count = if remaining < 0 then capacity else Int.min capacity remaining in
+        match In_channel.input input buffer 0 count with
+        | 0 when remaining < 0 -> Hash.finish state
+        | 0 -> raise End_of_file
+        | count ->
+            Hash.update state buffer 0 count;
+            read (if remaining < 0 then remaining else remaining - count)
+    in
+    read length
+
+  let file filename = In_channel.with_open_bin filename (fun input -> channel input (-1))
+  let output = output_string
+  let input channel = really_input_string channel hash_length
+
+  let to_hex digest =
+    if String.length digest <> hash_length then invalid_arg "Digest.to_hex";
+    hex_of_string digest
+
+  let of_hex hex =
+    if String.length hex <> hash_length * 2 then invalid_arg "Digest.of_hex";
+    string_of_hex hex
 end
 
 (* ---- Pure OCaml BLAKE2b (RFC 7693) ---- *)
@@ -205,55 +190,17 @@ let b2_final st =
   done;
   Bytes.unsafe_to_string out
 
-module BLAKE2 (X : sig val hash_length : int end) : S = struct
-
-  type t = string
+module BLAKE2 (X : sig val hash_length : int end) = Make (struct
+  type state = b2_state
 
   let hash_length =
-    if X.hash_length < 1 || X.hash_length > 64
-    then invalid_arg "Digest.BLAKE2: wrong hash size";
+    if X.hash_length < 1 || X.hash_length > 64 then invalid_arg "Digest.BLAKE2: wrong hash size";
     X.hash_length
 
-  let compare = String.compare
-  let equal = String.equal
-
-  let subbytes b ofs len =
-    if ofs < 0 || len < 0 || ofs > Bytes.length b - len
-    then invalid_arg "Digest.subbytes";
-    let st = b2_create hash_length in
-    b2_update st b ofs len;
-    b2_final st
-
-  let substring str ofs len =
-    if ofs < 0 || len < 0 || ofs > String.length str - len
-    then invalid_arg "Digest.substring";
-    let st = b2_create hash_length in
-    b2_update st (Bytes.unsafe_of_string str) ofs len;
-    b2_final st
-
-  let string str = substring str 0 (String.length str)
-  let bytes b = subbytes b 0 (Bytes.length b)
-
-  let channel ic toread =
-    channel_digest
-      ~create:(fun () -> b2_create hash_length)
-      ~update:b2_update ~final:b2_final ic toread
-
-  let file filename =
-    In_channel.with_open_bin filename (fun ic -> channel ic (-1))
-
-  let output chan digest = output_string chan digest
-  let input chan = really_input_string chan hash_length
-
-  let to_hex d =
-    if String.length d <> hash_length then invalid_arg "Digest.to_hex";
-    hex_of_string d
-
-  let of_hex s =
-    if String.length s <> hash_length * 2 then invalid_arg "Digest.of_hex";
-    string_of_hex s
-
-end
+  let create () = b2_create hash_length
+  let update = b2_update
+  let finish = b2_final
+end)
 
 module BLAKE128 = BLAKE2(struct let hash_length = 16 end)
 module BLAKE256 = BLAKE2(struct let hash_length = 32 end)
@@ -372,52 +319,10 @@ let md5_final st =
   done;
   Bytes.unsafe_to_string out
 
-module MD5 = struct
-
-  type t = string
-
+module MD5 = Make (struct
+  type state = md5_state
   let hash_length = 16
-
-  let compare = String.compare
-  let equal = String.equal
-
-  let subbytes b ofs len =
-    if ofs < 0 || len < 0 || ofs > Bytes.length b - len
-    then invalid_arg "Digest.subbytes";
-    let st = md5_create () in
-    md5_update st b ofs len;
-    md5_final st
-
-  let substring str ofs len =
-    if ofs < 0 || len < 0 || ofs > String.length str - len
-    then invalid_arg "Digest.substring";
-    let st = md5_create () in
-    md5_update st (Bytes.unsafe_of_string str) ofs len;
-    md5_final st
-
-  let string str = substring str 0 (String.length str)
-  let bytes b = subbytes b 0 (Bytes.length b)
-
-  let channel ic toread =
-    channel_digest ~create:md5_create ~update:md5_update ~final:md5_final
-      ic toread
-
-  let file filename =
-    In_channel.with_open_bin filename (fun ic -> channel ic (-1))
-
-  let output chan digest = output_string chan digest
-  let input chan = really_input_string chan 16
-
-  let to_hex d =
-    if String.length d <> 16 then invalid_arg "Digest.to_hex";
-    hex_of_string d
-
-  let of_hex s =
-    if String.length s <> 32 then invalid_arg "Digest.of_hex";
-    string_of_hex s
-
-end
-
-include MD5
-
-let from_hex = of_hex
+  let create = md5_create
+  let update = md5_update
+  let finish = md5_final
+end)

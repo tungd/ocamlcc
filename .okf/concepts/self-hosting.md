@@ -12,8 +12,8 @@ sources:
     resource: ../bootstrap/stubs/compiler_stubs.c
     title: Compiler-only libzstd and compiler-libs C stubs
   - id: bootstrap-unix
-    resource: ../bootstrap/unix/unix.ml
-    title: Minimal Unix compatibility shim for self-hosted driver
+    resource: ../packages/ports/arc-unix/unix.ml
+    title: ARC Unix implementation shared by self-hosted occ and ocpkg
   - id: bootstrap-ocpkg
     resource: ../tools/bootstrap-ocpkg.py
     title: Native ocpkg built with the Stage 2 compiler
@@ -37,10 +37,10 @@ tracing GC):
 1. **Stage 0** — Ninja and host OCaml 5.5.0 build `build/bin/occ` (uses OCaml
    `ocamlopt` right-to-left evaluation order on tuple/cons arguments such as
    `Translprim.make_params`).
-2. **Stage 1** — `stage0` compiles the canonical stdlib (78 modules with the ARC
+2. **Stage 1** — `stage0` compiles the canonical stdlib (79 modules with the ARC
    overlay), the 104-module transitive subset of OCaml
    5.5.0 `compiler-libs.common` (+ 4 `.mli`-only interfaces, fetched on demand
-   from a SHA-256-pinned OCaml 5.5.0 release tarball), `bootstrap/unix/`, and
+   from a SHA-256-pinned OCaml 5.5.0 release tarball), the ARC Unix port, and
    the compiler sources ordered by the host dependency scan, linking against
    `libocamlrt.a` and compiler-only C
    stubs (`bootstrap/stubs/compiler_stubs.c` + `-lzstd`). Because `ocamlcc`
@@ -55,10 +55,23 @@ tracing GC):
 
 # Bootstrap artifacts and verification
 
+The fetcher derives the compiler-libs closure of `Compmisc`, `Depend`, and
+`Translmod` from the pinned release's `Makefile` and `.depend` files. It
+keeps the upstream link order and sorts interfaces by their dependencies.
+Compiler-libs and the stdlib runner share the `.depend` parser and
+dependency traversal. The compiler-libs interface sort rejects cycles.
+The cached manifest records both orders and can be checked against the
+pinned inventory digest without reopening the source tarball.
+
 The host graph generator writes `build/bootstrap/compiler-sources` from the
 same `ocamldep` scan and compiler module set used for `host.ninja`. It orders
 interfaces before their consumers and implementations before the modules
 that link against them.[^host-graph]
+
+The stage and stdlib runners share command logging, interface compilation, and
+implementation lowering. The shared compile result records the first failed
+phase and the preceding successful phases. Each layer supplies its include
+paths, output directory, and formatting for command errors.
 
 In a full run, each stage independently emits SSA and QBE assembly. The
 assembler can reuse an object built earlier in that run when its generated
@@ -81,6 +94,15 @@ compared 446 files with zero differences, and passed the Stage 2 examples,
 bindgen, and ASan/UBSan checks. It took 8m15s, compared with the earlier
 21m03s baseline. Stage 2 reused 79 of 223 assembled objects, and
 Stage 3 reused all 223. The next `ninja -j1 bootstrap` reported no work.
+
+After the compiler, runtime, and stdlib consolidation, `ninja -j1 bootstrap`
+ran all three stages on macOS and compared 458 Stage 2 and Stage 3 SSA
+and assembly files with zero differences. All three stages passed the
+compiler smoke tests. Stage 2 also passed the examples, bindgen, and
+ASan/UBSan checks. The run with shared ANF queries, QBE assembly commands,
+and Marshal buffer growth verified all 458 files again. The Stage 2
+package tool also passed the merged PPX and Jsont deriving fixtures.
+The bootstrap stub suite passed with the shared ARC Unix port.
 
 # Embedded C verification
 
@@ -120,23 +142,21 @@ that use the standalone ARC runtime keep their platform stack settings.
 
 # Compiler-only stubs & zstd isolation
 
-Matching upstream OCaml, `libzstd` is never compiled into or linked with
-`libocamlrt.a` or user programs:
+The self-hosting compiler links `libzstd` through its compiler-only stubs.
 
-- `runtime/marshal.inc` only implements generic `0x8495a6bd` VLQ framing and
-  nullable codec hook pointers (`ocamlcc_marshal_register_codec`, default
-  `NULL`).
-- `bootstrap/stubs/compiler_stubs.c` implements `caml_zstd_initialize` (which
-  registers `ZSTD_decompress`/`ZSTD_compress` at `Compression` init time) plus
-  the three other `compiler-libs.common` C primitives
-  (`caml_sys_get_stdlib_dirs`, `caml_sys_time_include_children`,
-  `caml_terminfo_rows`).
-- `bootstrap/unix/` supplies the Unix operations used by the compiler and
-  driver. It includes `lstat` with file modes and `chmod` so `Sys_util` can
-  preserve permissions when atomically replacing an artifact. `Unix.realpath`
-  supplies canonical toolchain paths for `Target`. The native and sanitizer
-  bootstrap stub tests exercise the writer, path normalization, and errors for
-  missing paths through this shim.
+- `CamlinternalMarshal` implements `0x8495a6bd` VLQ framing and starts with
+  an empty codec slot. The patched compiler-libs `Compression` module
+  registers the zstd byte adapters during initialization.
+- `bootstrap/stubs/compiler_stubs.c` supplies those adapters,
+  `caml_zstd_initialize`, and the other compiler-libs C primitives
+  `caml_sys_get_stdlib_dirs`, `caml_sys_time_include_children`, and
+  `caml_terminfo_rows`.
+- The ARC Unix port supplies the Unix operations used by both self-hosted
+  executables. `Sys_util` uses `lstat` and `chmod` to preserve permissions
+  when atomically replacing an artifact. `Target` uses `Unix.realpath` to
+  resolve canonical toolchain paths. The native and sanitizer bootstrap
+  stub tests exercise the writer, path normalization, and errors for missing
+  paths through the shared port.
 
 # Runtime boundary principle
 

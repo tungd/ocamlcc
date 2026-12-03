@@ -105,6 +105,9 @@ let false_edge env = function
   | Anf.Var id -> { env with scope = { env.scope with imm = Ident.Set.add id env.scope.imm } }
   | _ -> env
 
+let has_no_owner env id =
+  Ident.Set.mem id env.scope.imm || Ident.Set.mem id env.facts.pure
+
 let is_imm_atom env = atom_is_imm ~pure:env.facts.pure env.scope.imm
 
 let is_imm_cexpr env = cexpr_is_imm ~pure:env.facts.pure ~imm_funs:env.facts.imm_funs env.scope.imm
@@ -175,47 +178,18 @@ let exception_check env ce =
   | _ -> Finalizer_raise
 let can_raise env = can_raise_with (ce_may_raise env)
 
-let rec reachable_raises (e : Anf.aexpr) : IntSet.t =
-  match e with
-  | Halt _ | HaltScalar _ | Unwind | Raise _ -> IntSet.empty
-  | StaticRaise (id, _) -> IntSet.singleton id
-  | While (a, b) -> IntSet.union (reachable_raises a) (reachable_raises b)
-  | For (_, _, _, _, body) -> reachable_raises body
-  | Let (_, _, body) | MutLet (_, _, body) | LetRec (_, body)
-  | Retain (_, body) | Release (_, body) | ReleaseMut (_, body)
-  | DropReuse (_, _, body) | FreeReuse (_, body)
-  | ShadowPush (_, _, _, body) | ShadowPop (_, _, body) ->
-      reachable_raises body
-  | LetJoin (_, rhs, body) | CheckExn (_, rhs, body) | TryWith (rhs, _, body) ->
-      IntSet.union (reachable_raises rhs) (reachable_raises body)
-  | If (_, th, el) | ScalarIf (_, _, th, el) ->
-      IntSet.union (reachable_raises th) (reachable_raises el)
-  | Switch (_, sw) ->
-      let acc =
-        List.fold_left
-          (fun acc (_, arm) -> IntSet.union acc (reachable_raises arm))
-          IntSet.empty sw.consts
-      in
-      let acc =
-        List.fold_left
-          (fun acc (_, arm) -> IntSet.union acc (reachable_raises arm))
-          acc sw.blocks
-      in
-      (match sw.fail with
-      | Some f -> IntSet.union acc (reachable_raises f)
-      | None -> acc)
-  | StringSwitch (_, cases, fail) ->
-      let acc =
-        List.fold_left
-          (fun acc (_, arm) -> IntSet.union acc (reachable_raises arm))
-          IntSet.empty cases
-      in
-      (match fail with
-      | Some f -> IntSet.union acc (reachable_raises f)
-      | None -> acc)
-  | StaticCatch (body, id, _, handler, _) ->
-      let rb = IntSet.remove id (reachable_raises body) in
-      IntSet.union rb (reachable_raises handler)
+let include_try_owners env expr live =
+  if can_raise env expr then Ident.Set.union live env.exn.try_owned else live
+
+let reachable_raises expr =
+  let rec collect acc = function
+    | Anf.StaticRaise (id, _) -> IntSet.add id acc
+    | StaticCatch (body, id, _, handler, _) ->
+        let body_raises = IntSet.remove id (collect IntSet.empty body) in
+        collect (IntSet.union acc body_raises) handler
+    | expr -> Anf.fold_children collect acc expr
+  in
+  collect IntSet.empty expr
 
 let handler_live_vars (env : state) (e : Anf.aexpr) : Ident.Set.t =
   let ids = reachable_raises e in
@@ -250,7 +224,7 @@ let rec emit_drops_list (vars : Ident.t list) (cont : Anf.aexpr) : Anf.aexpr =
 let emit_drops (env : state) (vars : Ident.Set.t) (cont : Anf.aexpr) : Anf.aexpr =
   let to_drop =
     Ident.Set.filter
-      (fun v -> not (Ident.Set.mem v env.scope.imm || Ident.Set.mem v env.facts.pure))
+      (fun v -> not (has_no_owner env v))
       vars
     |> Ident.Set.elements
   in
@@ -260,7 +234,7 @@ let emit_plain_drops (env : state) (vars : Ident.Set.t) (cont : Anf.aexpr) :
     Anf.aexpr =
   Ident.Set.fold
     (fun v acc ->
-      if Ident.Set.mem v env.scope.imm || Ident.Set.mem v env.facts.pure then acc
+      if has_no_owner env v then acc
       else Anf.Release (v, acc))
     vars cont
 
@@ -281,7 +255,7 @@ let prepare_consumed (env : state) ~(borrowed_also : Ident.Set.t)
             mat_binds := (tmp, a) :: !mat_binds;
             Anf.Var tmp
         | Var id ->
-            if not (Ident.Set.mem id env.scope.imm || Ident.Set.mem id env.facts.pure) then
+            if not (has_no_owner env id) then
               Hashtbl.replace counts id
                 (1 + Option.value ~default:0 (Hashtbl.find_opt counts id));
             a
@@ -334,7 +308,7 @@ let emit_shadowed_call (env : state) ~(ce : Anf.cexpr) ~(ce_may_raise : bool)
       let vs =
         Ident.Set.union rem_after_before env.scope.frame_borrowed
         |> Ident.Set.filter (fun v ->
-               not (Ident.Set.mem v env.scope.imm || Ident.Set.mem v env.facts.pure))
+               not (has_no_owner env v))
         |> Ident.Set.elements
       in
       (vs, Ident.Set.elements env.scope.muts)
@@ -352,6 +326,16 @@ let emit_shadowed_call (env : state) ~(ce : Anf.cexpr) ~(ce_may_raise : bool)
   in
   let inner = make_let after_ce in
   if can_suspend then Anf.ShadowPush (svars, smuts, [], inner) else inner
+
+module Binding = struct
+  type t = Value | Mutable of { immediate : bool }
+end
+
+let capture_atoms env ~exclude (lf : Anf.lfunction) =
+  Anf.parameter_free_vars lf
+  |> Ident.Set.filter (fun id -> not (Ident.Set.mem id exclude || Ident.Set.mem id env.facts.pure))
+  |> Ident.Set.elements
+  |> List.map (fun id -> Anf.Var id)
 
 (* Keep the recursive dispatcher's frame small when the compiler builds itself.
    Parser-generated ANF can contain hundreds of nested static catches. *)
@@ -374,12 +358,14 @@ let rec transform_aexpr (env : state) (e : Anf.aexpr) : Anf.aexpr =
       | Some fused -> transform_aexpr env fused
       | None when stable && Arc_views.field_is_read_only_in_loop id body ->
           transform_view env id (Anf.BorrowedField (index, owner)) body
-      | None -> transform_let env id ce body)
+      | None -> transform_binding env Binding.Value id ce body)
   | Let (id, Atom ((MutVar slot | BorrowedField (_, MutVar slot)) as source), body)
     when Ident.Set.mem slot env.scope.muts && Arc_views.read_only_slot_snapshot slot id body ->
       transform_view env id source body
-  | Let (id, ce, body) -> transform_let env id ce body
-  | MutLet (id, ce, body) -> transform_mutable_let env id ce body
+  | Let (id, ce, body) -> transform_binding env Binding.Value id ce body
+  | MutLet (id, ce, body) ->
+      let immediate = mutlet_is_imm env id ce body in
+      transform_binding env (Binding.Mutable { immediate }) id ce body
   | LetJoin (id, rhs, body) -> (
       match Arc_views.mutable_slot_result env.scope.slot_snapshots rhs with
       | Some (slot, field, rhs)
@@ -400,12 +386,12 @@ let rec transform_aexpr (env : state) (e : Anf.aexpr) : Anf.aexpr =
       let el' = transform_branch (false_edge env cond) el in
       ScalarIf (rep, cond, th', el')
   | Switch (scrut, sw) ->
-      let consts' = List.map (fun (k, a) -> (k, transform_branch env a)) sw.consts in
-      let blocks' = List.map (fun (k, a) -> (k, transform_branch env a)) sw.blocks in
+      let consts' = Anf.map_arms (transform_branch env) sw.consts in
+      let blocks' = Anf.map_arms (transform_branch env) sw.blocks in
       let fail' = Option.map (transform_branch env) sw.fail in
       Switch (scrut, { sw with consts = consts'; blocks = blocks'; fail = fail' })
   | StringSwitch (scrut, cases, fail) ->
-      let cases' = List.map (fun (s, a) -> (s, transform_branch env a)) cases in
+      let cases' = Anf.map_arms (transform_branch env) cases in
       let fail' = Option.map (transform_branch env) fail in
       StringSwitch (scrut, cases', fail')
   | StaticCatch (body, hid, binders, handler, result_rep) -> transform_static_catch env body hid binders handler result_rep
@@ -465,71 +451,10 @@ and[@inline never] transform_fun_binding env id lf body =
     in
     Let (id, Fun lf', body')
   else
-    let cap =
-      Anf.free_vars lf.body
-      |> Ident.Set.filter (fun v ->
-             not (List.exists (Ident.same v) (Anf.bound_parameters lf))
-             && not (Ident.Set.mem v env.facts.pure))
-    in
-    let cap_atoms = List.map (fun v -> Anf.Var v) (Ident.Set.elements cap) in
+    let cap_atoms = capture_atoms env ~exclude:Ident.Set.empty lf in
     let lf' = transform_fun env ~self_id:None ~has_closure:true lf in
-    let base_live = Ident.Set.remove id (live_with_handlers env body) in
-    let live_after =
-      if can_raise env body then Ident.Set.union base_live env.exn.try_owned
-      else base_live
-    in
-    prepare_consumed env ~borrowed_also:Ident.Set.empty ~live_after
-      cap_atoms (fun remaining_owned _ ->
-        let dead_before = Ident.Set.diff remaining_owned live_after in
-        let owned_body =
-          Ident.Set.add id (Ident.Set.diff remaining_owned dead_before)
-        in
-        let body' =
-          transform_aexpr { env with scope = { env.scope with owned = owned_body } } body
-        in
-        emit_drops env dead_before (Let (id, Fun lf', body')))
-
-and[@inline never] transform_mutable_let env id ce body =
-  let immediate = mutlet_is_imm env id ce body in
-  let ce = specialize_ownership env ce in
-  let ce_may_raise = ce_may_raise env ce in
-  let base_live_body = Ident.Set.remove id (live_with_handlers env body) in
-  let ce = select_imported_entry env base_live_body ce in
-  let borrowed_in_ce, consumed_in_ce = atom_operands ce in
-  let borrowed_in_ce = keep_view_owners env borrowed_in_ce in
-  let live_before_ce =
-    Ident.Set.union base_live_body
-      (if ce_may_raise || can_raise env body then env.exn.try_owned
-       else Ident.Set.empty)
-  in
-  let live_after = Ident.Set.union live_before_ce borrowed_in_ce in
-  prepare_consumed env ~borrowed_also:borrowed_in_ce ~live_after
-    consumed_in_ce (fun remaining_owned atoms' ->
-      let ce' = rebuild_cexpr ce atoms' in
-      let used_before = Ident.Set.union borrowed_in_ce live_before_ce in
-      let dead_before = Ident.Set.diff remaining_owned used_before in
-      let rem_after_before = Ident.Set.diff remaining_owned dead_before in
-      let live_for_after_ce =
-        Ident.Set.union base_live_body
-          (if can_raise env body then env.exn.try_owned else Ident.Set.empty)
-      in
-      let dead_after = Ident.Set.diff rem_after_before live_for_after_ce in
-      let live_for_body = Ident.Set.diff rem_after_before dead_after in
-      let env_body =
-        { env with
-          scope = { env.scope with
-            owned = live_for_body;
-            imm = set_imm env.scope.imm id immediate;
-            muts = if immediate then env.scope.muts else Ident.Set.add id env.scope.muts } }
-      in
-      let body' = transform_aexpr env_body body in
-      let body_with_dead_after = emit_drops env dead_after body' in
-      let make_let next = Anf.MutLet (id, ce', next) in
-      let node =
-        emit_shadowed_call env ~ce:ce' ~ce_may_raise ~is_pure_tail:false
-          ~rem_after_before ~body_cont:body_with_dead_after make_let
-      in
-      emit_drops env dead_before node)
+    transform_closure_alloc env ~binders:(Ident.Set.singleton id) cap_atoms body
+      (fun rest -> Anf.Let (id, Fun lf', rest))
 
 and[@inline never] transform_recursive_group env bindings body =
   let rec_ids =
@@ -545,44 +470,26 @@ and[@inline never] transform_recursive_group env bindings body =
   if all_pure then
     transform_pure_group env bindings body
   else
-    let cap_list_per_rb =
-      List.map
-        (fun (rb : Anf.rec_binding) ->
-          Anf.free_vars rb.def.body
-          |> Ident.Set.filter (fun v ->
-                 not (List.exists (Ident.same v) (Anf.bound_parameters rb.def))
-                 && not (Ident.Set.mem v rec_ids)
-                 && not (Ident.Set.mem v env.facts.pure))
-          |> Ident.Set.elements)
-        bindings
-    in
-    let all_cap_atoms =
-      List.concat_map (List.map (fun v -> Anf.Var v)) cap_list_per_rb
-    in
+    let all_cap_atoms = List.concat_map (fun (rb : Anf.rec_binding) ->
+      capture_atoms env ~exclude:rec_ids rb.def) bindings in
     let bindings' =
       List.map (fun (rb : Anf.rec_binding) ->
         { rb with
           def = transform_fun env ~self_id:(Some rb.id) ~has_closure:true rb.def })
         bindings
     in
-    let base_live =
-      Ident.Set.diff (live_with_handlers env body) rec_ids
-    in
-    let live_after =
-      if can_raise env body then Ident.Set.union base_live env.exn.try_owned
-      else base_live
-    in
-    prepare_consumed env ~borrowed_also:Ident.Set.empty ~live_after
-      all_cap_atoms (fun remaining_owned _ ->
-        let dead_before = Ident.Set.diff remaining_owned live_after in
-        let owned_body =
-          Ident.Set.union rec_ids
-            (Ident.Set.diff remaining_owned dead_before)
-        in
-        let body' =
-          transform_aexpr { env with scope = { env.scope with owned = owned_body } } body
-        in
-        emit_drops env dead_before (LetRec (bindings', body')))
+    transform_closure_alloc env ~binders:rec_ids all_cap_atoms body
+      (fun rest -> Anf.LetRec (bindings', rest))
+
+and transform_closure_alloc env ~binders captures body emit_closure =
+  let base_live = Ident.Set.diff (live_with_handlers env body) binders in
+  let live_after = include_try_owners env body base_live in
+  prepare_consumed env ~borrowed_also:Ident.Set.empty ~live_after captures
+    (fun remaining_owned _ ->
+      let dead = Ident.Set.diff remaining_owned live_after in
+      let owned = Ident.Set.union binders (Ident.Set.diff remaining_owned dead) in
+      let body = transform_aexpr { env with scope = { env.scope with owned } } body in
+      emit_drops env dead (emit_closure body))
 
 and[@inline never] transform_static_catch env body hid binders handler result_rep =
   let immediate = handler_immediates env hid binders body in
@@ -592,10 +499,7 @@ and[@inline never] transform_static_catch env body hid binders handler result_re
       (live_with_handlers env handler)
       binders
   in
-  let fv_handler =
-    if can_raise env handler then Ident.Set.union base_fh env.exn.try_owned
-    else base_fh
-  in
+  let fv_handler = include_try_owners env handler base_fh in
   let handler_owned = Ident.Set.inter env.scope.owned fv_handler in
   let handler_owned_list =
     List.fold_left
@@ -609,16 +513,15 @@ and[@inline never] transform_static_catch env body hid binders handler result_re
   in
   let exn = Exn_frame.with_handler hid target env.exn in
   let body' = transform_aexpr { env with exn } body in
-  let dead_at_handler = Ident.Set.diff handler_owned fv_handler in
   let handler' =
     transform_aexpr
       { env with
         scope = { env.scope with
-          owned = Ident.Set.diff handler_owned_list dead_at_handler;
+          owned = handler_owned_list;
           imm = Ident.Set.union (Ident.Set.diff env.scope.imm (Ident.Set.of_list binders)) immediate } }
       handler
   in
-  StaticCatch (body', hid, binders, emit_drops env dead_at_handler handler', result_rep)
+  StaticCatch (body', hid, binders, handler', result_rep)
 
 and[@inline never] transform_static_raise env hid args =
   let target_owned, target_live, target_muts =
@@ -638,12 +541,8 @@ and[@inline never] transform_static_raise env hid args =
         (emit_mut_releases dead_muts (StaticRaise (hid, args'))))
 
 and[@inline never] transform_try_with env body exn_id handler =
-  let outer_needed =
-    if can_raise env handler then env.exn.try_owned else Ident.Set.empty
-  in
   let fv_handler =
-    Ident.Set.remove exn_id
-      (Ident.Set.union (live_with_handlers env handler) outer_needed)
+    Ident.Set.remove exn_id (include_try_owners env handler (live_with_handlers env handler))
   in
   let catch_owned = Ident.Set.inter env.scope.owned fv_handler in
   let body_env =
@@ -658,49 +557,33 @@ and[@inline never] transform_try_with env body exn_id handler =
   let handler' = transform_aexpr handler_env handler in
   TryWith (body', exn_id, handler')
 
-and[@inline never] transform_while env cond body =
+and[@inline never] transform_loop env ~label ~imm (emit_loop : state -> Anf.aexpr) =
   let loop_env =
     { env with
       scope = { env.scope with
         owned = Ident.Set.empty;
         frame_borrowed = Ident.Set.union env.scope.frame_borrowed env.scope.owned;
+        imm;
         no_release_muts = env.scope.muts };
       exn = Exn_frame.non_tail env.exn }
   in
-  let cond' = transform_aexpr loop_env cond in
-  let body' = transform_aexpr loop_env body in
-  if Ident.Set.is_empty env.scope.owned && Ident.Set.is_empty env.scope.muts then
-    While (cond', body')
+  let loop = emit_loop loop_env in
+  if Ident.Set.is_empty env.scope.owned && Ident.Set.is_empty env.scope.muts then loop
   else
-    let u = Ident.create_local "wend" in
+    let u = Ident.create_local label in
     let dead_muts = Ident.Set.diff env.scope.muts env.scope.no_release_muts in
-    let cont =
-      emit_drops env env.scope.owned
-        (emit_mut_releases dead_muts (Halt (Var u)))
-    in
-    LetJoin (u, While (cond', body'), cont)
+    let cont = emit_drops env env.scope.owned (emit_mut_releases dead_muts (Halt (Var u))) in
+    LetJoin (u, loop, cont)
 
-and[@inline never] transform_for env idx s e dir body =
-  let loop_env =
-    { env with
-      scope = { env.scope with
-        owned = Ident.Set.empty;
-        frame_borrowed = Ident.Set.union env.scope.frame_borrowed env.scope.owned;
-        imm = Ident.Set.add idx env.scope.imm;
-        no_release_muts = env.scope.muts };
-      exn = Exn_frame.non_tail env.exn }
-  in
-  let body' = transform_aexpr loop_env body in
-  if Ident.Set.is_empty env.scope.owned && Ident.Set.is_empty env.scope.muts then
-    For (idx, s, e, dir, body')
-  else
-    let u = Ident.create_local "fend" in
-    let dead_muts = Ident.Set.diff env.scope.muts env.scope.no_release_muts in
-    let cont =
-      emit_drops env env.scope.owned
-        (emit_mut_releases dead_muts (Halt (Var u)))
-    in
-    LetJoin (u, For (idx, s, e, dir, body'), cont)
+and transform_while env cond body =
+  transform_loop env ~label:"wend" ~imm:env.scope.imm (fun region ->
+    let cond = transform_aexpr region cond in
+    While (cond, transform_aexpr region body))
+
+and transform_for env idx start stop dir body =
+  let imm = Ident.Set.add idx env.scope.imm in
+  transform_loop env ~label:"fend" ~imm (fun region ->
+    For (idx, start, stop, dir, transform_aexpr region body))
 
 and transform_view env id source body =
   let owners = keep_view_owners env (atom_vars source) in
@@ -716,21 +599,15 @@ and transform_view env id source body =
         view_owners = Ident.Map.add id owners env.scope.view_owners;
         slot_snapshots } } in
   let live = Ident.Set.union owners (live_with_handlers env body) in
-  let live = if can_raise env body then Ident.Set.union live env.exn.try_owned else live in
+  let live = include_try_owners env body live in
   let dead = Ident.Set.diff env.scope.owned live in
   let body = transform_aexpr { env with scope = { env.scope with owned = Ident.Set.diff env.scope.owned dead } } body in
   emit_drops env dead (Let (id, Atom source, body))
 
 and transform_join env id rhs body : Anf.aexpr =
   let base_live_body = Ident.Set.remove id (live_with_handlers env body) in
-  let live_body_only =
-    if can_raise env body then Ident.Set.union base_live_body env.exn.try_owned
-    else base_live_body
-  in
-  let live_rhs =
-    Ident.Set.union (live_with_handlers env rhs)
-      (if can_raise env rhs then env.exn.try_owned else Ident.Set.empty)
-  in
+  let live_body_only = include_try_owners env body base_live_body in
+  let live_rhs = include_try_owners env rhs (live_with_handlers env rhs) in
   let shared = Ident.Set.inter env.scope.owned live_body_only in
   let owned_rhs_only = Ident.Set.diff env.scope.owned live_body_only in
   let dead_before = Ident.Set.diff owned_rhs_only live_rhs in
@@ -754,12 +631,12 @@ and transform_join env id rhs body : Anf.aexpr =
   let body' = transform_aexpr env_body body in
   emit_drops env dead_before (LetJoin (id, rhs', body'))
 
-and transform_let env id ce body =
+and[@inline never] transform_binding env (binding : Binding.t) id ce body =
   let ce = specialize_ownership env ce in
   let ce_may_raise = ce_may_raise env ce in
   let base_live_body = Ident.Set.remove id (live_with_handlers env body) in
   let tail_result =
-    env.exn.in_tail && env.exn.try_depth = 0
+    binding = Value && env.exn.in_tail && env.exn.try_depth = 0
     && Ident.Set.is_empty env.scope.frame_borrowed
     && Ident.Set.is_empty env.scope.muts
     && match body with Halt (Var v) -> Ident.same id v | _ -> false
@@ -779,9 +656,14 @@ and transform_let env id ce body =
         Anf.DirectApp ({ target with borrowed_entry = None }, args)
     | ce -> ce
   in
-  let borrow = Option.bind (borrowed_call env base_live_body ce) (fun ((_, pairs) as entry) ->
-    let flags, args = List.split pairs in
-    if can_forward_borrow flags args then Some entry else None) in
+  let borrow =
+    match binding with
+    | Mutable _ -> None
+    | Value ->
+        Option.bind (borrowed_call env base_live_body ce) (fun ((_, pairs) as entry) ->
+          let flags, args = List.split pairs in
+          if can_forward_borrow flags args then Some entry else None)
+  in
   let borrowed_in_ce, consumed_in_ce, rebuild =
     match borrow with
     | None ->
@@ -794,41 +676,33 @@ and transform_let env id ce body =
         atoms_vars borrowed, consumed, rebuild
   in
   let borrowed_in_ce = keep_view_owners env borrowed_in_ce in
-  let live_before_ce =
-    Ident.Set.union base_live_body
-      (if ce_may_raise || can_raise env body then env.exn.try_owned
-       else Ident.Set.empty)
-  in
-  let live_after = Ident.Set.union live_before_ce borrowed_in_ce in
+  let live_for_body = include_try_owners env body base_live_body in
+  let live_after = Ident.Set.union live_for_body borrowed_in_ce in
+  let live_after = if ce_may_raise then Ident.Set.union live_after env.exn.try_owned else live_after in
   prepare_consumed env ~borrowed_also:borrowed_in_ce ~live_after
     consumed_in_ce (fun remaining_owned atoms' ->
       let ce' = rebuild atoms' in
-      let used_before =
-        Ident.Set.union borrowed_in_ce live_before_ce
-      in
-      let dead_before = Ident.Set.diff remaining_owned used_before in
+      let dead_before = Ident.Set.diff remaining_owned live_after in
       let rem_after_before = Ident.Set.diff remaining_owned dead_before in
-      let live_for_after_ce =
-        Ident.Set.union base_live_body
-          (if can_raise env body then env.exn.try_owned else Ident.Set.empty)
+      let dead_after = Ident.Set.diff rem_after_before live_for_body in
+      let owned = Ident.Set.diff rem_after_before dead_after in
+      let scope, make_let =
+        match binding with
+        | Value ->
+            let immediate = Ident.Set.mem id env.facts.typed_imm || is_imm_cexpr env ce in
+            { env.scope with owned = Ident.Set.add id owned;
+                             imm = set_imm env.scope.imm id immediate },
+            (fun next -> Anf.Let (id, ce', next))
+        | Mutable { immediate } ->
+            let muts = if immediate then env.scope.muts else Ident.Set.add id env.scope.muts in
+            { env.scope with owned; muts; imm = set_imm env.scope.imm id immediate },
+            (fun next -> Anf.MutLet (id, ce', next))
       in
-      let dead_after = Ident.Set.diff rem_after_before live_for_after_ce in
-      let live_for_body = Ident.Set.diff rem_after_before dead_after in
-      let is_imm = Ident.Set.mem id env.facts.typed_imm || is_imm_cexpr env ce in
-      let env_body =
-        { env with
-          scope = { env.scope with
-            owned = Ident.Set.add id live_for_body;
-            imm =
-            (if is_imm then Ident.Set.add id env.scope.imm
-             else Ident.Set.remove id env.scope.imm) } }
-      in
-      let body' = transform_aexpr env_body body in
+      let body' = transform_aexpr { env with scope } body in
       let body_with_dead_after = emit_drops env dead_after body' in
       let is_pure_tail =
         tail_result && Ident.Set.is_empty rem_after_before && Ident.Set.is_empty dead_after
       in
-      let make_let next = Anf.Let (id, ce', next) in
       let node =
         emit_shadowed_call env ~ce:ce' ~ce_may_raise ~is_pure_tail
           ~rem_after_before ~body_cont:body_with_dead_after make_let
@@ -836,11 +710,7 @@ and transform_let env id ce body =
       emit_drops env dead_before node)
 
 and transform_branch (env : state) (arm : Anf.aexpr) : Anf.aexpr =
-  let base_live = live_with_handlers env arm in
-  let live =
-    if can_raise env arm then Ident.Set.union base_live env.exn.try_owned
-    else base_live
-  in
+  let live = include_try_owners env arm (live_with_handlers env arm) in
   let dead = Ident.Set.diff env.scope.owned live in
   let arm' = transform_aexpr { env with scope = { env.scope with owned = Ident.Set.diff env.scope.owned dead } } arm in
   emit_drops env dead arm'
@@ -880,16 +750,11 @@ and transform_pure_group env (bindings : Anf.rec_binding list) body =
   let include_body used (rb : Anf.rec_binding) =
     Ident.Set.union used (Anf.free_vars rb.def.body)
   in
-  let rec reachable used =
-    let next = List.fold_left (fun used (rb : Anf.rec_binding) ->
-      if Ident.Set.mem rb.id used then include_body used rb else used) used workers
-    in
-    if Ident.Set.equal used next then used else reachable next
-  in
   let exported_workers = List.fold_left (fun roots (rb : Anf.rec_binding) ->
     if rb.def.private_entry then roots else Ident.Set.add rb.id roots)
     (Anf.free_vars body) workers in
-  let used = reachable (List.fold_left include_body exported_workers bindings) in
+  let used = Anf.reachable_functions (List.fold_left include_body exported_workers bindings)
+      (List.map (fun (rb : Anf.rec_binding) -> rb.id, rb.def) workers) in
   LetRec (bindings @ List.filter (fun (rb : Anf.rec_binding) -> Ident.Set.mem rb.id used) workers, body)
 
 and transform_fun (env : state) ~self_id ~has_closure
@@ -911,10 +776,7 @@ and transform_fun (env : state) ~self_id ~has_closure
     | None -> Ident.Map.empty
     | Some owner ->
         let captures =
-          Anf.free_vars lf.body
-          |> Fun.flip Ident.Set.diff params
-          |> Fun.flip Ident.Set.diff env.facts.pure
-          |> Ident.Set.remove owner
+          Ident.Set.remove owner (Ident.Set.diff (Anf.parameter_free_vars lf) env.facts.pure)
         in
         let owner = Ident.Set.singleton owner in
         Ident.Set.fold (fun id views -> Ident.Map.add id owner views) captures Ident.Map.empty

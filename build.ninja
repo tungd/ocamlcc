@@ -57,72 +57,6 @@ rule run
   pool = console
   description = RUN $in
 
-# ---------------------------------------------------------------- QBE ----
-
-qbe_common = main util parse abi cfg mem ssa alias load copy fold gvn gcm simpl ifopt live spill rega emit
-
-build $builddir/qbe/config.h: gen_config
-
-build $builddir/qbe/main.o:    cc_qbe $qbe_dir/main.c    | $qbe_dir/all.h $qbe_dir/ops.h $builddir/qbe/config.h
-build $builddir/qbe/util.o:    cc_qbe $qbe_dir/util.c    | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/parse.o:   cc_qbe $qbe_dir/parse.c   | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/abi.o:     cc_qbe $qbe_dir/abi.c     | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/cfg.o:     cc_qbe $qbe_dir/cfg.c     | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/mem.o:     cc_qbe $qbe_dir/mem.c     | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/ssa.o:     cc_qbe $qbe_dir/ssa.c     | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/alias.o:   cc_qbe $qbe_dir/alias.c   | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/load.o:    cc_qbe $qbe_dir/load.c    | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/copy.o:    cc_qbe $qbe_dir/copy.c    | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/fold.o:    cc_qbe $qbe_dir/fold.c    | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/gvn.o:     cc_qbe $qbe_dir/gvn.c     | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/gcm.o:     cc_qbe $qbe_dir/gcm.c     | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/simpl.o:   cc_qbe $qbe_dir/simpl.c   | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/ifopt.o:   cc_qbe $qbe_dir/ifopt.c   | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/live.o:    cc_qbe $qbe_dir/live.c    | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/spill.o:   cc_qbe $qbe_dir/spill.c   | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/rega.o:    cc_qbe $qbe_dir/rega.c    | $qbe_dir/all.h $qbe_dir/ops.h
-build $builddir/qbe/emit.o:    cc_qbe $qbe_dir/emit.c    | $qbe_dir/all.h $qbe_dir/ops.h
-
-build $builddir/qbe/amd64/targ.o:   cc_qbe $qbe_dir/amd64/targ.c   | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/amd64/all.h
-build $builddir/qbe/amd64/sysv.o:   cc_qbe $qbe_dir/amd64/sysv.c   | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/amd64/all.h
-build $builddir/qbe/amd64/isel.o:   cc_qbe $qbe_dir/amd64/isel.c   | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/amd64/all.h
-build $builddir/qbe/amd64/emit.o:   cc_qbe $qbe_dir/amd64/emit.c   | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/amd64/all.h
-build $builddir/qbe/amd64/winabi.o: cc_qbe $qbe_dir/amd64/winabi.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/amd64/all.h
-
-build $builddir/qbe/arm64/targ.o: cc_qbe $qbe_dir/arm64/targ.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/arm64/all.h
-build $builddir/qbe/arm64/abi.o:  cc_qbe $qbe_dir/arm64/abi.c  | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/arm64/all.h
-build $builddir/qbe/arm64/isel.o: cc_qbe $qbe_dir/arm64/isel.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/arm64/all.h
-build $builddir/qbe/arm64/emit.o: cc_qbe $qbe_dir/arm64/emit.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/arm64/all.h
-
-build $builddir/qbe/rv64/targ.o: cc_qbe $qbe_dir/rv64/targ.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/rv64/all.h
-build $builddir/qbe/rv64/abi.o:  cc_qbe $qbe_dir/rv64/abi.c  | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/rv64/all.h
-build $builddir/qbe/rv64/isel.o: cc_qbe $qbe_dir/rv64/isel.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/rv64/all.h
-build $builddir/qbe/rv64/emit.o: cc_qbe $qbe_dir/rv64/emit.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/rv64/all.h
-
-build $builddir/qbe/qbe_lib.o: cc_qbe $qbe_dir/qbe_lib.c | $qbe_dir/all.h $qbe_dir/ops.h $qbe_dir/qbe_lib.h $builddir/qbe/config.h
-
-build $builddir/qbe/libqbe.a: ar $builddir/qbe/qbe_lib.o $builddir/qbe/util.o $builddir/qbe/parse.o $builddir/qbe/abi.o $builddir/qbe/cfg.o $builddir/qbe/mem.o $builddir/qbe/ssa.o $builddir/qbe/alias.o $builddir/qbe/load.o $builddir/qbe/copy.o $builddir/qbe/fold.o $builddir/qbe/gvn.o $builddir/qbe/gcm.o $builddir/qbe/simpl.o $builddir/qbe/ifopt.o $builddir/qbe/live.o $builddir/qbe/spill.o $builddir/qbe/rega.o $builddir/qbe/emit.o $builddir/qbe/amd64/targ.o $builddir/qbe/amd64/sysv.o $builddir/qbe/amd64/isel.o $builddir/qbe/amd64/emit.o $builddir/qbe/amd64/winabi.o $builddir/qbe/arm64/targ.o $builddir/qbe/arm64/abi.o $builddir/qbe/arm64/isel.o $builddir/qbe/arm64/emit.o $builddir/qbe/rv64/targ.o $builddir/qbe/rv64/abi.o $builddir/qbe/rv64/isel.o $builddir/qbe/rv64/emit.o
-
-build $builddir/qbe/qbe: link_qbe $builddir/qbe/main.o $builddir/qbe/util.o $builddir/qbe/parse.o $builddir/qbe/abi.o $builddir/qbe/cfg.o $builddir/qbe/mem.o $builddir/qbe/ssa.o $builddir/qbe/alias.o $builddir/qbe/load.o $builddir/qbe/copy.o $builddir/qbe/fold.o $builddir/qbe/gvn.o $builddir/qbe/gcm.o $builddir/qbe/simpl.o $builddir/qbe/ifopt.o $builddir/qbe/live.o $builddir/qbe/spill.o $builddir/qbe/rega.o $builddir/qbe/emit.o $builddir/qbe/amd64/targ.o $builddir/qbe/amd64/sysv.o $builddir/qbe/amd64/isel.o $builddir/qbe/amd64/emit.o $builddir/qbe/amd64/winabi.o $builddir/qbe/arm64/targ.o $builddir/qbe/arm64/abi.o $builddir/qbe/arm64/isel.o $builddir/qbe/arm64/emit.o $builddir/qbe/rv64/targ.o $builddir/qbe/rv64/abi.o $builddir/qbe/rv64/isel.o $builddir/qbe/rv64/emit.o
-
-# ------------------------------------------------------------ runtime ----
-
-build $builddir/rt/pal.o:      cc_rt runtime/pal.c      | runtime/pal.h
-build $builddir/rt/pal_ctx.o:  as_obj runtime/pal_ctx.S
-build $builddir/rt/arc.o: cc_rt runtime/arc.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/rt/slab.o: cc_rt runtime/slab.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/rt/cycle.o: cc_rt runtime/cycle.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/rt/weak.o: cc_rt runtime/weak.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/rt/primitives.o: cc_rt runtime/primitives.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h runtime/bigarray.inc $
-  runtime/caml_compat.inc runtime/caml/mlvalues.h runtime/caml/alloc.h runtime/caml/custom.h $
-  runtime/caml/callback.h runtime/caml/fail.h runtime/caml/hash.h runtime/caml/intext.h
-build $builddir/rt/closure.o:  cc_rt runtime/closure.c  | runtime/arc.h runtime/fiber.h runtime/pal.h
-build $builddir/rt/fiber.o:    cc_rt runtime/fiber.c    | runtime/fiber.h runtime/arc.h runtime/pal.h
-build $builddir/rt/builtins.o:   cc_rt runtime/builtins.c
-build $builddir/rt/main_entry.o: cc_rt runtime/main_entry.c
-
-build $builddir/rt/libocamlrt.a: ar $builddir/rt/pal.o $builddir/rt/pal_ctx.o $builddir/rt/arc.o $builddir/rt/slab.o $builddir/rt/cycle.o $builddir/rt/weak.o $builddir/rt/primitives.o $builddir/rt/closure.o $builddir/rt/fiber.o $builddir/rt/builtins.o $builddir/rt/main_entry.o
-
 # Optional single-OS-thread runtime. Recompile the ARC implementation files.
 rule cc_rt_single
   command = $cc $rt_cflags -DOCAMLCC_SINGLE_THREAD_RC -Iruntime -c $in -o $out
@@ -132,17 +66,6 @@ rule copy_rt_single
   command = cp $in $builddir/rt-single/
   description = STAGE single-thread runtime objects
 
-build $builddir/rt-single/arc.o: cc_rt_single runtime/arc.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/rt-single/slab.o: cc_rt_single runtime/slab.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/rt-single/cycle.o: cc_rt_single runtime/cycle.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/rt-single/weak.o: cc_rt_single runtime/weak.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/rt-single/primitives.o: cc_rt_single runtime/primitives.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h runtime/bigarray.inc $
-  runtime/caml_compat.inc runtime/caml/mlvalues.h runtime/caml/alloc.h runtime/caml/custom.h $
-  runtime/caml/callback.h runtime/caml/fail.h runtime/caml/hash.h runtime/caml/intext.h
-build $builddir/rt-single/pal.o: cc_rt_single runtime/pal.c | runtime/pal.h
-build $builddir/rt-single/fiber.o: cc_rt_single runtime/fiber.c | runtime/fiber.h runtime/arc.h runtime/pal.h
-build $builddir/rt-single/pal_ctx.o $builddir/rt-single/closure.o $builddir/rt-single/builtins.o $builddir/rt-single/main_entry.o: copy_rt_single $builddir/rt/pal_ctx.o $builddir/rt/closure.o $builddir/rt/builtins.o $builddir/rt/main_entry.o
-build $builddir/rt-single/libocamlrt_st.a: ar $builddir/rt-single/arc.o $builddir/rt-single/slab.o $builddir/rt-single/cycle.o $builddir/rt-single/weak.o $builddir/rt-single/primitives.o $builddir/rt-single/pal.o $builddir/rt-single/pal_ctx.o $builddir/rt-single/closure.o $builddir/rt-single/fiber.o $builddir/rt-single/builtins.o $builddir/rt-single/main_entry.o
 rule single_rt_compat
   command = ln -sf libocamlrt_st.a $out
   description = ALIAS $out
@@ -209,8 +132,6 @@ rule host_golden_test
   description = TEST $in
   pool = console
 
-include host.ninja
-
 rule occ_compat
   command = ln -sf occ $out
   description = ALIAS $out
@@ -230,74 +151,10 @@ build $stdlibdir/libocamlstdlib.a $stdlibdir/libocamlstdlib.a.opt $stdlibdir/std
 
 # ------------------------------------------------------------ examples ----
 
-rule run_test
-  command = $builddir/$name > $builddir/$name.out && diff - tests/$name.expected < $builddir/$name.out && echo "PASS $name"
+rule compare_output
+  command = $program > $redirect && diff - $expected < $capture && echo "PASS$mode $name"
   pool = console
-  description = TEST $name
-
-build $builddir/hello.ssa: occ_ssa examples/hello.ml | $builddir/bin/occ
-build $builddir/hello.s: qbe_ssa $builddir/hello.ssa | $builddir/qbe/qbe
-build $builddir/hello: cc_link $builddir/hello.s $builddir/rt/libocamlrt.a
-
-build $builddir/fib.ssa: occ_ssa examples/fib.ml | $builddir/bin/occ
-build $builddir/fib.s: qbe_ssa $builddir/fib.ssa | $builddir/qbe/qbe
-build $builddir/fib: cc_link $builddir/fib.s $builddir/rt/libocamlrt.a
-
-build $builddir/tail.ssa: occ_ssa examples/tail.ml | $builddir/bin/occ
-build $builddir/tail.s: qbe_ssa $builddir/tail.ssa | $builddir/qbe/qbe
-build $builddir/tail: cc_link $builddir/tail.s $builddir/rt/libocamlrt.a
-
-build $builddir/bools.ssa: occ_ssa examples/bools.ml | $builddir/bin/occ
-build $builddir/bools.s: qbe_ssa $builddir/bools.ssa | $builddir/qbe/qbe
-build $builddir/bools: cc_link $builddir/bools.s $builddir/rt/libocamlrt.a
-
-build $builddir/strings.ssa: occ_ssa examples/strings.ml | $builddir/bin/occ
-build $builddir/strings.s: qbe_ssa $builddir/strings.ssa | $builddir/qbe/qbe
-build $builddir/strings: cc_link $builddir/strings.s $builddir/rt/libocamlrt.a
-
-build $builddir/match.ssa: occ_ssa examples/match.ml | $builddir/bin/occ
-build $builddir/match.s: qbe_ssa $builddir/match.ssa | $builddir/qbe/qbe
-build $builddir/match: cc_link $builddir/match.s $builddir/rt/libocamlrt.a
-
-build $builddir/mutual.ssa: occ_ssa examples/mutual.ml | $builddir/bin/occ
-build $builddir/mutual.s: qbe_ssa $builddir/mutual.ssa | $builddir/qbe/qbe
-build $builddir/mutual: cc_link $builddir/mutual.s $builddir/rt/libocamlrt.a
-
-build $builddir/adt.ssa: occ_ssa examples/adt.ml | $builddir/bin/occ
-build $builddir/adt.s: qbe_ssa $builddir/adt.ssa | $builddir/qbe/qbe
-build $builddir/adt: cc_link $builddir/adt.s $builddir/rt/libocamlrt.a
-
-build $builddir/closures.ssa: occ_ssa examples/closures.ml | $builddir/bin/occ
-build $builddir/closures.s: qbe_ssa $builddir/closures.ssa | $builddir/qbe/qbe
-build $builddir/closures: cc_link $builddir/closures.s $builddir/rt/libocamlrt.a
-build $builddir/objects.ssa: occ_ssa examples/objects.ml | $builddir/bin/occ $stdlibdir/stdlib.cmi
-  flags = --nostdlib -I $stdlibdir
-build $builddir/objects.s: qbe_ssa $builddir/objects.ssa | $builddir/qbe/qbe
-build $builddir/objects: cc_link $builddir/objects.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
-
-build $builddir/loops.ssa: occ_ssa examples/loops.ml | $builddir/bin/occ
-build $builddir/loops.s: qbe_ssa $builddir/loops.ssa | $builddir/qbe/qbe
-build $builddir/loops: cc_link $builddir/loops.s $builddir/rt/libocamlrt.a
-
-build $builddir/arrays_bytes.ssa: occ_ssa examples/arrays_bytes.ml | $builddir/bin/occ
-build $builddir/arrays_bytes.s: qbe_ssa $builddir/arrays_bytes.ssa | $builddir/qbe/qbe
-build $builddir/arrays_bytes: cc_link $builddir/arrays_bytes.s $builddir/rt/libocamlrt.a
-
-build $builddir/arc_test.ssa: occ_ssa examples/arc_test.ml | $builddir/bin/occ
-build $builddir/arc_test.s: qbe_ssa $builddir/arc_test.ssa | $builddir/qbe/qbe
-build $builddir/arc_test: cc_link $builddir/arc_test.s $builddir/rt/libocamlrt.a
-
-build $builddir/exn.ssa: occ_ssa examples/exn.ml | $builddir/bin/occ
-build $builddir/exn.s: qbe_ssa $builddir/exn.ssa | $builddir/qbe/qbe
-build $builddir/exn: cc_link $builddir/exn.s $builddir/rt/libocamlrt.a
-
-build $builddir/weak_cycle.ssa: occ_ssa examples/weak_cycle.ml | $builddir/bin/occ
-build $builddir/weak_cycle.s: qbe_ssa $builddir/weak_cycle.ssa | $builddir/qbe/qbe
-build $builddir/weak_cycle: cc_link $builddir/weak_cycle.s $builddir/rt/libocamlrt.a
-
-build $builddir/cycle_collect.ssa: occ_ssa examples/cycle_collect.ml | $builddir/bin/occ
-build $builddir/cycle_collect.s: qbe_ssa $builddir/cycle_collect.ssa | $builddir/qbe/qbe
-build $builddir/cycle_collect: cc_link $builddir/cycle_collect.s $builddir/rt/libocamlrt.a
+  description = TEST$mode $name
 
 build $builddir/mod_lib.cmi: occ_cmi examples/mod_lib.mli | $builddir/bin/occ
 build $builddir/mod_lib.ssa: occ_ssa examples/mod_lib.ml | $builddir/bin/occ $builddir/mod_lib.cmi
@@ -307,72 +164,16 @@ build $builddir/mod_lib.s: qbe_ssa $builddir/mod_lib.ssa | $builddir/qbe/qbe
 build $builddir/mod_main.ssa: occ_ssa examples/mod_main.ml | $builddir/bin/occ $builddir/mod_lib.cmi
   flags = -I $builddir
 build $builddir/mod_main.s: qbe_ssa $builddir/mod_main.ssa | $builddir/qbe/qbe
-build $builddir/mod_main: cc_link $builddir/mod_main.s $builddir/mod_lib.s $builddir/rt/libocamlrt.a
-
-build $builddir/stdlib_test.ssa: occ_ssa examples/stdlib_test.ml | $builddir/bin/occ $stdlibdir/stdlib.cmi
-  flags = --nostdlib -I $stdlibdir
-build $builddir/stdlib_test.s: qbe_ssa $builddir/stdlib_test.ssa | $builddir/qbe/qbe
-build $builddir/stdlib_test: cc_link $builddir/stdlib_test.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
-
-build $builddir/fiber_test.ssa: occ_ssa examples/fiber_test.ml | $builddir/bin/occ $stdlibdir/stdlib.cmi
-  flags = --nostdlib -I $stdlibdir
-build $builddir/fiber_test.s: qbe_ssa $builddir/fiber_test.ssa | $builddir/qbe/qbe
-build $builddir/fiber_test: cc_link $builddir/fiber_test.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
-
-build $builddir/fiber_io.ssa: occ_ssa examples/fiber_io.ml | $builddir/bin/occ $stdlibdir/stdlib.cmi
-  flags = --nostdlib -I $stdlibdir
-build $builddir/fiber_io.s: qbe_ssa $builddir/fiber_io.ssa | $builddir/qbe/qbe
-build $builddir/fiber_io: cc_link $builddir/fiber_io.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
-
 build smoke: run $builddir/hello
 
-build test_hello: run_test | $builddir/hello
-  name = hello
-build test_fib: run_test | $builddir/fib
-  name = fib
-build test_tail: run_test | $builddir/tail
-  name = tail
-build test_bools: run_test | $builddir/bools
-  name = bools
-build test_strings: run_test | $builddir/strings
-  name = strings
-build test_match: run_test | $builddir/match
-  name = match
-build test_mutual: run_test | $builddir/mutual
-  name = mutual
-build test_adt: run_test | $builddir/adt
-  name = adt
-build test_closures: run_test | $builddir/closures
-  name = closures
-build test_objects: run_test | $builddir/objects
-  name = objects
-build test_loops: run_test | $builddir/loops
-  name = loops
-build test_arrays_bytes: run_test | $builddir/arrays_bytes
-  name = arrays_bytes
-build test_arc_test: run_test | $builddir/arc_test
-  name = arc_test
-build test_exn: run_test | $builddir/exn
-  name = exn
-build test_weak_cycle: run_test | $builddir/weak_cycle
-  name = weak_cycle
-build test_cycle_collect: run_test | $builddir/cycle_collect
-  name = cycle_collect
-build test_mod_main: run_test | $builddir/mod_main
-  name = mod_main
-build test_stdlib_test: run_test | $builddir/stdlib_test
-  name = stdlib_test
-build test_fiber_test: run_test | $builddir/fiber_test
-  name = fiber_test
-build test_fiber_io: run_test | $builddir/fiber_io
-  name = fiber_io
-
-rule run_fiber_wait
-  command = sh $in $builddir/bin/occ
-  description = TEST Fiber descriptor waits
+rule run_script
+  command = sh $in $args
+  description = TEST $label
   pool = console
 
-build test_fiber_wait: run_fiber_wait tests/fiber_wait.sh | $builddir/bin/occ $builddir/qbe/qbe $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a $builddir/rt-single/libocamlrt_st.a
+build test_fiber_wait: run_script tests/fiber_wait.sh | $builddir/bin/occ $builddir/qbe/qbe $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a $builddir/rt-single/libocamlrt_st.a
+  args = $builddir/bin/occ
+  label = Fiber descriptor waits
 
 rule qbe_pic_check
   command = $builddir/qbe/qbe -t arm64 $in > $builddir/mod_lib.arm64.s && grep -q ':got:ocamlcc_global_Mod_lib' $builddir/mod_lib.arm64.s && grep -q ':got_lo12:ocamlcc_global_Mod_lib' $builddir/mod_lib.arm64.s && ! grep -E 'adrp[[:space:]]+[^,]+,[[:space:]]*ocamlcc_global_Mod_lib' $builddir/mod_lib.arm64.s && $builddir/qbe/qbe -t amd64_sysv $in > $builddir/mod_lib.amd64.s && grep -q 'ocamlcc_global_Mod_lib@gotpcrel(%rip)' $builddir/mod_lib.amd64.s && grep -q 'callq arc_alloc@plt' $builddir/mod_lib.amd64.s && grep -q 'callq ocamlcc_set_exn@plt' $builddir/mod_lib.amd64.s && printf 'export function w $$win_id(w %%x) {\n@start\n\tret %%x\n}\n' | $builddir/qbe/qbe -t amd64_win > $builddir/win_check.s && echo "PASS qbe_pic_check"
@@ -387,24 +188,12 @@ rule cc_pic_host
   command = $cc -fPIC tests/pic_so_host.c $in -Wl,-rpath,$builddir -o $out
   description = HOST $out
 
-rule run_pic_so
-  command = env LD_LIBRARY_PATH=$builddir DYLD_LIBRARY_PATH=$builddir $builddir/pic_so_host > $builddir/pic_so.out && diff - tests/pic_so.expected < $builddir/pic_so.out && echo "PASS pic_so"
-  pool = console
-  description = TEST pic_so
-
 build $builddir/libmod_lib.so: cc_shared $builddir/mod_lib.s $builddir/rt/libocamlrt.a
 build $builddir/pic_so_host: cc_pic_host $builddir/libmod_lib.so | tests/pic_so_host.c
 build test_qbe_pic: qbe_pic_check $builddir/mod_lib.ssa | $builddir/qbe/qbe
-build test_pic_so: run_pic_so | $builddir/pic_so_host tests/pic_so.expected
-
 rule cc_mt_host
   command = $cc -O2 -g -pthread tests/mt_ffi_host.c $in -lm -o $out
   description = LINK(MT) $out
-
-rule run_mt_ffi
-  command = $builddir/mt_ffi_host > $builddir/mt_ffi.out && diff - tests/mt_ffi.expected < $builddir/mt_ffi.out && echo "PASS mt_ffi"
-  pool = console
-  description = TEST mt_ffi
 
 build $builddir/mt_ffi_lib.cmi: occ_cmi examples/mt_ffi_lib.mli | $builddir/bin/occ $stdlibdir/stdlib.cmi
   flags = --nostdlib -I $stdlibdir
@@ -412,24 +201,6 @@ build $builddir/mt_ffi_lib.ssa: occ_ssa examples/mt_ffi_lib.ml | $builddir/bin/o
   flags = --nostdlib -I $stdlibdir -I $builddir --cmi-prefix $builddir/mt_ffi_lib --mod
 build $builddir/mt_ffi_lib.s: qbe_ssa $builddir/mt_ffi_lib.ssa | $builddir/qbe/qbe
 build $builddir/mt_ffi_host: cc_mt_host $builddir/mt_ffi_lib.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a | tests/mt_ffi_host.c
-build test_mt_ffi: run_mt_ffi | $builddir/mt_ffi_host tests/mt_ffi.expected
-
-build $builddir/tupled_letrec.ssa: occ_ssa examples/tupled_letrec.ml | $builddir/bin/occ $stdlibdir/stdlib.cmi
-  flags = --nostdlib -I $stdlibdir
-build $builddir/tupled_letrec.s: qbe_ssa $builddir/tupled_letrec.ssa | $builddir/qbe/qbe
-build $builddir/tupled_letrec: cc_link $builddir/tupled_letrec.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
-
-build test_tupled_letrec: run_test | $builddir/tupled_letrec
-  name = tupled_letrec
-
-build $builddir/primitives_test.ssa: occ_ssa examples/primitives_test.ml | $builddir/bin/occ $stdlibdir/stdlib.cmi
-  flags = --nostdlib -I $stdlibdir
-build $builddir/primitives_test.s: qbe_ssa $builddir/primitives_test.ssa | $builddir/qbe/qbe
-build $builddir/primitives_test: cc_link $builddir/primitives_test.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
-
-build test_primitives_test: run_test | $builddir/primitives_test
-  name = primitives_test
-
 rule occ_bindgen
   command = $builddir/bin/occ bindgen $flags $in -o $builddir/bindgen_lib.h --shim $builddir/bindgen_lib_shim.c
   description = BINDGEN $in
@@ -437,11 +208,6 @@ rule occ_bindgen
 rule cc_bindgen_host
   command = $cc -std=c99 -O2 -g -Wall -Wextra -Werror -I$builddir $in -lm -o $out
   description = LINK(BINDGEN) $out
-
-rule run_bindgen
-  command = $builddir/bindgen_host > $builddir/bindgen.out && diff - tests/bindgen_host.expected < $builddir/bindgen.out && echo "PASS bindgen"
-  pool = console
-  description = TEST bindgen
 
 build $builddir/bindgen_lib.cmi: occ_cmi examples/bindgen_lib.mli | $builddir/bin/occ $stdlibdir/stdlib.cmi
   flags = --nostdlib -I $stdlibdir
@@ -451,12 +217,7 @@ build $builddir/bindgen_lib.s: qbe_ssa $builddir/bindgen_lib.ssa | $builddir/qbe
 build $builddir/bindgen_lib.h | $builddir/bindgen_lib_shim.c: occ_bindgen examples/bindgen_lib.mli | $builddir/bin/occ $stdlibdir/stdlib.cmi
   flags = --nostdlib -I $stdlibdir
 build $builddir/bindgen_host: cc_bindgen_host tests/bindgen_host.c $builddir/bindgen_lib_shim.c $builddir/bindgen_lib.s $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a | $builddir/bindgen_lib.h
-build test_bindgen: run_bindgen | $builddir/bindgen_host tests/bindgen_host.expected
-
 build $builddir/stdlib_runtime: cc_link tests/stdlib_runtime.c $builddir/rt/libocamlrt.a
-build test_stdlib_runtime: run_test | $builddir/stdlib_runtime tests/stdlib_runtime.expected
-  name = stdlib_runtime
-
 rule run_single_thread_rc_test
   command = python3 tests/check_single_thread_rc.py $builddir/rt-single/single_thread_rc $builddir/rt-single/cycle_collect tests/cycle_collect.expected
   description = TEST single_thread_rc
@@ -468,75 +229,46 @@ build $builddir/rt-single/cycle_collect.s: qbe_ssa $builddir/rt-single/cycle_col
 build $builddir/rt-single/cycle_collect: cc_link $builddir/rt-single/cycle_collect.s $builddir/rt-single/libocamlrt.a
 build test_single_thread_rc: run_single_thread_rc_test | $builddir/rt-single/single_thread_rc $builddir/rt-single/cycle_collect tests/check_single_thread_rc.py tests/cycle_collect.expected
 
-rule run_single_thread_driver
-  command = sh tests/single_thread_driver.sh $builddir/bin/occ $stdlibdir $builddir/rt-single/fiber.o
-  description = TEST automatic single-thread ARC pairing
-  pool = console
-
-build test_single_thread_driver: run_single_thread_driver tests/single_thread_driver.sh examples/cycle_collect.ml tests/cycle_collect.expected | $builddir/bin/occ $builddir/qbe/qbe $builddir/rt-single/libocamlrt_st.a $stdlibdir/libocamlstdlib.a.opt
+build test_single_thread_driver: run_script tests/single_thread_driver.sh | examples/cycle_collect.ml tests/cycle_collect.expected $builddir/bin/occ $builddir/qbe/qbe $builddir/rt-single/libocamlrt_st.a $stdlibdir/libocamlstdlib.a.opt
+  args = $builddir/bin/occ $stdlibdir $builddir/rt-single/fiber.o
+  label = automatic single-thread ARC pairing
 
 rule run_native_ffi
-  command = $builddir/bin/occ build --work-dir $builddir/native_ffi-work --stdlib-dir $stdlibdir $in -o $builddir/native_ffi && $builddir/native_ffi
+  command = $builddir/bin/occ build --work-dir $builddir/native_ffi-work --stdlib-dir $stdlibdir --cflags -Iruntime $in -o $builddir/native_ffi && $builddir/native_ffi
   pool = console
   description = TEST native FFI
 
 build test_native_ffi: run_native_ffi tests/native_ffi/main.ml tests/native_ffi/stubs.c | $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a $stdlibdir/libocamlstdlib.a
 
-rule run_stdlib_opt
-  command = sh tests/stdlib_opt/run.sh
-  pool = console
-  description = TEST stdlib export summaries
+build test_stdlib_opt: run_script tests/stdlib_opt/run.sh | tests/stdlib_opt/main.ml $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a $stdlibdir/libocamlstdlib.a.opt
+  label = stdlib export summaries
 
-build test_stdlib_opt: run_stdlib_opt tests/stdlib_opt/run.sh tests/stdlib_opt/main.ml | $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a $stdlibdir/libocamlstdlib.a.opt
+build test_default_stdlib: run_script tests/default_stdlib.sh | $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a $stdlibdir/libocamlstdlib.a.opt
+  args = $builddir/bin/occ
+  label = default upstream stdlib
 
-rule run_default_stdlib
-  command = sh tests/default_stdlib.sh $builddir/bin/occ
-  description = TEST default upstream stdlib
-  pool = console
+build test_separate_exports: run_script tests/separate_exports/run.sh | tests/separate_exports/provider.ml tests/separate_exports/provider.mli tests/separate_exports/consumer.ml tests/separate_exports/entry.ml $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a $stdlibdir/libocamlstdlib.a.opt
+  label = separate export summaries
 
-build test_default_stdlib: run_default_stdlib tests/default_stdlib.sh | $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a $stdlibdir/libocamlstdlib.a.opt
+build test_qbe_arm64_long_branch: run_script tests/qbe_arm64_long_branch.sh | $builddir/qbe/qbe
+  args = $builddir/qbe/qbe
+  label = ARM64 conditional branch reach
 
-rule run_separate_exports
-  command = sh tests/separate_exports/run.sh
-  pool = console
-  description = TEST separate export summaries
+build test_qbe_tailcall: run_script tests/qbe_tailcall.sh | tests/qbe_tailcall.ssa $builddir/qbe/qbe
+  args = $builddir/qbe/qbe
+  label = QBE tail calls
 
-build test_separate_exports: run_separate_exports tests/separate_exports/run.sh tests/separate_exports/provider.ml tests/separate_exports/provider.mli tests/separate_exports/consumer.ml tests/separate_exports/entry.ml | $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a $stdlibdir/libocamlstdlib.a.opt
+build test_ocaml_tailcall: run_script tests/tailcall/run.sh | tests/tailcall/m1.ml tests/tailcall/m2.ml tests/tailcall/cps.ml tests/tailcall/slow.ml $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a $stdlibdir/libocamlstdlib.a.opt
+  args = $builddir/bin/occ $stdlibdir
+  label = OCaml tail calls
 
-rule run_qbe_arm64_long_branch
-  command = sh $in $builddir/qbe/qbe
-  description = TEST ARM64 conditional branch reach
-  pool = console
+build test_freestanding_linux: run_script tests/freestanding_linux.sh | tests/freestanding_linux/kernel.ml tests/freestanding_linux/linux_start.S tests/freestanding_linux/linux_freestanding.c $builddir/bin/occ $builddir/qbe/qbe
+  args = $builddir/bin/occ $builddir/qbe/qbe $cc
+  label = libc-free runtime on Linux
 
-build test_qbe_arm64_long_branch: run_qbe_arm64_long_branch tests/qbe_arm64_long_branch.sh | $builddir/qbe/qbe
-
-rule run_qbe_tailcall
-  command = sh tests/qbe_tailcall.sh $builddir/qbe/qbe
-  description = TEST QBE tail calls
-  pool = console
-
-build test_qbe_tailcall: run_qbe_tailcall tests/qbe_tailcall.sh tests/qbe_tailcall.ssa | $builddir/qbe/qbe
-
-rule run_ocaml_tailcall
-  command = sh tests/tailcall/run.sh $builddir/bin/occ $stdlibdir
-  description = TEST OCaml tail calls
-  pool = console
-
-build test_ocaml_tailcall: run_ocaml_tailcall tests/tailcall/run.sh tests/tailcall/m1.ml tests/tailcall/m2.ml tests/tailcall/cps.ml tests/tailcall/slow.ml | $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a $stdlibdir/libocamlstdlib.a.opt
-
-rule run_freestanding_linux
-  command = sh tests/freestanding_linux.sh $builddir/bin/occ $builddir/qbe/qbe $cc
-  description = TEST libc-free runtime on Linux
-  pool = console
-
-build test_freestanding_linux: run_freestanding_linux tests/freestanding_linux.sh tests/freestanding_linux/kernel.ml tests/freestanding_linux/linux_start.S tests/freestanding_linux/linux_freestanding.c | $builddir/bin/occ $builddir/qbe/qbe
-
-rule run_embedded_library
-  command = sh tests/embedded_prototype/run.sh $builddir/bin/occ
-  description = TEST embedded C library
-  pool = console
-
-build test_embedded_library: run_embedded_library tests/embedded_prototype/run.sh tests/embedded_prototype/score.ml tests/embedded_prototype/filter.ml tests/embedded_prototype/filter.mli tests/embedded_prototype/filter.c tests/embedded_prototype/filter.h tests/embedded_prototype/probe.c tests/embedded_prototype/projection.ml tests/embedded_prototype/projection_probe.c tests/embedded_prototype/features.ml tests/embedded_prototype/features_probe.c tests/embedded_prototype/bindgen_probe.c runtime/embedded/ocamlcc_embedded.c runtime/embedded/ocamlcc_embedded.h | $builddir/bin/occ
+build test_embedded_library: run_script tests/embedded_prototype/run.sh | tests/embedded_prototype/score.ml tests/embedded_prototype/filter.ml tests/embedded_prototype/filter.mli tests/embedded_prototype/filter.c tests/embedded_prototype/filter.h tests/embedded_prototype/probe.c tests/embedded_prototype/projection.ml tests/embedded_prototype/projection_probe.c tests/embedded_prototype/features.ml tests/embedded_prototype/features_probe.c tests/embedded_prototype/bindgen_probe.c runtime/embedded/ocamlcc_embedded.c runtime/embedded/ocamlcc_embedded.h $builddir/bin/occ
+  args = $builddir/bin/occ
+  label = embedded C library
 
 build test: phony test_host ocpkg_test test_qbe_arm64_long_branch test_qbe_tailcall test_ocaml_tailcall test_freestanding_linux test_embedded_library test_default_stdlib test_stdlib_opt test_separate_exports test_native_ffi test_single_thread_rc test_single_thread_driver test_stdlib_runtime test_hello test_fib test_tail test_bools test_strings test_match test_mutual test_adt test_closures test_objects test_loops test_arrays_bytes test_arc_test test_exn test_weak_cycle test_cycle_collect test_mod_main test_stdlib_test test_fiber_test test_fiber_io test_fiber_wait test_qbe_pic test_pic_so test_mt_ffi test_tupled_letrec test_primitives_test test_bindgen
 
@@ -548,98 +280,15 @@ rule cc_link_asan
   command = $cc -fsanitize=address,undefined -fno-sanitize-recover=all -pthread $in -lm -o $out
   description = LINK(ASAN) $out
 
-rule run_asan_test
-  command = $builddir/asan/$name > $builddir/asan/$name.out && diff - tests/$name.expected < $builddir/asan/$name.out && echo "PASS(ASAN) $name"
-  pool = console
-  description = TEST(ASAN) $name
-
-build $builddir/asan/rt/pal.o:      cc_rt_asan runtime/pal.c      | runtime/pal.h
-build $builddir/asan/rt/pal_ctx.o:  as_obj     runtime/pal_ctx.S
-build $builddir/asan/rt/arc.o: cc_rt_asan runtime/arc.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/asan/rt/slab.o: cc_rt_asan runtime/slab.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/asan/rt/cycle.o: cc_rt_asan runtime/cycle.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/asan/rt/weak.o: cc_rt_asan runtime/weak.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/asan/rt/primitives.o: cc_rt_asan runtime/primitives.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h runtime/bigarray.inc $
-  runtime/caml_compat.inc runtime/caml/mlvalues.h runtime/caml/alloc.h runtime/caml/custom.h $
-  runtime/caml/callback.h runtime/caml/fail.h runtime/caml/hash.h runtime/caml/intext.h
-build $builddir/asan/rt/closure.o:  cc_rt_asan runtime/closure.c  | runtime/arc.h runtime/pal.h
-build $builddir/asan/rt/fiber.o:    cc_rt_asan runtime/fiber.c    | runtime/fiber.h runtime/arc.h runtime/pal.h
-build $builddir/asan/rt/builtins.o:   cc_rt_asan runtime/builtins.c
-build $builddir/asan/rt/main_entry.o: cc_rt_asan runtime/main_entry.c
-
-build $builddir/asan/rt/libocamlrt.a: ar $builddir/asan/rt/pal.o $builddir/asan/rt/pal_ctx.o $builddir/asan/rt/arc.o $builddir/asan/rt/slab.o $builddir/asan/rt/cycle.o $builddir/asan/rt/weak.o $builddir/asan/rt/primitives.o $builddir/asan/rt/closure.o $builddir/asan/rt/fiber.o $builddir/asan/rt/builtins.o $builddir/asan/rt/main_entry.o
-
-build $builddir/asan/adt:           cc_link_asan $builddir/adt.s           $builddir/asan/rt/libocamlrt.a
-build $builddir/asan/closures:      cc_link_asan $builddir/closures.s      $builddir/asan/rt/libocamlrt.a
-build $builddir/asan/arrays_bytes:  cc_link_asan $builddir/arrays_bytes.s  $builddir/asan/rt/libocamlrt.a
-build $builddir/asan/arc_test:      cc_link_asan $builddir/arc_test.s      $builddir/asan/rt/libocamlrt.a
-build $builddir/asan/exn:           cc_link_asan $builddir/exn.s           $builddir/asan/rt/libocamlrt.a
-build $builddir/asan/weak_cycle:    cc_link_asan $builddir/weak_cycle.s    $builddir/asan/rt/libocamlrt.a
-build $builddir/asan/cycle_collect: cc_link_asan $builddir/cycle_collect.s $builddir/asan/rt/libocamlrt.a
-build $builddir/asan/mod_main:      cc_link_asan $builddir/mod_main.s $builddir/mod_lib.s $builddir/asan/rt/libocamlrt.a
-build $builddir/asan/stdlib_test:   cc_link_asan $builddir/stdlib_test.s   $stdlibdir/libocamlstdlib.a $builddir/asan/rt/libocamlrt.a
-build $builddir/asan/fiber_test:    cc_link_asan $builddir/fiber_test.s    $stdlibdir/libocamlstdlib.a $builddir/asan/rt/libocamlrt.a
-build $builddir/asan/fiber_io:      cc_link_asan $builddir/fiber_io.s      $stdlibdir/libocamlstdlib.a $builddir/asan/rt/libocamlrt.a
-
-build asan_adt:           run_asan_test | $builddir/asan/adt
-  name = adt
-build asan_closures:      run_asan_test | $builddir/asan/closures
-  name = closures
-build asan_arrays_bytes:  run_asan_test | $builddir/asan/arrays_bytes
-  name = arrays_bytes
-build asan_arc_test:      run_asan_test | $builddir/asan/arc_test
-  name = arc_test
-build asan_exn:           run_asan_test | $builddir/asan/exn
-  name = exn
-build asan_weak_cycle:    run_asan_test | $builddir/asan/weak_cycle
-  name = weak_cycle
-build asan_cycle_collect: run_asan_test | $builddir/asan/cycle_collect
-  name = cycle_collect
-build asan_mod_main:      run_asan_test | $builddir/asan/mod_main
-  name = mod_main
-build asan_stdlib_test:   run_asan_test | $builddir/asan/stdlib_test
-  name = stdlib_test
-build asan_fiber_test:    run_asan_test | $builddir/asan/fiber_test
-  name = fiber_test
-build asan_fiber_io:      run_asan_test | $builddir/asan/fiber_io
-  name = fiber_io
-
 build $builddir/asan/mt_ffi_host: cc_link_asan tests/mt_ffi_host.c $builddir/mt_ffi_lib.s $stdlibdir/libocamlstdlib.a $builddir/asan/rt/libocamlrt.a | tests/mt_ffi_host.c
-
-rule run_asan_mt_ffi
-  command = $builddir/asan/mt_ffi_host > $builddir/asan/mt_ffi.out && diff - tests/mt_ffi.expected < $builddir/asan/mt_ffi.out && echo "PASS(ASAN) mt_ffi"
-  pool = console
-  description = TEST(ASAN) mt_ffi
-
-build asan_mt_ffi: run_asan_mt_ffi | $builddir/asan/mt_ffi_host tests/mt_ffi.expected
-
-build $builddir/asan/tupled_letrec: cc_link_asan $builddir/tupled_letrec.s $stdlibdir/libocamlstdlib.a $builddir/asan/rt/libocamlrt.a
-
-build asan_tupled_letrec: run_asan_test | $builddir/asan/tupled_letrec
-  name = tupled_letrec
-
-build $builddir/asan/primitives_test: cc_link_asan $builddir/primitives_test.s $stdlibdir/libocamlstdlib.a $builddir/asan/rt/libocamlrt.a
-
-build asan_primitives_test: run_asan_test | $builddir/asan/primitives_test
-  name = primitives_test
 
 rule cc_link_asan_bindgen
   command = $cc -std=c99 -fsanitize=address,undefined -fno-sanitize-recover=all -I$builddir tests/bindgen_host.c $builddir/bindgen_lib_shim.c $builddir/bindgen_lib.s $stdlibdir/libocamlstdlib.a $builddir/asan/rt/libocamlrt.a -lm -o $out
   description = LINK(ASAN) $out
 
 build $builddir/asan/bindgen_host_bin: cc_link_asan_bindgen | $builddir/bindgen_lib.h $builddir/bindgen_lib_shim.c $builddir/bindgen_lib.s $stdlibdir/libocamlstdlib.a $builddir/asan/rt/libocamlrt.a tests/bindgen_host.c
-rule run_asan_bindgen
-  command = $builddir/asan/bindgen_host_bin > $builddir/asan/bindgen.out && diff - tests/bindgen_host.expected < $builddir/asan/bindgen.out && echo "PASS(ASAN) bindgen"
-  pool = console
-  description = TEST(ASAN) bindgen
-
-build asan_bindgen: run_asan_bindgen | $builddir/asan/bindgen_host_bin tests/bindgen_host.expected
-
 build $builddir/asan/stdlib_runtime: cc_link_asan tests/stdlib_runtime.c $builddir/asan/rt/libocamlrt.a
-build asan_stdlib_runtime: run_asan_test | $builddir/asan/stdlib_runtime tests/stdlib_runtime.expected
-  name = stdlib_runtime
-
-build asan_embedded_library: run_embedded_library tests/embedded_prototype/run.sh tests/embedded_prototype/score.ml tests/embedded_prototype/filter.ml tests/embedded_prototype/filter.mli tests/embedded_prototype/filter.c tests/embedded_prototype/filter.h tests/embedded_prototype/probe.c tests/embedded_prototype/projection.ml tests/embedded_prototype/projection_probe.c tests/embedded_prototype/features.ml tests/embedded_prototype/features_probe.c tests/embedded_prototype/bindgen_probe.c runtime/embedded/ocamlcc_embedded.c runtime/embedded/ocamlcc_embedded.h | $builddir/bin/occ
+build asan_embedded_library: phony test_embedded_library
 
 build asan_test: phony asan_stdlib_runtime asan_adt asan_closures asan_arrays_bytes asan_arc_test asan_exn asan_weak_cycle asan_cycle_collect asan_mod_main asan_stdlib_test asan_fiber_test asan_fiber_io asan_mt_ffi asan_tupled_letrec asan_primitives_test asan_bindgen asan_embedded_library
 
@@ -650,8 +299,6 @@ rule run_stdlib_compat
 
 build stdlib_compat: run_stdlib_compat | $stdlibdir/libocamlstdlib.a $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a
 
-default $builddir/bin/ocpkg $builddir/qbe/qbe $builddir/rt/libocamlrt.a $stdlibdir/libocamlstdlib.a.opt $builddir/bin/occ $builddir/bin/ocamlcc $builddir/hello
-
 # ThreadSanitizer variant: C11 data-race detection for the concurrent runtime.
 rule cc_rt_tsan
   command = $cc $rt_cflags -O1 -fsanitize=thread -fno-omit-frame-pointer -Iruntime -c $in -o $out
@@ -661,38 +308,8 @@ rule cc_link_tsan
   command = $cc -fsanitize=thread -pthread $in -lm -o $out
   description = LINK(TSAN) $out
 
-build $builddir/tsan/rt/pal.o:        cc_rt_tsan runtime/pal.c      | runtime/pal.h
-build $builddir/tsan/rt/pal_ctx.o:    as_obj     runtime/pal_ctx.S
-build $builddir/tsan/rt/arc.o: cc_rt_tsan runtime/arc.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/tsan/rt/slab.o: cc_rt_tsan runtime/slab.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/tsan/rt/cycle.o: cc_rt_tsan runtime/cycle.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/tsan/rt/weak.o: cc_rt_tsan runtime/weak.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/tsan/rt/primitives.o: cc_rt_tsan runtime/primitives.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h runtime/bigarray.inc $
-  runtime/caml_compat.inc runtime/caml/mlvalues.h runtime/caml/alloc.h runtime/caml/custom.h $
-  runtime/caml/callback.h runtime/caml/fail.h runtime/caml/hash.h runtime/caml/intext.h
-build $builddir/tsan/rt/closure.o:    cc_rt_tsan runtime/closure.c  | runtime/arc.h runtime/pal.h
-build $builddir/tsan/rt/fiber.o:      cc_rt_tsan runtime/fiber.c    | runtime/fiber.h runtime/arc.h runtime/pal.h
-build $builddir/tsan/rt/builtins.o:   cc_rt_tsan runtime/builtins.c
-build $builddir/tsan/rt/main_entry.o: cc_rt_tsan runtime/main_entry.c
-
-build $builddir/tsan/rt/libocamlrt.a: ar $builddir/tsan/rt/pal.o $builddir/tsan/rt/pal_ctx.o $builddir/tsan/rt/arc.o $builddir/tsan/rt/slab.o $builddir/tsan/rt/cycle.o $builddir/tsan/rt/weak.o $builddir/tsan/rt/primitives.o $builddir/tsan/rt/closure.o $builddir/tsan/rt/fiber.o $builddir/tsan/rt/builtins.o $builddir/tsan/rt/main_entry.o
-
 build $builddir/tsan/cc_reserved_race: cc_link_tsan tests/cc_reserved_race.c $builddir/tsan/rt/libocamlrt.a | tests/cc_reserved_race.c
 build $builddir/tsan/mt_ffi_host: cc_link_tsan tests/mt_ffi_host.c $builddir/mt_ffi_lib.s $stdlibdir/libocamlstdlib.a $builddir/tsan/rt/libocamlrt.a | tests/mt_ffi_host.c
-
-rule run_tsan_test
-  command = $builddir/tsan/$name > $builddir/tsan/$name.out 2>&1 && diff - tests/$name.expected < $builddir/tsan/$name.out && echo "PASS(TSAN) $name"
-  pool = console
-  description = TEST(TSAN) $name
-
-rule run_tsan_mt_ffi
-  command = $builddir/tsan/mt_ffi_host > $builddir/tsan/mt_ffi.out 2>&1 && diff - tests/mt_ffi.expected < $builddir/tsan/mt_ffi.out && echo "PASS(TSAN) mt_ffi"
-  pool = console
-  description = TEST(TSAN) mt_ffi
-
-build tsan_cc_reserved_race: run_tsan_test | $builddir/tsan/cc_reserved_race tests/cc_reserved_race.expected
-  name = cc_reserved_race
-build tsan_mt_ffi: run_tsan_mt_ffi | $builddir/tsan/mt_ffi_host tests/mt_ffi.expected
 
 build tsan_test: phony tsan_cc_reserved_race tsan_mt_ffi
 
@@ -708,10 +325,11 @@ rule verify_bootstrap
   depfile = $builddir/bootstrap/bootstrap.d
   restat = 1
 
+arc_unix = packages/ports/arc-unix
 build bootstrap_inputs: phony tools/bootstrap.py tools/stdlib_compat.py tools/fetch-ocaml-compiler-libs.py $
   $builddir/bootstrap/compiler-sources $builddir/bin/occ $builddir/qbe/qbe $
   $builddir/qbe/libqbe.a $builddir/rt/libocamlrt.a lib/qbe_embed_stub.c $
-  bootstrap/unix/unix.ml bootstrap/unix/unix.mli bootstrap/unix/unix_stubs.c $
+  $arc_unix/unix.ml $arc_unix/unix.mli $arc_unix/unix_stubs.c $
   bootstrap/stubs/compiler_stubs.c runtime/caml/alloc.h runtime/caml/memory.h
 
 build bootstrap_fetch: run_bootstrap
@@ -737,7 +355,7 @@ build $builddir/bootstrap/stage2/ocpkg: build_bootstrap_ocpkg tools/bootstrap-oc
   $builddir/bootstrap/stage2/compiler_stubs.o $builddir/bootstrap/stage2/qbe_embed_stub.o $
   $builddir/bootstrap/stage2/ocamlcc_objs/bigarray_header.ml $builddir/qbe/libqbe.a $
   $host/generated/ocpkg_version.ml bootstrap_ocpkg_sources bin/ocpkg_main.ml bin/ocpkg_curl.c lib/digest_stat.c $
-  packages/ports/arc-unix/unix.mli packages/ports/arc-unix/unix.ml packages/ports/arc-unix/unix_stubs.c $
+  $arc_unix/unix.mli $arc_unix/unix.ml $arc_unix/unix_stubs.c $
   runtime tools/curl-link-flags.sh ocamlcc.opam
 build bootstrap_ocpkg: phony $builddir/bootstrap/stage2/ocpkg
 
@@ -820,24 +438,21 @@ build ocpkg_catalog: run_ocpkg_test tests/ocpkg/catalog_daily.sh | $builddir/bin
 
 build ocpkg_mirage_ec: run_ocpkg_test tests/ocpkg/mirage_ec.sh | tests/ocpkg/mirage_ec_smoke.ml $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
 
-rule run_ocpkg_mirage
-  command = sh $in $builddir/bin/ocpkg "$$MIRAGE_CRYPTO_SOURCE"
-  description = TEST $in
-  pool = console
+build ocpkg_mirage_leaf: run_script tests/ocpkg/mirage_leaf.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a $builddir/rt-single/libocamlrt_st.a
+  args = $builddir/bin/ocpkg "$$MIRAGE_CRYPTO_SOURCE"
+  label = tests/ocpkg/mirage_leaf.sh
+build ocpkg_mirage_entropy: run_script tests/ocpkg/mirage_entropy.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a $builddir/rt-single/libocamlrt_st.a
+  args = $builddir/bin/ocpkg "$$MIRAGE_CRYPTO_SOURCE"
+  label = tests/ocpkg/mirage_entropy.sh
 
-build ocpkg_mirage_leaf: run_ocpkg_mirage tests/ocpkg/mirage_leaf.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a $builddir/rt-single/libocamlrt_st.a
-build ocpkg_mirage_entropy: run_ocpkg_mirage tests/ocpkg/mirage_entropy.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a $builddir/rt-single/libocamlrt_st.a
+build ocpkg_zarith: run_script tests/ocpkg/zarith.sh | tests/ocpkg/zarith_public.ml tools/stage-zarith.py tools/package_source.py $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a $builddir/rt-single/libocamlrt_st.a
+  args = $builddir/bin/ocpkg "$${ZARITH_SOURCE:?Set ZARITH_SOURCE to the unpacked Zarith 1.14 sources}"
+  label = Zarith C compatibility
 
-rule run_ocpkg_zarith
-  command = sh tests/ocpkg/zarith.sh $builddir/bin/ocpkg "$${ZARITH_SOURCE:?Set ZARITH_SOURCE to the unpacked Zarith 1.14 sources}"
-  description = TEST Zarith C compatibility
-  pool = console
+build dist_smoke: run_script tests/ocpkg/dist_smoke.sh | tests/ocpkg/tree_sitter_smoke.ml dist
+  args = "$$(sh tools/dist.sh --path)" "$$(mktemp -d)"
+  label = relocated distribution
 
-build ocpkg_zarith: run_ocpkg_zarith tests/ocpkg/zarith.sh tests/ocpkg/zarith_public.ml tools/stage-zarith.py | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a $builddir/rt-single/libocamlrt_st.a
+include host.ninja
 
-rule run_dist_smoke
-  command = sh tests/ocpkg/dist_smoke.sh "$$(sh tools/dist.sh --path)" "$$(mktemp -d)"
-  description = TEST relocated distribution
-  pool = console
-
-build dist_smoke: run_dist_smoke tests/ocpkg/dist_smoke.sh | tests/ocpkg/tree_sitter_smoke.ml dist
+default $builddir/bin/ocpkg $builddir/qbe/qbe $builddir/rt/libocamlrt.a $stdlibdir/libocamlstdlib.a.opt $builddir/bin/occ $builddir/bin/ocamlcc $builddir/hello

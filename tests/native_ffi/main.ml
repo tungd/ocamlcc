@@ -14,6 +14,7 @@ external digits : int -> int -> int -> int -> int -> int -> int -> int ->
 external null_value : unit -> int option = "ffi_null_value" [@@noalloc]
 external observe : 'a -> unit = "ffi_observe" [@@noalloc]
 external suspend_noalloc : unit -> unit = "ffi_suspend_noalloc" [@@noalloc]
+external named_values_match : unit -> bool = "ffi_named_values_match"
 
 let[@inline never] release_unknown value = observe value
 
@@ -46,6 +47,9 @@ let () =
   release_unknown (null_value ());
   release_unknown (-17);
   release_unknown (Some 17);
+  Callback.register "ffi.first" 23;
+  Callback.register "ffi.second" 42;
+  assert (named_values_match () && named_values_match ());
   let weak = Weak.create 1 in
   abandon_suspended_call weak;
   assert (not (Weak.check weak 0));

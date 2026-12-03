@@ -33,16 +33,18 @@ typedef enum FiberHandler {
     FIBER_HANDLER_COUNT
 } FiberHandler;
 
+typedef struct FiberShadowStack {
+    uint64_t *base;   /* pal_page_alloc buffer */
+    uint64_t *next;   /* live slots: [base, next) */
+    uint64_t *end;
+} FiberShadowStack;
+
 typedef struct Fiber {
     PalContext    ctx;
     uint8_t      *c_stack;       /* NULL for root main-thread fiber */
     size_t        c_stack_bytes;
-    uint64_t     *shadow_base;   /* pal_page_alloc buffer */
-    uint64_t     *shadow_sp;     /* live slots: [shadow_base, shadow_sp) */
-    uint64_t     *shadow_end;
-    void        **reuse_base;    /* pal_page_alloc buffer for open reuse tokens */
-    void        **reuse_sp;
-    void        **reuse_end;
+    FiberShadowStack values;    /* OCaml values */
+    FiberShadowStack reuse;     /* reuse tokens cast through uintptr_t */
     struct Fiber *caller;        /* link back to resuming fiber */
     int64_t       entry_closure; /* owned closure while executing */
     int64_t       result;        /* owned return / yield / resume payload */

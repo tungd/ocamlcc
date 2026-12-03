@@ -1,255 +1,68 @@
 (* Administrative normal form and queries shared by its passes. *)
 
-type const_item =
-  | C_int of int
-  | C_char of char
-  | C_string of string
-  | C_float of float
-  | C_int32 of int32
-  | C_int64 of int64
-  | C_nativeint of nativeint
-  | C_float_array of float list
-  | C_block of int * const_item list
+include Anf_types
 
-type exception_effect = No_raise | Finalizer_raise | May_raise
+let map_arms visit = List.map (fun (key, arm) -> key, visit arm)
 
-type atom =
-  | Var of Ident.t
-  | MutVar of Ident.t
-  | ModuleSlot of Ident.t * Lambda.value_kind
-  | BorrowedField of int * atom
-  | Int of int
-  | Char of char
-  | String of string
-  | Float of float
-  | Int32 of int32
-  | Int64 of int64
-  | Nativeint of nativeint
-  | ConstFloatArray of float list
-  | ConstBlock of int * const_item list
-  | Unit
+let map_switch_cases visit cases =
+  { cases with consts = map_arms visit cases.consts;
+               blocks = map_arms visit cases.blocks;
+               fail = Option.map visit cases.fail }
 
-type float_arithmetic = Addf | Subf | Mulf | Divf
+let constant_of_atom = function
+  | Int n -> Some (C_int n)
+  | Unit -> Some (C_int 0)
+  | Char ch -> Some (C_char ch)
+  | String s -> Some (C_string s)
+  | Float f -> Some (C_float f)
+  | Int32 n -> Some (C_int32 n)
+  | Int64 n -> Some (C_int64 n)
+  | Nativeint n -> Some (C_nativeint n)
+  | ConstFloatArray fs -> Some (C_float_array fs)
+  | ConstBlock (tag, fields) -> Some (C_block (tag, fields))
+  | Var _ | MutVar _ | ModuleSlot _ | BorrowedField _ -> None
 
-type integer_arithmetic = Add_int | Sub_int | Mul_int | Div_int | Rem_int | And_int | Or_int | Xor_int
+let rec fold_arms ~stop visit acc = function
+  | [] -> acc
+  | _ when stop acc -> acc
+  | (_, arm) :: cases -> fold_arms ~stop visit (visit acc arm) cases
 
-type integer_shift = Left_shift | Logical_right | Arithmetic_right
+let fold_children ?(stop = fun _ -> false) visit initial = function
+  | Halt _ | HaltScalar _ | StaticRaise _ | Raise _ | Unwind -> initial
+  | Let (_, _, body) | MutLet (_, _, body) | LetRec (_, body)
+  | For (_, _, _, _, body) | Retain (_, body) | Release (_, body)
+  | ReleaseMut (_, body) | DropReuse (_, _, body) | FreeReuse (_, body)
+  | ShadowPush (_, _, _, body) | ShadowPop (_, _, body) ->
+      visit initial body
+  | LetJoin (_, first, second) | If (_, first, second)
+  | ScalarIf (_, _, first, second) | While (first, second)
+  | StaticCatch (first, _, _, second, _) | TryWith (first, _, second)
+  | CheckExn (_, first, second) ->
+      let acc = visit initial first in
+      if stop acc then acc else visit acc second
+  | Switch (_, { consts; blocks; fail; _ }) ->
+      let acc = fold_arms ~stop visit (fold_arms ~stop visit initial consts) blocks in
+      if stop acc then acc else Option.fold ~none:acc ~some:(visit acc) fail
+  | StringSwitch (_, cases, fail) ->
+      let acc = fold_arms ~stop visit initial cases in
+      if stop acc then acc else Option.fold ~none:acc ~some:(visit acc) fail
 
-type binop =
-  | Add
-  | Sub
-  | Mul
-  | Div
-  | Mod
-  | And
-  | Or
-  | Xor
-  | Lsl
-  | Lsr
-  | Asr
-  | Cmp of Lambda.integer_comparison
-  | Compare_ints
-  | Isout
-  | Float_arithmetic of float_arithmetic
-  | Fcmp of Lambda.float_comparison
-  | Compare_floats
-  | Bint_arith of Lambda.boxed_integer * integer_arithmetic
-  | Bint_shift of Lambda.boxed_integer * integer_shift
-  | Bint_cmp of Lambda.boxed_integer * Lambda.integer_comparison
-  | Compare_bints of Lambda.boxed_integer
+let exists_child predicate = fold_children ~stop:Fun.id (fun _ -> predicate) false
 
-type unop =
-  | Neg
-  | Not
-  | Offset of int
-  | Isint
-  | String_length
-  | Array_length
-  | Float_of_int
-  | Int_of_float
-  | Fneg
-  | Fabs
-  | Bint_of_int of Lambda.boxed_integer
-  | Int_of_bint of Lambda.boxed_integer
-  | Bint_cvt of Lambda.boxed_integer * Lambda.boxed_integer
-  | Bint_neg of Lambda.boxed_integer
+let iter_children visit = fold_children (fun () -> visit) ()
 
-type bigarray_access = {
-  operation : [ `Get | `Set ];
-  rank : int;
-  kind : Lambda.bigarray_kind;
-  layout : Lambda.bigarray_layout;
-  checked : bool;
-}
-
-(* Unboxed scalars are compiler temporaries. Only scalar operations can consume them. *)
-type scalar_rep = Double_scalar | Integer_scalar of Lambda.boxed_integer
-
-type integer_relation = Predicate of Lambda.integer_comparison | Three_way
-
-type scalar_operand = Boxed_scalar of atom | Raw_scalar of Ident.t
-
-module Byte_store = struct
-  type t = Uint16 of atom | Int32 of scalar_operand | Int64 of scalar_operand
-
-  let width = function Uint16 _ -> 2 | Int32 _ -> 4 | Int64 _ -> 8
-end
-
-module Byte_load = struct
-  type t =
-    | Uint16
-    | Boxed_word of Builtins.Byte_access.word
-    | Raw_word of Builtins.Byte_access.word
-end
-
-module Native_call = struct
-  type t = {
-    primitive : Primitive.description;
-    may_suspend : bool;
-  }
-end
-
-type field_kind = Immediate_field | Immutable_field | Mutable_field
-type block_scan = Scan_all | Scan_if_managed | Scan_none
-
-type reuse = { primary : Ident.t; fallback : Ident.t option }
-
-type cexpr =
-  | Atom of atom
-  | Binop of binop * atom * atom
-  | IntSelect of Builtins.int_selection * atom * atom
-  | Unop of unop * atom
-  | MakeBlock of int * block_scan * atom list
-  | AllocReuse of reuse * int * block_scan * atom list
-  | MakeArray of Lambda.array_kind * atom list
-  | Field of int * field_kind * atom
-  | SetField of int * Lambda.immediate_or_pointer * atom * atom
-  | FloatField of int * atom
-  | SetFloatField of int * atom * scalar_operand
-  | SetBoxedFloatField of int * atom * scalar_operand
-  | OffsetRef of int * atom
-  | StringGet of bool * atom * atom
-  | BytesSet of bool * atom * atom * atom
-  | BytesGetN of bool * Byte_load.t * atom * atom
-  | BytesSetN of bool * atom * atom * Byte_store.t
-  | Bswap16 of atom
-  | BswapBint of Lambda.boxed_integer * atom
-  | ArrayGet of bool * Lambda.array_kind * atom * atom
-  | ArraySet of bool * Lambda.array_kind * atom * atom * atom
-  | BigarrayAccess of bigarray_access * atom list
-  | ScalarLoad of bigarray_access * atom * atom list
-  | ScalarStore of bigarray_access * atom * atom list * scalar_operand
-  | ScalarValue of scalar_rep * scalar_operand
-  | BoxScalar of scalar_rep * scalar_operand
-  | FloatArrayGet of bool * atom * atom
-  | FloatArraySet of bool * atom * atom * scalar_operand
-  | FloatOfInt of atom
-  | IntOfFloat of scalar_operand
-  | FloatSign of [ `Neg | `Abs ] * scalar_operand
-  | FloatCompare of Lambda.float_comparison * scalar_operand * scalar_operand
-  | FloatBinop of float_arithmetic * scalar_operand * scalar_operand
-  | IntegerBinop of Lambda.boxed_integer * integer_arithmetic * scalar_operand * scalar_operand
-  | IntegerCompare of Lambda.boxed_integer * integer_relation * scalar_operand * scalar_operand
-  | IntegerOfInt of Lambda.boxed_integer * atom
-  | IntOfInteger of Lambda.boxed_integer * scalar_operand
-  | IntegerConvert of Lambda.boxed_integer * Lambda.boxed_integer * scalar_operand
-  | IntegerNeg of Lambda.boxed_integer * scalar_operand
-  | IntegerShift of Lambda.boxed_integer * integer_shift * scalar_operand * atom
-  | CreateBytes of atom
-  | MakeArrayInit of atom * atom
-  | App of atom * atom list
-  | Recur of Ident.t option * atom list
-  | KeepAlive of atom list
-  | DirectApp of imported_function * atom list
-  | Builtin of string * Builtins.arg_kind * atom
-  | Ccall of string * atom list
-  | PollFinalizers
-  | LoopPollDue of atom * atom
-  | NativeCcall of Native_call.t * atom list
-  | GetGlobal of string
-  | ImportDependency of string
-  | StoreModuleSlot of Ident.t * atom
-  | Fun of lfunction
-  | Assign of Ident.t * atom
-  | AssignImm of Ident.t * atom
-  | ReadScalarSlot of scalar_rep * Ident.t
-  | AssignScalar of Ident.t * scalar_rep * scalar_operand
-
-and unicode_validation = Unicode_test | Unicode_check
-
-and imported_function = {
-  unit_name : string;
-  symbol : string;
-  arity : int;
-  yields : bool;
-  raises : exception_effect;
-  returns_immediate : bool;
-  borrowed_entry : (string * bool list) option;
-  inline_leaf : lfunction option;
-  inline_lambda : Lambda.lfunction option;
-  inline_init : string option;
-  unicode_validation : unicode_validation option;
-}
-
-and lfunction = {
-  params : (Ident.t * Lambda.value_kind) list;
-  return : Lambda.value_kind;
-  private_entry : bool;
-  closure_owner : Ident.t option;
-  periodic_poll : bool;
-  loop_scalars : (Ident.t * (scalar_rep * Ident.t)) list;
-  body : aexpr;
-}
-
-and rec_binding = {
-  id : Ident.t;
-  def : lfunction;
-}
-
-and aexpr =
-  | Halt of atom
-  | HaltScalar of Ident.t
-  | Let of Ident.t * cexpr * aexpr
-  | MutLet of Ident.t * cexpr * aexpr
-  | LetJoin of Ident.t * aexpr * aexpr
-  | LetRec of rec_binding list * aexpr
-  | If of atom * aexpr * aexpr
-  | ScalarIf of scalar_rep * atom * aexpr * aexpr
-  | Switch of atom * switch_cases
-  | StringSwitch of atom * (string * aexpr) list * aexpr option
-  | StaticCatch of aexpr * int * Ident.t list * aexpr * scalar_rep option
-  | StaticRaise of int * atom list
-  | While of aexpr * aexpr
-  | For of Ident.t * atom * atom * Asttypes.direction_flag * aexpr
-  | TryWith of aexpr * Ident.t * aexpr
-  | Raise of atom
-  | CheckExn of exception_effect * aexpr * aexpr
-  | Unwind
-  | Retain of Ident.t * aexpr
-  | Release of Ident.t * aexpr
-  | ReleaseMut of Ident.t * aexpr
-  | DropReuse of Ident.t * Ident.t * aexpr
-  | FreeReuse of Ident.t * aexpr
-  | ShadowPush of Ident.t list * Ident.t list * Ident.t list * aexpr
-  | ShadowPop of int * int * aexpr
-
-and switch_cases = {
-  result_rep : scalar_rep option;
-  consts : (int * aexpr) list;
-  blocks : (int * aexpr) list;
-  fail : aexpr option;
-}
-
-type exports = (int list * imported_function) list
-
-type program = {
-  module_ident : Ident.t;
-  code : aexpr;
-  value_kinds : Lambda.value_kind Ident.Map.t;
-  inline_bodies : Lambda.lfunction Ident.Map.t;
-  inline_initializers : (string * string) list;
-  locs : (int * int) Ident.Map.t;
-}
+let function_bindings expr =
+  let rec collect acc expr =
+    let acc = match expr with
+      | Let (id, Fun def, _) -> collect ((id, def) :: acc) def.body
+      | LetRec (bindings, _) ->
+          List.fold_left (fun acc { id; def } -> collect ((id, def) :: acc) def.body)
+            acc bindings
+      | _ -> acc
+    in
+    fold_children collect acc expr
+  in
+  collect [] expr
 
 (* Calls and allocations on the success path need the usual poll.
    Checked scalar byte accesses only allocate when they leave via a bounds
@@ -268,7 +81,7 @@ let is_local_operation = function
   | Unop ((Neg | Not | Offset _ | Isint | String_length | Array_length), _)
   | StringGet (false, _, _)
   | BytesSet (false, _, _, _) | ArraySet (false, _, _, _, _)
-  | ArrayGet (false, (Lambda.Pintarray | Lambda.Paddrarray), _, _) -> true
+  | ArrayGet (false, (Int_array | Addr_array), _, _) -> true
   | DirectApp (target, _) -> Option.is_some target.inline_leaf
   (* Generic reads can box a flat-float element. *)
   | _ -> false
@@ -287,13 +100,8 @@ let rec is_bounded_local ?backedge = function
       is_bounded_local ?backedge lhs && is_bounded_local ?backedge rhs
   | ScalarIf (_, _, lhs, rhs) | StaticCatch (lhs, _, _, rhs, Some _) ->
       is_bounded_local lhs && is_bounded_local rhs
-  | Switch (_, { consts; blocks; fail; _ }) ->
-      List.for_all (fun (_, arm) -> is_bounded_local ?backedge arm) consts
-      && List.for_all (fun (_, arm) -> is_bounded_local ?backedge arm) blocks
-      && Option.fold ~none:true ~some:(is_bounded_local ?backedge) fail
-  | StringSwitch (_, cases, fail) ->
-      List.for_all (fun (_, arm) -> is_bounded_local ?backedge arm) cases
-      && Option.fold ~none:true ~some:(is_bounded_local ?backedge) fail
+  | (Switch _ | StringSwitch _) as branch ->
+      not (exists_child (fun arm -> not (is_bounded_local ?backedge arm)) branch)
   | _ -> false
 
 let native_scalar : Primitive.native_repr -> scalar_rep option = function
@@ -335,6 +143,12 @@ let bound_parameters (lf : lfunction) =
 
 let function_binders lf =
   Option.to_list lf.closure_owner @ bound_parameters lf
+
+let without_binders binders variables =
+  List.fold_left (fun variables id -> Ident.Set.remove id variables) variables binders
+
+let free_in_function free_aexpr lf =
+  without_binders (function_binders lf) (free_aexpr lf.body)
 
 let cexpr_vars ?(include_raw = true) free_aexpr acc ce =
   let scalar_operand_vars acc = function
@@ -393,14 +207,7 @@ let cexpr_vars ?(include_raw = true) free_aexpr acc ce =
   | Assign (id, a) | AssignImm (id, a) -> Ident.Set.add id (atom_vars acc a)
   | ReadScalarSlot (_, slot) -> Ident.Set.add slot acc
   | AssignScalar (slot, _, value) -> scalar_operand_vars (Ident.Set.add slot acc) value
-  | Fun lf ->
-      let body_free = free_aexpr lf.body in
-      let body_free =
-        List.fold_left
-          (fun s p -> Ident.Set.remove p s)
-          body_free (function_binders lf)
-      in
-      Ident.Set.union acc body_free
+  | Fun lf -> Ident.Set.union acc (free_in_function free_aexpr lf)
 
 let rec free_vars (e : aexpr) : Ident.Set.t =
   match e with
@@ -423,51 +230,18 @@ let rec free_vars (e : aexpr) : Ident.Set.t =
       let f_defs =
         List.fold_left
           (fun acc rb ->
-            let f_b = free_vars rb.def.body in
-            let f_b =
-              List.fold_left
-                (fun s p -> Ident.Set.remove p s)
-                f_b (function_binders rb.def)
-            in
-            Ident.Set.union acc (Ident.Set.diff f_b rec_ids))
+            Ident.Set.union acc (Ident.Set.diff (free_in_function free_vars rb.def) rec_ids))
           Ident.Set.empty bindings
       in
       let f_body = Ident.Set.diff (free_vars body) rec_ids in
       Ident.Set.union f_defs f_body
   | If (c, th, el) | ScalarIf (_, c, th, el) ->
       atom_vars (Ident.Set.union (free_vars th) (free_vars el)) c
-  | Switch (s, sw) ->
-      let acc = atom_vars Ident.Set.empty s in
-      let acc =
-        List.fold_left
-          (fun acc (_, arm) -> Ident.Set.union acc (free_vars arm))
-          acc sw.consts
-      in
-      let acc =
-        List.fold_left
-          (fun acc (_, arm) -> Ident.Set.union acc (free_vars arm))
-          acc sw.blocks
-      in
-      (match sw.fail with
-      | Some f -> Ident.Set.union acc (free_vars f)
-      | None -> acc)
-  | StringSwitch (s, cases, fail) ->
-      let acc = atom_vars Ident.Set.empty s in
-      let acc =
-        List.fold_left
-          (fun acc (_, arm) -> Ident.Set.union acc (free_vars arm))
-          acc cases
-      in
-      (match fail with
-      | Some f -> Ident.Set.union acc (free_vars f)
-      | None -> acc)
+  | (Switch (s, _) | StringSwitch (s, _, _)) as expr ->
+      fold_children (fun acc arm -> Ident.Set.union acc (free_vars arm))
+        (atom_vars Ident.Set.empty s) expr
   | StaticCatch (body, _, binders, handler, _) ->
-      let f_h =
-        List.fold_left
-          (fun s id -> Ident.Set.remove id s)
-          (free_vars handler) binders
-      in
-      Ident.Set.union (free_vars body) f_h
+      Ident.Set.union (free_vars body) (without_binders binders (free_vars handler))
   | StaticRaise (_, args) ->
       List.fold_left atom_vars Ident.Set.empty args
   | While (cond, body) ->
@@ -493,6 +267,22 @@ let rec free_vars (e : aexpr) : Ident.Set.t =
       Ident.Set.union s (Ident.Set.of_list rtoks)
   | ShadowPop (_, _, body) -> free_vars body
 
+let function_free_vars = free_in_function free_vars
+
+let parameter_free_vars lf = without_binders (bound_parameters lf) (free_vars lf.body)
+
+module Reachable = Digraph.Reachability (Ident.Set)
+
+let reachable_functions roots definitions =
+  let definitions = List.fold_left (fun table (id, def) -> Ident.Map.add id def table)
+      Ident.Map.empty definitions in
+  let expand id rest =
+    match Ident.Map.find_opt id definitions with
+    | None -> rest
+    | Some def -> Ident.Set.fold List.cons (function_free_vars def) rest
+  in
+  Reachable.collect ~expand (Ident.Set.elements roots)
+
 (* Conditional tests may bind temporaries before the branch itself. *)
 let rec returns_scalar = function
   | Let (_, _, body) -> returns_scalar body
@@ -515,14 +305,7 @@ let rec returns_scalar = function
    post-ARC ANF (instruction continuations included). *)
 let pure_defs (e : aexpr) : (Ident.t * lfunction) list =
   let is_pure known (lf : lfunction) =
-    let params =
-      Ident.Set.of_list (bound_parameters lf)
-    in
-    let free = free_vars lf.body in
-    Option.is_none lf.closure_owner
-    && Ident.Set.for_all
-         (fun v -> Ident.Set.mem v params || Ident.Set.mem v known)
-         free
+    Option.is_none lf.closure_owner && Ident.Set.subset (function_free_vars lf) known
   in
   let rec go known acc (e : aexpr) =
     match e with
@@ -538,8 +321,6 @@ let pure_defs (e : aexpr) : (Ident.t * lfunction) list =
         else
           let acc = go known acc lf.body in
           go known acc body
-    | Let (_, _, body) | MutLet (_, _, body) -> go known acc body
-    | LetJoin (_, rhs, body) -> go known (go known acc rhs) body
     | LetRec (bindings, body) ->
         let rec_ids =
           List.fold_left
@@ -547,52 +328,14 @@ let pure_defs (e : aexpr) : (Ident.t * lfunction) list =
             Ident.Set.empty bindings
         in
         let known_grp = Ident.Set.union rec_ids known in
-        if List.for_all (fun (rb : rec_binding) -> is_pure known_grp rb.def) bindings
-        then begin
-          let acc' =
-            List.fold_left
-              (fun acc (rb : rec_binding) -> (rb.id, rb.def) :: acc)
-              acc bindings
-          in
-          let acc'' =
-            List.fold_left
-              (fun acc (rb : rec_binding) -> go known_grp acc rb.def.body)
-              acc' bindings
-          in
-          go known_grp acc'' body
-        end
-        else begin
-          let acc' =
-            List.fold_left
-              (fun acc (rb : rec_binding) -> go known acc rb.def.body)
-              acc bindings
-          in
-          go known acc' body
-        end
-    | If (_, th, el) | ScalarIf (_, _, th, el) -> go known (go known acc th) el
-    | Switch (_, sw) ->
-        let acc =
-          List.fold_left
-            (fun acc arm -> go known acc arm) acc
-            (List.map snd sw.consts @ List.map snd sw.blocks)
+        let known, acc =
+          if List.for_all (fun (rb : rec_binding) -> is_pure known_grp rb.def) bindings then
+            known_grp, List.fold_left (fun acc rb -> (rb.id, rb.def) :: acc) acc bindings
+          else known, acc
         in
-        (match sw.fail with Some f -> go known acc f | None -> acc)
-    | StringSwitch (_, cases, fail) ->
-        let acc =
-          List.fold_left (fun acc (_, arm) -> go known acc arm) acc cases
-        in
-        (match fail with Some f -> go known acc f | None -> acc)
-    | StaticCatch (body, _, _, handler, _) ->
-        go known (go known acc body) handler
-    | TryWith (body, _, handler) -> go known (go known acc body) handler
-    | While (cond, body) | CheckExn (_, cond, body) ->
-        go known (go known acc cond) body
-    | For (_, _, _, _, body) -> go known acc body
-    | Halt _ | HaltScalar _ | Raise _ | Unwind | StaticRaise _ -> acc
-    | Retain (_, body) | Release (_, body) | ReleaseMut (_, body)
-    | DropReuse (_, _, body) | FreeReuse (_, body)
-    | ShadowPush (_, _, _, body) | ShadowPop (_, _, body) ->
+        let acc = List.fold_left (fun acc rb -> go known acc rb.def.body) acc bindings in
         go known acc body
+    | expr -> fold_children (go known) acc expr
   in
   List.rev (go Ident.Set.empty [] e)
 

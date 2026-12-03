@@ -8,10 +8,8 @@ let optimize = function
   | Release -> true
   | Debug -> false
 
-let cflags ?debug_info = function
-  | Release ->
-      let debug = match debug_info with Some b -> b | None -> false in
-      if debug then ["-O2"; "-g"] else ["-O2"]
-  | Debug ->
-      let debug = match debug_info with Some b -> b | None -> true in
-      if debug then ["-O0"; "-g"] else ["-O0"]
+let debug_info mode override = Option.value override ~default:(mode = Debug)
+
+let cflags ?debug_info:override mode =
+  let optimization = if optimize mode then "-O2" else "-O0" in
+  if debug_info mode override then [optimization; "-g"] else [optimization]

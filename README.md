@@ -36,7 +36,9 @@ error-return exceptions (`try ... with`), `Weak.t`, unboxed `float`/`float
 array` and boxed `Int32`/`Int64`/`Nativeint`, compiler warnings on cyclic
 non-pure mutual `let rec` closures, and an ARC-native core standard library
 built from the pinned upstream OCaml stdlib, the ARC overlay, and `Stdlib.Fiber`.
-`runtime/builtins.c` provides the POSIX/libc/libm/pthread OS helpers for stdlib I/O, sync, and crypto, while `runtime/main_entry.c` stays minimal. Unsupported OCaml features include objects/methods (`Lsend`), ephemerons, backtraces, signal handlers, and `Marshal.Closures`.
+`runtime/primitives.c` implements the native stdlib calls. `runtime/builtins.c`
+handles formatted I/O, process commands, directory enumeration, synchronization
+object allocation, and OS entropy. Unsupported OCaml features include objects/methods (`Lsend`), ephemerons, backtraces, signal handlers, and `Marshal.Closures`.
 
 ## Build
 

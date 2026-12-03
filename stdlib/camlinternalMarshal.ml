@@ -5,39 +5,9 @@
 (*                                                                        *)
 (**************************************************************************)
 
-external raise : exn -> 'a = "%raise"
-external ignore : 'a -> unit = "%ignore"
-external ( = ) : 'a -> 'a -> bool = "%equal"
-external ( <> ) : 'a -> 'a -> bool = "%notequal"
-external ( == ) : 'a -> 'a -> bool = "%eq"
-external ( < ) : 'a -> 'a -> bool = "%lessthan"
-external ( > ) : 'a -> 'a -> bool = "%greaterthan"
-external ( <= ) : 'a -> 'a -> bool = "%lessequal"
-external ( >= ) : 'a -> 'a -> bool = "%greaterequal"
-external ( && ) : bool -> bool -> bool = "%sequand"
-external ( || ) : bool -> bool -> bool = "%sequor"
-external not : bool -> bool = "%boolnot"
-external ( ~- ) : int -> int = "%negint"
-external ( + ) : int -> int -> int = "%addint"
-external ( - ) : int -> int -> int = "%subint"
-external ( * ) : int -> int -> int = "%mulint"
-external ( / ) : int -> int -> int = "%divint"
-external ( land ) : int -> int -> int = "%andint"
-external ( lor ) : int -> int -> int = "%orint"
-external ( lxor ) : int -> int -> int = "%xorint"
-external ( lsl ) : int -> int -> int = "%lslint"
-external ( lsr ) : int -> int -> int = "%lsrint"
+include CamlinternalPrimitives
+
 external ( asr ) : int -> int -> int = "%asrint"
-
-external int_of_char : char -> int = "%identity"
-external char_of_int : int -> char = "%identity"
-external opaque_cast : 'a -> 'b = "%opaque"
-
-external bytes_length : bytes -> int = "%bytes_length"
-external bytes_create : int -> bytes = "caml_create_bytes"
-external bytes_unsafe_get : bytes -> int -> char = "%bytes_unsafe_get"
-external bytes_unsafe_set : bytes -> int -> char -> unit = "%bytes_unsafe_set"
-external bytes_unsafe_to_string : bytes -> string = "%bytes_to_string"
 
 external bytes_unsafe_get16 : bytes -> int -> int = "%caml_bytes_get16u"
 external bytes_unsafe_get32 : bytes -> int -> int32 = "%caml_bytes_get32u"
@@ -49,29 +19,13 @@ external bswap16 : int -> int = "%bswap16"
 external bswap32 : int32 -> int32 = "%bswap_int32"
 external bswap64 : int64 -> int64 = "%bswap_int64"
 
-external array_length : 'a array -> int = "%array_length"
-external array_unsafe_get : 'a array -> int -> 'a = "%array_unsafe_get"
-external array_unsafe_set : 'a array -> int -> 'a -> unit = "%array_unsafe_set"
-external array_make : int -> 'a -> 'a array = "caml_array_make"
-
-external floatarray_length : floatarray -> int = "%floatarray_length"
-external floatarray_unsafe_get : floatarray -> int -> float = "%floatarray_unsafe_get"
-external floatarray_unsafe_set : floatarray -> int -> float -> unit = "%floatarray_unsafe_set"
-
 external i32_of_i64 : int64 -> int32 = "%int64_to_int32"
 external i64_of_i32 : int32 -> int64 = "%int64_of_int32"
-external i64_of_int : int -> int64 = "%int64_of_int"
-external i64_to_int : int64 -> int = "%int64_to_int"
 external i64_of_native : nativeint -> int64 = "%int64_of_nativeint"
 external native_of_i64 : int64 -> nativeint = "%int64_to_nativeint"
-external i64_add : int64 -> int64 -> int64 = "%int64_add"
-external i64_and : int64 -> int64 -> int64 = "%int64_and"
 external i64_or : int64 -> int64 -> int64 = "%int64_or"
-external i64_xor : int64 -> int64 -> int64 = "%int64_xor"
 external i64_lsl : int64 -> int -> int64 = "%int64_lsl"
-external i64_lsr : int64 -> int -> int64 = "%int64_lsr"
 external i64_asr : int64 -> int -> int64 = "%int64_asr"
-external i64_lt : int64 -> int64 -> bool = "%lessthan"
 external i64_eq : int64 -> int64 -> bool = "%equal"
 external i64_bits_of_float : float -> int64 = "caml_int64_bits_of_float"
 external float_of_i64_bits : int64 -> float = "caml_int64_float_of_bits"
@@ -114,90 +68,68 @@ let register_codec ~compress ~decompress =
 let clear_codec () =
   codec_ref.contents <- None
 
-let i64_min_int = -9223372036854775808L
-
-let u64_lt (a : int64) (b : int64) =
-  i64_lt (i64_xor a i64_min_int) (i64_xor b i64_min_int)
-
-let u64_le (a : int64) (b : int64) =
-  not (u64_lt b a)
-
 (* ---- Open-addressed pointer map for encoding ---- *)
 
 type pmap = {
   mutable keys : int array;
   mutable vals : int array;
-  mutable cap : int;
   mutable used : int;
 }
 
-let pmap_hash k =
-  let h = k * 0x9e3779b9 in
-  h lxor (h lsr 16)
-
 let pmap_create () =
-  let cap = 256 in
-  { keys = array_make cap 0; vals = array_make cap 0; cap; used = 0 }
+  { keys = array_make 256 0; vals = array_make 256 0; used = 0 }
 
-let pmap_lookup (m : pmap) (k : int) : int =
-  let mask = m.cap - 1 in
+(* Zero ends a search. Deleted keys remain in the probe chain and can be
+   reused when inserting a key that was absent in the preceding lookup. *)
+let pmap_slot keys key ~insert =
+  let mask = array_length keys - 1 in
+  let h = key * 0x9e3779b9 in
   let rec probe i =
-    let ki = array_unsafe_get m.keys i in
-    if ki = 0 then -1
-    else if ki = k then array_unsafe_get m.vals i
+    let stored = array_unsafe_get keys i in
+    if stored = 0 || stored = key || (insert && stored < 0) then i
     else probe ((i + 1) land mask)
   in
-  probe ((pmap_hash k) land mask)
+  probe ((h lxor (h lsr 16)) land mask)
 
-let rec pmap_insert_raw keys vals cap k v =
-  let mask = cap - 1 in
-  let rec probe i =
-    let ki = array_unsafe_get keys i in
-    if ki <= 0 then (
-      array_unsafe_set keys i k;
-      array_unsafe_set vals i v;
-      ki = 0)
-    else probe ((i + 1) land mask)
-  in
-  probe ((pmap_hash k) land mask)
+let pmap_lookup m key =
+  let i = pmap_slot m.keys key ~insert:false in
+  if array_unsafe_get m.keys i = 0 then -1 else array_unsafe_get m.vals i
 
-let pmap_insert (m : pmap) (k : int) (v : int) =
-  if (m.used + 1) * 2 >= m.cap then (
-    let old_cap = m.cap in
-    let old_keys = m.keys in
-    let old_vals = m.vals in
-    let new_cap = old_cap * 2 in
-    let new_keys = array_make new_cap 0 in
-    let new_vals = array_make new_cap 0 in
-    let inserted = { contents = 0 } in
-    for j = 0 to old_cap - 1 do
-      let ok = array_unsafe_get old_keys j in
-      if ok > 0 then (
-        ignore (pmap_insert_raw new_keys new_vals new_cap ok (array_unsafe_get old_vals j));
-        inserted.contents <- inserted.contents + 1)
+let pmap_insert_raw keys vals key value =
+  let i = pmap_slot keys key ~insert:true in
+  let fresh = array_unsafe_get keys i = 0 in
+  array_unsafe_set keys i key;
+  array_unsafe_set vals i value;
+  fresh
+
+let pmap_insert m key value =
+  let cap = array_length m.keys in
+  if (m.used + 1) * 2 >= cap then begin
+    let keys = array_make (cap * 2) 0 in
+    let vals = array_make (cap * 2) 0 in
+    let used = { contents = 0 } in
+    for i = 0 to cap - 1 do
+      let existing = array_unsafe_get m.keys i in
+      if existing > 0 then begin
+        ignore (pmap_insert_raw keys vals existing (array_unsafe_get m.vals i));
+        used.contents <- used.contents + 1
+      end
     done;
-    m.keys <- new_keys;
-    m.vals <- new_vals;
-    m.cap <- new_cap;
-    m.used <- inserted.contents);
-  if pmap_insert_raw m.keys m.vals m.cap k v then
-    m.used <- m.used + 1
+    m.keys <- keys;
+    m.vals <- vals;
+    m.used <- used.contents
+  end;
+  if pmap_insert_raw m.keys m.vals key value then m.used <- m.used + 1
 
-let pmap_remove (m : pmap) (k : int) =
-  let mask = m.cap - 1 in
-  let rec probe i =
-    let ki = array_unsafe_get m.keys i in
-    if ki = k then array_unsafe_set m.keys i (-1)
-    else if ki <> 0 then probe ((i + 1) land mask)
-  in
-  probe ((pmap_hash k) land mask)
+let pmap_remove m key =
+  let i = pmap_slot m.keys key ~insert:false in
+  if array_unsafe_get m.keys i = key then array_unsafe_set m.keys i (-1)
 
 (* ---- Dynamic byte buffer & encoder ---- *)
 
 type writer = {
   mutable data : bytes;
   mutable len : int;
-  mutable cap : int;
   seen : pmap;
   mutable objects : int;
   mutable words32 : int64;
@@ -207,62 +139,59 @@ type writer = {
   compress : bool;
 }
 
+let count_words w words32 words64 =
+  w.words32 <- i64_add w.words32 (i64_of_int words32);
+  w.words64 <- i64_add w.words64 (i64_of_int words64)
+
+let grow_bytes data length capacity =
+  let next = bytes_create capacity in
+  CamlinternalBulkOps.blit_bytes data 0 next 0 length;
+  next
+
 let w_ensure w need =
-  if need > w.cap then (
-    let next = { contents = if w.cap = 0 then 256 else w.cap } in
-    while next.contents < need do
-      next.contents <- next.contents * 2
-    done;
-    let nd = bytes_create next.contents in
-    CamlinternalBulkOps.blit_bytes w.data 0 nd 0 w.len;
-    w.data <- nd;
-    w.cap <- next.contents)
+  let current = bytes_length w.data in
+  if need > current then
+    let rec capacity n = if n >= need then n else capacity (n * 2) in
+    w.data <- grow_bytes w.data w.len (capacity (if current = 0 then 256 else current))
+
+let w_reserve w size =
+  let pos = w.len in
+  w_ensure w (pos + size);
+  w.len <- pos + size;
+  pos
 
 let w_u8 w v =
-  w_ensure w (w.len + 1);
-  bytes_unsafe_set w.data w.len (char_of_int (v land 255));
-  w.len <- w.len + 1
+  let pos = w_reserve w 1 in
+  bytes_unsafe_set w.data pos (char_of_int (v land 255))
 
 let w_be16 w v =
-  w_ensure w (w.len + 2);
-  bytes_unsafe_set16 w.data w.len (bswap16 v);
-  w.len <- w.len + 2
+  let pos = w_reserve w 2 in
+  bytes_unsafe_set16 w.data pos (bswap16 v)
 
-let w_be32 w (v : int32) =
-  w_ensure w (w.len + 4);
-  bytes_unsafe_set32 w.data w.len (bswap32 v);
-  w.len <- w.len + 4
+let w_be32 w v =
+  let pos = w_reserve w 4 in
+  bytes_unsafe_set32 w.data pos (bswap32 v)
 
-let w_be64 w (v : int64) =
-  w_ensure w (w.len + 8);
-  bytes_unsafe_set64 w.data w.len (bswap64 v);
-  w.len <- w.len + 8
+let w_le64 w v =
+  let pos = w_reserve w 8 in
+  bytes_unsafe_set64 w.data pos v
 
-let w_le64 w (v : int64) =
-  w_ensure w (w.len + 8);
-  bytes_unsafe_set64 w.data w.len v;
-  w.len <- w.len + 8
-
-let w_put_u w (v : int64) nbytes =
-  if nbytes = 1 then w_u8 w (i64_to_int v)
-  else if nbytes = 2 then w_be16 w (i64_to_int v)
-  else if nbytes = 4 then w_be32 w (i32_of_i64 v)
-  else if nbytes = 8 then w_be64 w v
-  else
-    for i = nbytes - 1 downto 0 do
-      w_u8 w (i64_to_int (i64_lsr v (i * 8)))
-    done
+let w_be64 w v = w_le64 w (bswap64 v)
 
 let w_code w code (v : int64) nbytes =
   w_u8 w code;
-  w_put_u w v nbytes
+  match nbytes with
+  | 1 -> w_u8 w (i64_to_int v)
+  | 2 -> w_be16 w (i64_to_int v)
+  | 4 -> w_be32 w (i32_of_i64 v)
+  | 8 -> w_be64 w v
+  | _ -> assert false
 
 let w_bytes w src ofs n =
   if n > 0x7FFFFFFF || w.len > 0x7FFFFFFF - n then
     failwith "output_value: object too big";
-  w_ensure w (w.len + n);
-  CamlinternalBulkOps.blit_bytes src ofs w.data w.len n;
-  w.len <- w.len + n
+  let pos = w_reserve w n in
+  CamlinternalBulkOps.blit_bytes src ofs w.data pos n
 
 let w_cstr_z w (s : string) =
   let n = CamlinternalBulkOps.string_length s in
@@ -293,6 +222,12 @@ let ba_elem_width kind =
   | 8 -> 8 | 9 -> 8 | 10 -> 8 | 11 -> 16 | 12 -> 1 | 13 -> 2
   | _ -> 1
 
+let ba_components kind count =
+  let width = ba_elem_width kind in
+  if kind = 10 || kind = 11 then count * 2, width / 2 else count, width
+
+let ba_is_word_int kind = kind = 8 || kind = 9
+
 let w_bigarray w v =
   let kind, layout, dims = ba_info v in
   let ndims = array_length dims in
@@ -312,13 +247,8 @@ let w_bigarray w v =
       w_be16 w 65535;
       w_be64 w (i64_of_int d))
   done;
-  let cnt = count.contents in
-  let elems = if kind = 10 || kind = 11 then cnt * 2 else cnt in
-  let width =
-    if kind = 10 || kind = 11 then ba_elem_width kind / 2
-    else ba_elem_width kind
-  in
-  if kind = 8 || kind = 9 then (
+  let elems, width = ba_components kind count.contents in
+  if ba_is_word_int kind then (
     let minv = if kind = 8 then -1073741824L else -2147483648L in
     let maxv = if kind = 8 then 1073741823L else 2147483647L in
     let out_w = { contents = 4 } in
@@ -340,27 +270,22 @@ let w_bigarray w v =
       else if width = 4 then w_be32 w (bytes_unsafe_get32 raw off)
       else w_be64 w (bytes_unsafe_get64 raw off)
     done;
-  let dw = i64_of_int (6 + ndims) in
-  w.words32 <- i64_add w.words32 dw;
-  w.words64 <- i64_add w.words64 dw
+  count_words w (6 + ndims) (6 + ndims)
+
+let grow_slots previous count empty =
+  let next = array_make (count * 2) empty in
+  CamlinternalBulkOps.unsafe_array_blit previous 0 next 0 count;
+  next
 
 let encode_value_loop w (root : obj_t) =
-  let cap = { contents = 256 } in
   let st_val = { contents = array_make 256 root } in
   let st_leave = { contents = array_make 256 false } in
   let sp = { contents = 0 } in
   let push v leave =
-    if sp.contents >= cap.contents then (
-      let ncap = cap.contents * 2 in
-      let nv = array_make ncap v in
-      let nl = array_make ncap false in
-      for i = 0 to cap.contents - 1 do
-        array_unsafe_set nv i (array_unsafe_get st_val.contents i);
-        array_unsafe_set nl i (array_unsafe_get st_leave.contents i)
-      done;
-      st_val.contents <- nv;
-      st_leave.contents <- nl;
-      cap.contents <- ncap);
+    let i = sp.contents in
+    if i = array_length st_val.contents then (
+      st_val.contents <- grow_slots st_val.contents i v;
+      st_leave.contents <- grow_slots st_leave.contents i false);
     array_unsafe_set st_val.contents sp.contents v;
     array_unsafe_set st_leave.contents sp.contents leave;
     sp.contents <- sp.contents + 1
@@ -381,26 +306,9 @@ let encode_value_loop w (root : obj_t) =
         invalid_arg "output_value: functional value"
       else if kind = 251 then
         invalid_arg "output_value: abstract value"
-      else if kind <> 300 && kind <> 301 && kind <> 302 && kind <> 306 &&
-              ((kind <= 250 && obj_size v = 0) ||
-               (kind = 254 && floatarray_length (opaque_cast v) = 0)) then
+      else if (kind <= 250 && obj_size v = 0) ||
+              (kind = 254 && floatarray_length (opaque_cast v) = 0) then
         w_header w 0 (if kind = 254 then 0 else kind)
-      else if kind <> 306 && kind <> 300 && kind <> 301 && kind <> 302 &&
-              kind = 252 && bytes_length (opaque_cast v) = 0 then (
-        let prev = pmap_lookup w.seen (ptr_id v) in
-        if prev >= 0 then (
-          if w.no_sharing then invalid_arg "output_value: cyclic value with No_sharing";
-          let ref_id = if w.compress then prev else w.objects - prev in
-          if ref_id < 256 then w_code w 4 (i64_of_int ref_id) 1
-          else if ref_id < 65536 then w_code w 5 (i64_of_int ref_id) 2
-          else w_code w 6 (i64_of_int ref_id) 4)
-        else (
-          if not w.no_sharing then (
-            pmap_insert w.seen (ptr_id v) w.objects;
-            w.objects <- w.objects + 1);
-          w_u8 w 0x20;
-          w.words32 <- i64_add w.words32 2L;
-          w.words64 <- i64_add w.words64 2L))
       else
         let key = ptr_id v in
         let prev = pmap_lookup w.seen key in
@@ -421,14 +329,12 @@ let encode_value_loop w (root : obj_t) =
             else if n < 256 then w_code w 9 (i64_of_int n) 1
             else w_code w 10 (i64_of_int n) 4;
             w_bytes w bs 0 n;
-            w.words32 <- i64_add w.words32 (i64_of_int (1 + (n + 4) / 4));
-            w.words64 <- i64_add w.words64 (i64_of_int (1 + (n + 8) / 8)))
+            count_words w (1 + (n + 4) / 4) (1 + (n + 8) / 8))
           else if kind = 253 then (
             let f : float = opaque_cast v in
             w_u8 w 12;
             w_le64 w (i64_bits_of_float f);
-            w.words32 <- i64_add w.words32 3L;
-            w.words64 <- i64_add w.words64 2L)
+            count_words w 3 2)
           else if kind = 254 then (
             let fa : floatarray = opaque_cast v in
             let n = floatarray_length fa in
@@ -437,8 +343,7 @@ let encode_value_loop w (root : obj_t) =
             for i = 0 to n - 1 do
               w_le64 w (i64_bits_of_float (floatarray_unsafe_get fa i))
             done;
-            w.words32 <- i64_add w.words32 (i64_of_int (1 + 2 * n));
-            w.words64 <- i64_add w.words64 (i64_of_int (1 + n)))
+            count_words w (1 + 2 * n) (1 + n))
           else if kind = 306 then
             w_bigarray w v
           else if kind = 300 then (
@@ -446,15 +351,13 @@ let encode_value_loop w (root : obj_t) =
             w_u8 w 0x19;
             w_cstr_z w "_i";
             w_be32 w x;
-            w.words32 <- i64_add w.words32 3L;
-            w.words64 <- i64_add w.words64 3L)
+            count_words w 3 3)
           else if kind = 301 then (
             let x : int64 = opaque_cast v in
             w_u8 w 0x19;
             w_cstr_z w "_j";
             w_be64 w x;
-            w.words32 <- i64_add w.words32 4L;
-            w.words64 <- i64_add w.words64 3L)
+            count_words w 4 3)
           else if kind = 302 then (
             let nv : nativeint = opaque_cast v in
             let x = i64_of_native nv in
@@ -468,13 +371,11 @@ let encode_value_loop w (root : obj_t) =
             else (
               w_u8 w 2;
               w_be64 w x);
-            w.words32 <- i64_add w.words32 3L;
-            w.words64 <- i64_add w.words64 3L)
+            count_words w 3 3)
           else (
             let n = obj_size v in
             w_header w n kind;
-            w.words32 <- i64_add w.words32 (i64_of_int (1 + n));
-            w.words64 <- i64_add w.words64 (i64_of_int (1 + n));
+            count_words w (1 + n) (1 + n);
             if w.no_sharing then (
               pmap_insert w.seen key 0;
               push v true);
@@ -520,7 +421,7 @@ let parse_flags (flags : 'f list) =
 let encode_to_bytes_len value flags : bytes * int =
   let no_sharing, compat32, compress = parse_flags flags in
   let w =
-    { data = bytes_create 256; len = 20; cap = 256; seen = pmap_create ();
+    { data = bytes_create 256; len = 20; seen = pmap_create ();
       objects = 0; words32 = 0L; words64 = 0L;
       no_sharing; compat32; compress }
   in
@@ -598,31 +499,12 @@ let r_u8 buf pos end_pos =
 
 let r_u64 buf pos end_pos nbytes =
   if nbytes > end_pos - pos then failwith "input_value: truncated object";
-  if nbytes = 1 then i64_of_int (int_of_char (bytes_unsafe_get buf pos))
-  else if nbytes = 2 then i64_of_int (bswap16 (bytes_unsafe_get16 buf pos))
-  else if nbytes = 4 then i64_and (i64_of_i32 (bswap32 (bytes_unsafe_get32 buf pos))) 0xFFFFFFFFL
-  else if nbytes = 8 then bswap64 (bytes_unsafe_get64 buf pos)
-  else
-    let acc = { contents = 0L } in
-    for i = 0 to nbytes - 1 do
-      let b = i64_of_int (int_of_char (bytes_unsafe_get buf (pos + i))) in
-      acc.contents <- i64_or (i64_lsl acc.contents 8) b
-    done;
-    acc.contents
-
-let r_i64_signed_be buf pos end_pos nbytes =
-  if nbytes > end_pos - pos then failwith "input_value: truncated object";
-  if nbytes = 1 then
-    let v = int_of_char (bytes_unsafe_get buf pos) in
-    if v >= 128 then v - 256 else v
-  else if nbytes = 2 then
-    let v = bswap16 (bytes_unsafe_get16 buf pos) in
-    if v >= 32768 then v - 65536 else v
-  else if nbytes = 4 then
-    let v = bswap32 (bytes_unsafe_get32 buf pos) in
-    i64_to_int (i64_of_i32 v)
-  else
-    i64_to_int (bswap64 (bytes_unsafe_get64 buf pos))
+  match nbytes with
+  | 1 -> i64_of_int (int_of_char (bytes_unsafe_get buf pos))
+  | 2 -> i64_of_int (bswap16 (bytes_unsafe_get16 buf pos))
+  | 4 -> i64_and (i64_of_i32 (bswap32 (bytes_unsafe_get32 buf pos))) 0xFFFFFFFFL
+  | 8 -> bswap64 (bytes_unsafe_get64 buf pos)
+  | _ -> assert false
 
 let r_vlq buf pos_ref limit =
   let v = { contents = 0L } in
@@ -636,61 +518,94 @@ let r_vlq buf pos_ref limit =
   in
   step 0
 
-let parse_header_at buf ofs end_pos =
-  let magic = r_u64 buf ofs end_pos 4 in
-  if i64_eq magic 0x8495A6BEL then
-    let len = r_u64 buf (ofs + 4) end_pos 4 in
-    let expected = r_u64 buf (ofs + 8) end_pos 4 in
-    let _w32 = r_u64 buf (ofs + 12) end_pos 4 in
-    let _w64 = r_u64 buf (ofs + 16) end_pos 4 in
-    (20, len, expected, 0L, false)
-  else if i64_eq magic 0x8495A6BFL then
-    let _unused = r_u64 buf (ofs + 4) end_pos 4 in
-    let len = r_u64 buf (ofs + 8) end_pos 8 in
-    let expected = r_u64 buf (ofs + 16) end_pos 8 in
-    let _w64 = r_u64 buf (ofs + 24) end_pos 8 in
-    (32, len, expected, 0L, false)
-  else if i64_eq magic 0x8495A6BDL then (
-    let hb = r_u8 buf (ofs + 4) end_pos in
-    if (hb land 0xc0) <> 0 || hb < 10 || hb > 63 then failwith "input_value: bad object";
-    if hb > end_pos - ofs then failwith "input_value: truncated object";
-    let pr = { contents = ofs + 5 } in
-    let limit = ofs + hb in
-    let comp_len = r_vlq buf pr limit in
-    let uncomp_len = r_vlq buf pr limit in
-    let expected = r_vlq buf pr limit in
-    ignore (r_vlq buf pr limit);
-    ignore (r_vlq buf pr limit);
-    if pr.contents <> limit then failwith "input_value: bad object";
-    (hb, comp_len, expected, uncomp_len, true))
-  else failwith "input_value: bad object"
+module Header = struct
+  type layout = Small | Large | Compressed of int
+  type t = { size : int; bytes : int64; objects : int64; decompressed : int64 option }
+
+  let size = function Small -> 20 | Large -> 32 | Compressed size -> size
+
+  let layout buf ofs limit =
+    let magic = r_u64 buf ofs limit 4 in
+    if i64_eq magic 0x8495A6BEL then Small
+    else if i64_eq magic 0x8495A6BFL then Large
+    else if i64_eq magic 0x8495A6BDL then
+      let size = r_u8 buf (ofs + 4) limit in
+      if (size land 0xc0) <> 0 || size < 10 || size > 63 then
+        failwith "input_value: bad object"
+      else Compressed size
+    else failwith "input_value: bad object"
+
+  let read buf ofs limit layout =
+    let size = size layout in
+    if size > limit - ofs then failwith "input_value: truncated object";
+    let bytes, objects, decompressed = match layout with
+      | Small -> r_u64 buf (ofs + 4) limit 4, r_u64 buf (ofs + 8) limit 4, None
+      | Large -> r_u64 buf (ofs + 8) limit 8, r_u64 buf (ofs + 16) limit 8, None
+      | Compressed _ ->
+          let pos = { contents = ofs + 5 } in
+          let limit = ofs + size in
+          let bytes = r_vlq buf pos limit in
+          let decompressed = r_vlq buf pos limit in
+          let objects = r_vlq buf pos limit in
+          ignore (r_vlq buf pos limit);
+          ignore (r_vlq buf pos limit);
+          if pos.contents <> limit then failwith "input_value: bad object";
+          bytes, objects, Some decompressed
+    in
+    { size; bytes; objects; decompressed }
+
+  let parse buf ofs limit = read buf ofs limit (layout buf ofs limit)
+end
 
 let data_size_unsafe buff ofs =
   let blen = bytes_length buff in
   if ofs < 0 || ofs > blen then invalid_arg "Marshal.data_size";
-  let hlen, len64, _, _, _ = parse_header_at buff ofs blen in
-  let hlen64 = i64_of_int hlen in
+  let header = Header.parse buff ofs blen in
+  let len64 = header.bytes in
+  let hlen64 = i64_of_int header.size in
   let limit = i64_of_int 0x3FFFFFFF in
   if not (u64_le len64 limit) || not (u64_le (i64_add len64 hlen64) limit) then
     failwith "input_value: object too large";
-  i64_to_int len64 + hlen - 16
+  i64_to_int len64 + header.size - 16
 
-type decode_task =
-  | SetRoot
-  | SetSlot of obj_t * int
+module Slots = struct
+  type 'a t = { mutable cells : 'a array; empty : 'a; mutable length : int }
+
+  let create empty = { cells = array_make 256 empty; empty; length = 0 }
+  let length slots = slots.length
+  let get slots index = array_unsafe_get slots.cells index
+
+  let push slots value =
+    let index = slots.length in
+    if index = array_length slots.cells then slots.cells <- grow_slots slots.cells index slots.empty;
+    array_unsafe_set slots.cells index value;
+    slots.length <- index + 1
+
+  let pop slots =
+    let index = slots.length - 1 in
+    let value = get slots index in
+    array_unsafe_set slots.cells index slots.empty;
+    slots.length <- index;
+    value
+
+  let iter f slots =
+    for index = 0 to slots.length - 1 do f (get slots index) done
+
+  let clear slots =
+    CamlinternalBulkOps.unsafe_array_fill slots.cells 0 slots.length slots.empty;
+    slots.length <- 0
+end
+
+module Decode_task = struct
+  type t = SetRoot | SetSlot of obj_t * int
+end
 
 let decode_payload buf start_pos end_pos (expected64 : int64) (compressed : bool) : 'a =
   let zero = opaque_cast 0 in
   let root = { contents = zero } in
-  let obj_cap = { contents = 256 } in
-  let objs = { contents = array_make 256 zero } in
-  let obj_cnt = { contents = 0 } in
-  let own_cap = { contents = 256 } in
-  let owners = { contents = array_make 256 zero } in
-  let own_cnt = { contents = 0 } in
-  let task_cap = { contents = 256 } in
-  let tasks = { contents = array_make 256 SetRoot } in
-  let task_cnt = { contents = 0 } in
+  let objs = Slots.create zero in
+  let owners = Slots.create zero in
+  let tasks = Slots.create Decode_task.SetRoot in
   let atoms = array_make 256 zero in
   let expected =
     if i64_eq expected64 0L then 0
@@ -698,62 +613,33 @@ let decode_payload buf start_pos end_pos (expected64 : int64) (compressed : bool
       failwith "input_value: object too large"
     else i64_to_int expected64
   in
-  let push_task t =
-    if task_cnt.contents >= task_cap.contents then (
-      let ncap = task_cap.contents * 2 in
-      let nt = array_make ncap SetRoot in
-      for i = 0 to task_cap.contents - 1 do
-        array_unsafe_set nt i (array_unsafe_get tasks.contents i)
-      done;
-      tasks.contents <- nt;
-      task_cap.contents <- ncap);
-    array_unsafe_set tasks.contents task_cnt.contents t;
-    task_cnt.contents <- task_cnt.contents + 1
-  in
   let own value shared =
-    if own_cnt.contents >= own_cap.contents then (
-      let ncap = own_cap.contents * 2 in
-      let no = array_make ncap zero in
-      for i = 0 to own_cap.contents - 1 do
-        array_unsafe_set no i (array_unsafe_get owners.contents i)
-      done;
-      owners.contents <- no;
-      own_cap.contents <- ncap);
-    array_unsafe_set owners.contents own_cnt.contents value;
-    own_cnt.contents <- own_cnt.contents + 1;
+    Slots.push owners value;
     if shared && expected > 0 then (
-      if obj_cnt.contents >= expected then failwith "input_value: ill-formed message";
-      if obj_cnt.contents >= obj_cap.contents then (
-        let ncap = obj_cap.contents * 2 in
-        let nobjs = array_make ncap zero in
-        for i = 0 to obj_cap.contents - 1 do
-          array_unsafe_set nobjs i (array_unsafe_get objs.contents i)
-        done;
-        objs.contents <- nobjs;
-        obj_cap.contents <- ncap);
-      array_unsafe_set objs.contents obj_cnt.contents value;
-      obj_cnt.contents <- obj_cnt.contents + 1)
+      if Slots.length objs >= expected then failwith "input_value: ill-formed message";
+      Slots.push objs value)
+  in
+  let remember_shared value =
+    let node = opaque_cast value in
+    own node true;
+    node
+  in
+  let release_objects () =
+    Slots.clear owners;
+    Slots.clear objs
   in
   let cleanup_on_error () =
     (* Sever partial cycles before releasing owners so ARC reclaims all nodes. *)
-    for j = 0 to own_cnt.contents - 1 do
-      let node = array_unsafe_get owners.contents j in
+    Slots.iter (fun node ->
       let k = marshal_kind node in
       if k >= 0 && k <= 250 then
         let sz = obj_size node in
         for i = 0 to sz - 1 do
           obj_set_field node i zero
         done
-    done;
-    for j = 0 to own_cnt.contents - 1 do
-      array_unsafe_set owners.contents j zero
-    done;
-    for j = 0 to obj_cnt.contents - 1 do
-      array_unsafe_set objs.contents j zero
-    done;
-    for j = 0 to task_cnt.contents - 1 do
-      array_unsafe_set tasks.contents j SetRoot
-    done;
+    ) owners;
+    release_objects ();
+    Slots.clear tasks;
     root.contents <- zero
   in
   let pos = { contents = start_pos } in
@@ -763,24 +649,25 @@ let decode_payload buf start_pos end_pos (expected64 : int64) (compressed : bool
     v
   in
   let get_int_s nb =
-    let v = r_i64_signed_be buf pos.contents end_pos nb in
-    pos.contents <- pos.contents + nb;
-    v
+    let word = get_u64 nb in
+    let shift = 64 - 8 * nb in
+    i64_to_int (i64_asr (i64_lsl word shift) shift)
+  in
+  let get_byte () =
+    let byte = r_u8 buf pos.contents end_pos in
+    pos.contents <- pos.contents + 1;
+    byte
   in
   let read_cstr_z () =
-    let tmp = bytes_create 64 in
-    let i = { contents = 0 } in
-    let ch = { contents = r_u8 buf pos.contents end_pos } in
-    pos.contents <- pos.contents + 1;
-    while ch.contents <> 0 do
-      if i.contents >= 63 then failwith "input_value: unknown custom block identifier";
-      bytes_unsafe_set tmp i.contents (char_of_int ch.contents);
-      i.contents <- i.contents + 1;
-      ch.contents <- r_u8 buf pos.contents end_pos;
-      pos.contents <- pos.contents + 1
-    done;
-    let out = bytes_create i.contents in
-    CamlinternalBulkOps.blit_bytes tmp 0 out 0 i.contents;
+    let first = pos.contents in
+    let rec find length =
+      if get_byte () = 0 then length
+      else if length = 63 then failwith "input_value: unknown custom block identifier"
+      else find (length + 1)
+    in
+    let length = find 0 in
+    let out = bytes_create length in
+    CamlinternalBulkOps.blit_bytes buf first out 0 length;
     bytes_unsafe_to_string out
   in
   let read_bigarray size32 size64 =
@@ -810,14 +697,10 @@ let decode_payload buf start_pos end_pos (expected64 : int64) (compressed : bool
       count.contents <- count.contents * d
     done;
     let cnt = count.contents in
-    let elems = if kind = 10 || kind = 11 then cnt * 2 else cnt in
-    let base_w =
-      if kind = 10 || kind = 11 then ba_elem_width kind / 2
-      else ba_elem_width kind
-    in
+    let elems, base_w = ba_components kind cnt in
     let wire_w =
-      if kind = 8 || kind = 9 then (
-        let wide = i64_to_int (get_u64 1) in
+      if ba_is_word_int kind then (
+        let wide = get_byte () in
         if wide <> 0 && wide <> 1 then failwith "input_value: invalid bigarray integer size";
         if wide = 1 then 8 else 4)
       else base_w
@@ -825,66 +708,68 @@ let decode_payload buf start_pos end_pos (expected64 : int64) (compressed : bool
     if elems > (end_pos - pos.contents) / wire_w then
       failwith "input_value: truncated object";
     let raw_bytes = bytes_create (cnt * ba_elem_width kind) in
-    if kind = 8 || kind = 9 then
-      for i = 0 to elems - 1 do
-        let bits =
-          if wire_w = 4 then i64_of_i32 (i32_of_i64 (get_u64 4))
-          else get_u64 8
-        in
-        bytes_unsafe_set64 raw_bytes (i * 8) bits
-      done
+    for i = 0 to elems - 1 do
+      let off = i * base_w in
+      let bits = get_u64 wire_w in
+      match base_w with
+      | 1 -> bytes_unsafe_set raw_bytes off (char_of_int (i64_to_int bits))
+      | 2 -> bytes_unsafe_set16 raw_bytes off (i64_to_int bits)
+      | 4 -> bytes_unsafe_set32 raw_bytes off (i32_of_i64 bits)
+      | _ ->
+          let bits = if wire_w = 4 then i64_of_i32 (i32_of_i64 bits) else bits in
+          bytes_unsafe_set64 raw_bytes off bits
+    done;
+    remember_shared (ba_of_bytes kind layout dims raw_bytes)
+  in
+  let read_block tag size =
+    if size = 0 then
+      let atom = array_unsafe_get atoms tag in
+      if atom == zero then (
+        let block = obj_block tag 0 in
+        array_unsafe_set atoms tag block;
+        own block false;
+        block)
+      else atom
     else
-      for i = 0 to elems - 1 do
-        let off = i * base_w in
-        if base_w = 1 then
-          bytes_unsafe_set raw_bytes off (char_of_int (i64_to_int (get_u64 1)))
-        else if base_w = 2 then
-          bytes_unsafe_set16 raw_bytes off (i64_to_int (get_u64 2))
-        else if base_w = 4 then
-          bytes_unsafe_set32 raw_bytes off (i32_of_i64 (get_u64 4))
-        else
-          bytes_unsafe_set64 raw_bytes off (get_u64 8)
+      let block =
+        if tag = 0 && size > 65535 then opaque_cast (array_make size zero)
+        else obj_block tag size
+      in
+      own block true;
+      for i = size - 1 downto 0 do
+        Slots.push tasks (Decode_task.SetSlot (block, i))
       done;
-    let ba = ba_of_bytes kind layout dims raw_bytes in
-    own ba true;
-    ba
+      block
+  in
+  let read_string length =
+    if not (u64_le length (i64_of_int (end_pos - pos.contents))) ||
+       not (u64_le length 0x3FFFFFFFL) then
+      failwith "input_value: truncated object";
+    let length = i64_to_int length in
+    let bytes = bytes_create length in
+    CamlinternalBulkOps.blit_bytes buf pos.contents bytes 0 length;
+    pos.contents <- pos.contents + length;
+    remember_shared bytes
+  in
+  let read_float little =
+    let raw =
+      if little then
+        let offset = pos.contents in
+        pos.contents <- offset + 8;
+        bytes_unsafe_get64 buf offset
+      else get_u64 8
+    in
+    float_of_i64_bits raw
   in
   let run_loop () =
-    push_task SetRoot;
-    while task_cnt.contents > 0 do
-      task_cnt.contents <- task_cnt.contents - 1;
-      let task = array_unsafe_get tasks.contents task_cnt.contents in
-      array_unsafe_set tasks.contents task_cnt.contents SetRoot;
-      let code = i64_to_int (get_u64 1) in
+    Slots.push tasks Decode_task.SetRoot;
+    while Slots.length tasks > 0 do
+      let task = Slots.pop tasks in
+      let code = get_byte () in
       let value =
-        if code >= 0x80 then
-          let tag = code land 15 in
-          let n = (code lsr 4) land 7 in
-          if n = 0 then (
-            if array_unsafe_get atoms tag == zero then (
-              let b = obj_block tag 0 in
-              array_unsafe_set atoms tag b;
-              own b false;
-              b)
-            else array_unsafe_get atoms tag)
-          else (
-            let b = obj_block tag n in
-            own b true;
-            for i = n - 1 downto 0 do
-              push_task (SetSlot (b, i))
-            done;
-            b)
+        if code >= 0x80 then read_block (code land 15) ((code lsr 4) land 7)
         else if code >= 0x40 then opaque_cast (code - 0x40)
-        else if code >= 0x20 then
-          let n = code - 0x20 in
-          if n > end_pos - pos.contents then failwith "input_value: truncated object"
-          else
-            let s = bytes_create n in
-            CamlinternalBulkOps.blit_bytes buf pos.contents s 0 n;
-            pos.contents <- pos.contents + n;
-            let o : obj_t = opaque_cast s in
-            own o true;
-            o
+        else if code >= 0x20 then read_string (i64_of_int (code - 0x20))
         else
           match code with
           | 0 -> opaque_cast (get_int_s 1)
@@ -895,12 +780,12 @@ let decode_payload buf start_pos end_pos (expected64 : int64) (compressed : bool
               let nb = if code = 4 then 1 else if code = 5 then 2 else if code = 6 then 4 else 8 in
               let n64 = get_u64 nb in
               if compressed then
-                if not (u64_lt n64 (i64_of_int obj_cnt.contents)) then
+                if not (u64_lt n64 (i64_of_int (Slots.length objs))) then
                   failwith "input_value: invalid shared reference"
-                else array_unsafe_get objs.contents (i64_to_int n64)
-              else if i64_eq n64 0L || not (u64_le n64 (i64_of_int obj_cnt.contents)) then
+                else Slots.get objs (i64_to_int n64)
+              else if i64_eq n64 0L || not (u64_le n64 (i64_of_int (Slots.length objs))) then
                 failwith "input_value: invalid shared reference"
-              else array_unsafe_get objs.contents (obj_cnt.contents - i64_to_int n64)
+              else Slots.get objs (Slots.length objs - i64_to_int n64)
           | 8 | 0x13 ->
               let hd = get_u64 (if code = 8 then 4 else 8) in
               let tag = i64_to_int (i64_and hd 255L) in
@@ -911,46 +796,12 @@ let decode_payload buf start_pos end_pos (expected64 : int64) (compressed : bool
               if (tag = 248 && not (u64_le 2L n64)) || not (u64_le n64 rem64) ||
                  not (u64_le n64 (i64_of_int 0x0FFFFFFF)) || (tag <> 0 && not (u64_le n64 65535L)) then
                 failwith "input_value: block too large";
-              let n = i64_to_int n64 in
-              if n = 0 then (
-                if array_unsafe_get atoms tag == zero then (
-                  let b = obj_block tag 0 in
-                  array_unsafe_set atoms tag b;
-                  own b false;
-                  b)
-                else array_unsafe_get atoms tag)
-              else (
-                let b =
-                  if tag = 0 && n > 65535 then opaque_cast (array_make n zero)
-                  else obj_block tag n
-                in
-                own b true;
-                for i = n - 1 downto 0 do
-                  push_task (SetSlot (b, i))
-                done;
-                b)
+              read_block tag (i64_to_int n64)
           | 9 | 10 | 0x15 ->
-              let nb = if code = 9 then 1 else if code = 10 then 4 else 8 in
-              let n64 = get_u64 nb in
-              let rem64 = i64_of_int (end_pos - pos.contents) in
-              if not (u64_le n64 rem64) || not (u64_le n64 (i64_of_int 0x3FFFFFFF)) then
-                failwith "input_value: truncated object";
-              let n = i64_to_int n64 in
-              let s = bytes_create n in
-              CamlinternalBulkOps.blit_bytes buf pos.contents s 0 n;
-              pos.contents <- pos.contents + n;
-              let o : obj_t = opaque_cast s in
-              own o true;
-              o
+              read_string (get_u64 (if code = 9 then 1 else if code = 10 then 4 else 8))
           | 11 | 12 ->
               if 8 > end_pos - pos.contents then failwith "input_value: truncated object";
-              let raw =
-                if code = 12 then (let v = bytes_unsafe_get64 buf pos.contents in pos.contents <- pos.contents + 8; v)
-                else get_u64 8
-              in
-              let o : obj_t = opaque_cast (float_of_i64_bits raw) in
-              own o true;
-              o
+              remember_shared (read_float (code = 12))
           | 13 | 14 | 15 | 7 | 0x16 | 0x17 ->
               let nb = if code = 13 || code = 14 then 1 else if code = 15 || code = 7 then 4 else 8 in
               let little = code = 14 || code = 7 || code = 0x17 in
@@ -960,15 +811,9 @@ let decode_payload buf start_pos end_pos (expected64 : int64) (compressed : bool
               let n = i64_to_int n64 in
               let fa = CamlinternalBulkOps.floatarray_create n in
               for i = 0 to n - 1 do
-                let raw =
-                  if little then (let v = bytes_unsafe_get64 buf pos.contents in pos.contents <- pos.contents + 8; v)
-                  else get_u64 8
-                in
-                floatarray_unsafe_set fa i (float_of_i64_bits raw)
+                floatarray_unsafe_set fa i (read_float little)
               done;
-              let o : obj_t = opaque_cast fa in
-              own o true;
-              o
+              remember_shared fa
           | 0x18 | 0x19 ->
               let id = read_cstr_z () in
               if code = 0x18 then (
@@ -977,26 +822,18 @@ let decode_payload buf start_pos end_pos (expected64 : int64) (compressed : bool
                 if id = "_bigarr02" then read_bigarray s32 s64
                 else failwith "input_value: unknown custom block identifier")
               else if id = "_i" then
-                let x : int32 = i32_of_i64 (get_u64 4) in
-                let o : obj_t = opaque_cast x in
-                own o true;
-                o
+                remember_shared (i32_of_i64 (get_u64 4))
               else if id = "_j" then
-                let x : int64 = get_u64 8 in
-                let o : obj_t = opaque_cast x in
-                own o true;
-                o
+                remember_shared (get_u64 8)
               else if id = "_n" then
-                let sz = i64_to_int (get_u64 1) in
+                let sz = get_byte () in
                 if sz <> 1 && sz <> 2 then failwith "input_value: ill-formed native integer"
                 else
                   let bits =
                     if sz = 1 then i64_of_i32 (i32_of_i64 (get_u64 4))
                     else get_u64 8
                   in
-                  let o : obj_t = opaque_cast (native_of_i64 bits) in
-                  own o true;
-                  o
+                  remember_shared (native_of_i64 bits)
               else if id = "_bigarr02" then
                 failwith "input_value: invalid custom block length"
               else failwith "input_value: unknown custom block identifier"
@@ -1006,22 +843,16 @@ let decode_payload buf start_pos end_pos (expected64 : int64) (compressed : bool
       | SetRoot -> root.contents <- value
       | SetSlot (blk, idx) -> obj_set_field blk idx value)
     done;
-    if pos.contents <> end_pos || (expected > 0 && obj_cnt.contents <> expected) then
+    if pos.contents <> end_pos || (expected > 0 && Slots.length objs <> expected) then
       failwith "input_value: ill-formed message";
-    for j = 0 to own_cnt.contents - 1 do
-      let node = array_unsafe_get owners.contents j in
+    Slots.iter (fun node ->
       if marshal_kind node = 248 then
         let oid = obj_field node 1 in
         if marshal_kind oid = -1 && (opaque_cast oid : int) >= 0 then
           obj_set_field node 1 (fresh_oo_id (opaque_cast 0))
-    done;
+    ) owners;
     let res = root.contents in
-    for j = 0 to own_cnt.contents - 1 do
-      array_unsafe_set owners.contents j zero
-    done;
-    for j = 0 to obj_cnt.contents - 1 do
-      array_unsafe_set objs.contents j zero
-    done;
+    release_objects ();
     opaque_cast res
   in
   try run_loop ()
@@ -1029,26 +860,26 @@ let decode_payload buf start_pos end_pos (expected64 : int64) (compressed : bool
     cleanup_on_error ();
     raise exn
 
-let decode_from_slice buf ofs avail : 'a =
-  let hlen, len64, expected64, uncomp64, compressed =
-    parse_header_at buf ofs (ofs + avail)
-  in
-  let rem64 = i64_of_int (avail - hlen) in
-  if not (u64_le len64 rem64) then failwith "input_value: truncated object";
-  let comp_len = i64_to_int len64 in
-  if compressed then
-    match codec_ref.contents with
-    | None -> failwith "input_value: compressed object, zstd unavailable"
-    | Some codec ->
-        if i64_eq uncomp64 0L || not (u64_le uncomp64 (i64_of_int 0x3FFFFFFF)) then
-          failwith "input_value: object too large";
-        let uncomp_len = i64_to_int uncomp64 in
-        let uncomp_buf = bytes_create uncomp_len in
-        if codec.decompress buf (ofs + hlen) comp_len uncomp_buf <> 0 then
-          failwith "input_value: decompression error";
-        decode_payload uncomp_buf 0 uncomp_len expected64 true
-  else
-    decode_payload buf (ofs + hlen) (ofs + hlen + comp_len) expected64 false
+let decode_body header buf ofs len =
+  match header.Header.decompressed with
+  | None -> decode_payload buf ofs (ofs + len) header.objects false
+  | Some size ->
+      match codec_ref.contents with
+      | None -> failwith "input_value: compressed object, zstd unavailable"
+      | Some codec ->
+          if i64_eq size 0L || not (u64_le size 0x3FFFFFFFL) then
+            failwith "input_value: object too large";
+          let size = i64_to_int size in
+          let payload = bytes_create size in
+          if codec.decompress buf ofs len payload <> 0 then
+            failwith "input_value: decompression error";
+          decode_payload payload 0 size header.objects true
+
+let decode_from_slice buf ofs avail =
+  let header = Header.parse buf ofs (ofs + avail) in
+  if not (u64_le header.bytes (i64_of_int (avail - header.size))) then
+    failwith "input_value: truncated object";
+  decode_body header buf (ofs + header.size) (i64_to_int header.bytes)
 
 let from_bytes_unsafe buff ofs =
   let blen = bytes_length buff in
@@ -1068,50 +899,26 @@ let read_exact_chan ic dst ofs len allow_eof0 =
 let from_channel ic =
   let hdr = bytes_create 64 in
   read_exact_chan ic hdr 0 5 true;
-  let magic = r_u64 hdr 0 5 4 in
-  let hlen =
-    if i64_eq magic 0x8495A6BEL then 20
-    else if i64_eq magic 0x8495A6BFL then 32
-    else if i64_eq magic 0x8495A6BDL then
-      let hb = int_of_char (bytes_unsafe_get hdr 4) in
-      if (hb land 0xc0) <> 0 || hb < 10 || hb > 63 then failwith "input_value: bad object"
-      else hb
-    else failwith "input_value: bad object"
-  in
-  read_exact_chan ic hdr 5 (hlen - 5) false;
-  let _, len64, expected64, uncomp64, compressed = parse_header_at hdr 0 hlen in
-  if not (u64_le len64 (i64_of_int 0x3FFFFFFF)) then
-    failwith "input_value: object too large";
-  let payload_len = i64_to_int len64 in
+  let layout = Header.layout hdr 0 5 in
+  let size = Header.size layout in
+  read_exact_chan ic hdr 5 (size - 5) false;
+  let header = Header.read hdr 0 size layout in
+  if not (u64_le header.bytes 0x3FFFFFFFL) then failwith "input_value: object too large";
+  let payload_len = i64_to_int header.bytes in
   (* Read in bounded chunks before committing to a large allocation so truncated
      or huge-length streams fail on EOF without multi-gigabyte allocations. *)
   let init_cap = if payload_len <= 65536 then payload_len else 65536 in
   let payload = { contents = bytes_create init_cap } in
-  let cap = { contents = init_cap } in
   let total_read = { contents = 0 } in
   while total_read.contents < payload_len do
     let chunk = payload_len - total_read.contents in
     let want = if chunk > 65536 then 65536 else chunk in
-    if total_read.contents + want > cap.contents then (
-      let next = { contents = cap.contents * 2 } in
-      if next.contents > payload_len then next.contents <- payload_len;
-      let nb = bytes_create next.contents in
-      CamlinternalBulkOps.blit_bytes payload.contents 0 nb 0 total_read.contents;
-      payload.contents <- nb;
-      cap.contents <- next.contents);
+    let cap = bytes_length payload.contents in
+    if total_read.contents + want > cap then begin
+      let next = if cap * 2 > payload_len then payload_len else cap * 2 in
+      payload.contents <- grow_bytes payload.contents total_read.contents next
+    end;
     read_exact_chan ic payload.contents total_read.contents want false;
     total_read.contents <- total_read.contents + want
   done;
-  if compressed then
-    match codec_ref.contents with
-    | None -> failwith "input_value: compressed object, zstd unavailable"
-    | Some codec ->
-        if i64_eq uncomp64 0L || not (u64_le uncomp64 (i64_of_int 0x3FFFFFFF)) then
-          failwith "input_value: object too large";
-        let uncomp_len = i64_to_int uncomp64 in
-        let uncomp_buf = bytes_create uncomp_len in
-        if codec.decompress payload.contents 0 payload_len uncomp_buf <> 0 then
-          failwith "input_value: decompression error";
-        decode_payload uncomp_buf 0 uncomp_len expected64 true
-  else
-    decode_payload payload.contents 0 payload_len expected64 false
+  decode_body header payload.contents 0 payload_len

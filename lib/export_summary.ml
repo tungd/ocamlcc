@@ -241,11 +241,7 @@ module Loader = struct
     in
     let cache = Hashtbl.create 32 in
     let lookup ~unit_name ~cmi =
-      let key = unit_name, cmi in
-      match Hashtbl.find_opt cache key with
-      | Some result -> result
-      | None ->
-          let result = optional (fun () ->
+      Sys_util.memoized cache (unit_name, cmi) (fun () -> optional (fun () ->
             let matching units =
               match Hashtbl.find_opt units unit_name with
               | Some (cmi_digest, exports) when digest cmi = cmi_digest -> Some exports
@@ -253,9 +249,7 @@ module Loader = struct
             in
             match List.assoc_opt (Filename.dirname cmi) archived with
             | Some archive -> Option.bind (Lazy.force archive) matching
-            | None -> Option.bind (read_object cmi) matching) in
-          Hashtbl.add cache key result;
-          result
+            | None -> Option.bind (read_object cmi) matching))
     in
     fun ~unit_name ~cmi ->
       if List.mem unit_name exclude_units then None else lookup ~unit_name ~cmi

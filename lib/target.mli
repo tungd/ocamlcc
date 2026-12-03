@@ -13,6 +13,7 @@ val detect_host_target : unit -> t
 val max_tailcall_args : t -> incoming_arity:int -> int
 val resolve : string -> (t, string) result
 val is_host : t -> bool
+val pic_flags : t -> string list
 
 module Toolchain : sig
   type t = {

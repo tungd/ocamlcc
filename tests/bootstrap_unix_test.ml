@@ -1,4 +1,4 @@
-(* TDD contract test for bootstrap/unix/ covering shared filesystem and process operations. *)
+(* Filesystem and process operations used by the self-hosted compiler. *)
 
 let () =
   let base =

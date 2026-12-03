@@ -85,9 +85,7 @@ let read path =
 let save path updates =
   let directory = Filename.dirname path in
   Sys_util.mkdir_p directory;
-  let fd = Unix.openfile (path ^ ".lock") [O_RDWR; O_CREAT; O_CLOEXEC] 0o600 in
-  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-    Unix.lockf fd Unix.F_LOCK 0;
+  Sys_util.with_file_lock (path ^ ".lock") (fun () ->
     let entries = read path in
     Hashtbl.iter (Hashtbl.replace entries) updates;
     let data = Buffer.create 65536 in

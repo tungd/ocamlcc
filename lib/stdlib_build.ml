@@ -69,7 +69,7 @@ let unpack path directory =
   | Failure msg | Sys_error msg -> Error msg
 
 let compile ?on_step ?(target = Target.detect_host_target ()) ?(mode = Build_mode.Release) ?debug_info ~directory path =
-  let debug_info = match debug_info with Some b -> b | None -> mode = Build_mode.Debug in
+  let debug_info = Build_mode.debug_info mode debug_info in
   let source_dir = Filename.concat directory "src" in
   mkdir_p source_dir;
   let* sources = unpack path source_dir in
@@ -89,24 +89,21 @@ let compile ?on_step ?(target = Target.detect_host_target ()) ?(mode = Build_mod
             nolabels = has_flag "--nolabels";
             target; mode; debug_info }
         in
-        let result =
-          if Filename.check_suffix filename ".mli" then
-            let* _ = Pipeline.compile_interface_file request in
-            units (index + 1) compiled imports rest
-          else
-            let request =
-              { request with emit_cmi = not (Sys.file_exists (prefix ^ ".cmi")
-                    && Sys.file_exists (Filename.remove_extension filename ^ ".mli"));
-                emit_entry = false; stdlib_dir = Some directory; imports;
-                export_policy = Seal }
-            in
-            let* output = Pipeline.compile_file request in
-            write_file (prefix ^ ".ssa") output.ssa;
-            let exports = output.exports in
-            units (index + 1) ({ prefix; exports; modname } :: compiled)
-              ((modname, exports) :: imports) rest
-        in
-        result
+        if Filename.check_suffix filename ".mli" then
+          let* _ = Pipeline.compile_interface_file request in
+          units (index + 1) compiled imports rest
+        else
+          let request =
+            { request with emit_cmi = not (Sys.file_exists (prefix ^ ".cmi")
+                  && Sys.file_exists (Filename.remove_extension filename ^ ".mli"));
+              emit_entry = false; stdlib_dir = Some directory; imports;
+              export_policy = Seal }
+          in
+          let* output = Pipeline.compile_file request in
+          write_file (prefix ^ ".ssa") output.ssa;
+          let exports = output.exports in
+          units (index + 1) ({ prefix; exports; modname } :: compiled)
+            ((modname, exports) :: imports) rest
   in
   units 0 [] [] sources
 
@@ -116,57 +113,52 @@ let prebuilt directory ~prefer_archive =
     let objects =
       match (if prefer_archive then Export_summary.find_archive directory else None) with
       | Some archive -> [archive]
-      | None ->
-          Sys.readdir directory |> Array.to_list
-          |> List.filter (fun file -> Filename.check_suffix file ".o")
-          |> List.sort String.compare
-          |> List.map (Filename.concat directory)
+      | None -> files_with_extensions directory [".o"]
     in
     if objects = [] then None else Some (Prebuilt { directory; objects })
 
-let link_inputs ?parallel ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
+let link_inputs ?(parallel = Result_list.map (fun (_, assemble) -> assemble ()))
+    ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
     ~verbose ?qbe ~(target : Target.t) ~toolchain = function
   | Disabled | Unavailable -> Ok []
   | Prebuilt { objects; _ } -> Ok objects
   | Compiled { units; _ } ->
-      let debug_info = match debug_info with Some b -> b | None -> mode = Build_mode.Debug in
-      let pic = if target.os = Windows then [] else ["-fPIC"] in
-      let cc_flags = pic @ Build_mode.cflags ~debug_info mode @ cflags in
+      let cc_flags = Target.pic_flags target @ Build_mode.cflags ?debug_info mode @ cflags in
       let build_unit { prefix; exports; modname } =
         modname, (fun () ->
           let asm = prefix ^ ".s" in
           let obj = prefix ^ ".o" in
-          let* () =
-            match qbe with
-            | None -> Qbe_embed.compile ~target:target.qbe_target ~ssa_path:(prefix ^ ".ssa") ~asm_path:asm
-            | Some qbe_bin -> run_cmd ~verbose ~stdout_file:asm qbe_bin ["-t"; target.qbe_target; prefix ^ ".ssa"]
-          in
+          let* () = Linker.emit_assembly ~verbose ~qbe target ~ssa:(prefix ^ ".ssa") ~asm in
           let* () = Linker.compile_source ~verbose toolchain cc_flags asm obj in
           Export_summary.write_unit ~prefix exports;
           Export_summary.write_unit_object (prefix ^ ".opt");
           Ok obj)
       in
-      let tasks = List.map build_unit units in
-      match parallel with
-      | Some run -> run tasks
-      | None ->
-          let rec seq acc = function
-            | [] -> Ok (List.rev acc)
-            | (_, f) :: rest ->
-                let* obj = f () in
-                seq (obj :: acc) rest
-          in
-          seq [] tasks
+      parallel (List.map build_unit units)
 
 let copy_matching ~extensions src dst =
   Sys.readdir src |> Array.iter (fun name ->
     if List.exists (Filename.check_suffix name) extensions then
       write_file (Filename.concat dst name) (read_file (Filename.concat src name)))
 
+let publish_archive ~verbose (toolchain : Target.Toolchain.t) ~directory ~destination objects =
+  let archive = Filename.concat destination "libocamlstdlib.a" in
+  let+ () = Linker.update_archive ~verbose toolchain archive objects in
+  let opts = List.map (fun obj -> Filename.remove_extension obj ^ ".opt") objects in
+  Export_summary.write_archive ~archive ~units:opts;
+  copy_matching ~extensions:[".cmi"; ".o"; ".exports"] directory destination
+
+let build_archive ?parallel ?on_step ?(on_compiled = ignore) ?(cflags = [])
+    ~mode ~debug_info ~verbose ?qbe ~target ~toolchain ~directory ~destination path =
+  let* plan = compile ?on_step ~target ~mode ~debug_info ~directory path in
+  on_compiled ();
+  let* objects = link_inputs ?parallel ~mode ~debug_info ~cflags ~verbose ?qbe ~target ~toolchain plan in
+  publish_archive ~verbose toolchain ~directory ~destination objects
+
 let prepare_cached ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
     ?cache_dir ?compiler ?qbe ?target ?toolchain ?(verbose = false)
     ~disabled ~prefer_prebuilt ~prefer_archive ~sources ~prebuilt:directory ~work_dir () =
-  let debug_info = match debug_info with Some b -> b | None -> mode = Build_mode.Debug in
+  let debug_info = Build_mode.debug_info mode debug_info in
   if disabled then Ok Disabled
   else
     let allow_prebuilt =
@@ -207,21 +199,9 @@ let prepare_cached ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
                 let store = Filename.concat cache "stdlib" in
                 let* entry =
                   Build_cache.ensure ~store ~key (fun destination ->
-                    let work = Filename.temp_dir
-                        (Printf.sprintf "occ-stdlib-cache-%d-" (Unix.getpid ())) "" in
-                    Fun.protect ~finally:(fun () -> rm_rf work) (fun () ->
-                      let* plan = compile ~target ~mode ~debug_info ~directory:work path in
-                      let* objects =
-                        link_inputs ~mode ~debug_info ~cflags ~verbose
-                          ?qbe ~target ~toolchain:tc plan
-                      in
-                      let archive = Filename.concat destination "libocamlstdlib.a" in
-                      let* () = run_cmd ~verbose tc.Target.Toolchain.ar_prog
-                          (["rcs"; archive] @ objects) in
-                      let opts = List.map (fun obj -> Filename.remove_extension obj ^ ".opt") objects in
-                      Export_summary.write_archive ~archive ~units:opts;
-                      copy_matching ~extensions:[".cmi"; ".o"; ".exports"] work destination;
-                      Ok ()))
+                    with_temp_dir (Printf.sprintf "occ-stdlib-cache-%d-" (Unix.getpid ())) (fun work ->
+                      build_archive ~mode ~debug_info ~cflags ~verbose ?qbe ~target
+                        ~toolchain:tc ~directory:work ~destination path))
                 in
                 (match prebuilt entry.directory ~prefer_archive with
                 | Some plan -> Ok plan

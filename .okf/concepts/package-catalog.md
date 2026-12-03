@@ -27,9 +27,15 @@ sources:
   - id: zarith-check
     resource: tests/ocpkg/zarith.sh
     title: Zarith 1.14 native integration fixture
+  - id: package-schema
+    resource: lib/ocpkg_types.ml
+    title: Native package manifest, recipe, and lock schema
 ---
 
 # Native toolchain
+
+`Pkg_build_types` owns the project, toolchain, compiler, and workspace
+records re-exported by their respective modules.
 
 `occ` compiles OCaml to native code with QBE and the ARC runtime. `ocpkg`
 manages the project manifest, curated dependency closure, vendor tree,
@@ -60,6 +66,12 @@ ARC Unix descriptor package, and Astring, Base64, Bytesrw, Cmdliner, Fmt, Jsonm,
 Jsont, Logs, Ptime, Re, Tyxml, and Uutf. [ARC Unix compatibility](/concepts/stdlib-compatibility.md#posix-unix-compatibility)
 Package names, relative paths, compilation inputs, and SHA-256 values are
 validated before they enter the parsed model.
+`Ocpkg_types` defines the shared manifest, recipe, and lock schema.[^package-schema]
+`Ocpkg_format` re-exports that schema and handles reading and writing the
+text formats.
+
+[^package-schema]: The schema contains the validated package name, source
+    path, and compilation input types used by the package tool.
 
 # Host PPX packages
 
@@ -188,6 +200,9 @@ vendor trees from offline sources, and leaves missing packages for
 `vendor`. Dependency edits check existing trees before moving them, undo
 vendor moves on publication failure, and share the project lock with
 commands that read the lock or build against the vendor tree.
+Catalog resolution, path packages, and workspace builds traverse dependency
+edges in declaration order and emit each package after its dependencies.
+Each resolver validates its own pins, paths, and rewriter constraints.
 `clean` clears workspace build artifacts. `clean --global` clears shared
 compiled artifacts (`pkg`, `stdlib`, `runtime`, `occ-unit`, `occ-obj`, `occ-c`),
 downloaded archives, and the stat index. `version` prints the version declared
@@ -233,7 +248,9 @@ Manifests (`ocpkg.mod`) support local workspace packages and monorepo graphs via
 `Pkg_vendor` unions `require` constraints across the root manifest and every reachable path package before locking into `ocpkg.lock`. Path package edges are recorded as `path <name> => <rel_dir>` in `ocpkg.lock` without hashing live source trees into the lock, and `Pkg_project.tidy` updates the lock without rewriting `ocpkg.mod`, allowing source edits inside path packages to rebuild directly with `ocpkg build` without re-running `tidy` or `vendor`.
 
 `Workspace` hashes path-package inputs, source locations, transitive package
-keys, and the toolchain. Sibling binaries and test suites that build the same
+keys, and the toolchain. Each package's link scope follows transitive runtime
+dependencies by package name and keeps the original order of the selected
+archives. Sibling binaries and test suites that build the same
 sources share archives in `$OCPKG_CACHE/pkg`. When an archive misses, OCaml
 implementations, interfaces, and generated wrappers can reuse compiled units in
 `$OCPKG_CACHE/path-unit`. The cache uses the original source filename with the
@@ -260,7 +277,10 @@ across nested package and unit scopes to `-j N`/`--jobs N` (or `OCPKG_JOBS`,
 defaulting to `Domain.recommended_domain_count ()`). `Build_cache.peek` resolves
 verified cache hits in-process without spawning workers, and workers return
 `Digest_index` deltas over framed pipes so the parent merges and persists
-stat-index updates once.
+stat-index updates once. Frames start with a 32-bit big-endian payload size.
+Serial jobs and forked workers share dependency dispatch and completion. The
+scheduler publishes a completed result before notifying the caller and making
+its dependents ready through the same queue used by the module planner.
 
 `Pkg_progress` writes build progress exclusively to `stderr` so `stdout`
 remains clean for `build`, `run`, and `test`. On an interactive TTY (when
@@ -340,7 +360,9 @@ are limited to initialization of fresh blocks.
 Custom payloads store their bytes inline and use static operations with
 no finalizer. Polymorphic comparison can call `compare_ext` for a mixed
 immediate and boxed pair, and hashing calls the custom hash operation.
-Named exceptions resolve through the existing `Callback` table.
+Named exceptions resolve through the existing `Callback` table. Each C lookup
+returns a pointer to the registered value. The primitive's ARC frame keeps
+the result alive through subsequent lookups in the same call.
 Marshal supports the built-in custom kinds.
 
 With `ZARITH_SOURCE` set to the unpacked Zarith 1.14 source directory and
@@ -352,6 +374,8 @@ baseline in both profiles.[^zarith-check]
 
 From the snapshot directory, run
 `python3 /path/to/ocamlcc/tools/stage-zarith.py /path/to/zarith-1.14 ports/zarith`.
+The generic source, WebAuthn, and Zarith staging scripts share the tree
+digest and snapshot recipe renderer in `tools/package_source.py`.
 The helper writes the port and prints the recipe to add to the snapshot.
 It preserves the upstream C and OCaml source bytes and takes the GMP flags
 from the host's `pkg-config`.
