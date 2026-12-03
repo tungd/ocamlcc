@@ -10,6 +10,7 @@ val lower :
   ?load_exports:(string -> exports option) ->
   ?nonsuspending_externals:string list ->
   ?optimize:bool ->
+  ?int_bits:int ->
   ?debug_info:bool ->
   ?source_file:string ->
   collect_exports:bool ->

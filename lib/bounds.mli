@@ -1,4 +1,8 @@
 val remove_redundant_checks :
-  ?is_array_initializer:(Lambda.lambda -> bool) -> Lambda.lambda -> Lambda.lambda
-(** Turn guarded indexing into unchecked indexing when the same immutable
-    receiver and index are proved in bounds on the current branch. *)
+  ?int_bits:int ->
+  ?is_array_initializer:(Lambda.lambda -> bool) ->
+  ?byte_access:(Lambda.lambda -> Builtins.Byte_access.t option) ->
+  Lambda.lambda ->
+  Lambda.lambda
+(** Turn guarded indexing into unchecked indexing when current branch and
+    loop bounds prove the entire access lies within its receiver. *)

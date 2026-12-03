@@ -12,6 +12,8 @@ end
 
 val optimize :
   ?optimize:bool ->
+  ?int_bits:int ->
+  ?byte_access:(Lambda.lambda -> Builtins.Byte_access.t option) ->
   imports:(string -> Anf_ir.exports option) ->
   selectors:Builtins.int_selection_table Lazy.t option ->
   is_array_initializer:(Lambda.lambda -> bool) ->

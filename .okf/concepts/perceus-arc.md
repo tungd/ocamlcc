@@ -6,7 +6,7 @@ tags: [arc, memory, allocator, perceus, phase-2]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-03T13:38:30Z
+  at: 2026-12-03T13:42:00Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -174,9 +174,11 @@ terminal bytes paths still reach generic closure application.
 - **Fixed-length array indexing.** Bounds analysis follows immutable
   Lambda bindings created by a literal array or the selected Stdlib's
   `Array.init` with a constant nonnegative length. Captured arrays carry
-  their length into local functions. A branch must prove both nonnegative
-  index and a compatible upper bound. The tterm `Types.simple` export now
-  has only the automatic finalizer exception effect. For this slice,
+  their length into local functions. Branch and loop inequalities can
+  prove both nonnegative index and an upper bound on the entire access.
+  A proven unchecked access removes the corresponding exception edge.
+  The earlier fixed-length optimization left the tterm `Types.simple`
+  export with only the automatic finalizer exception effect. For that change,
   tterm replay medians increased by 0.04% to 0.52% in five paired trials.
 - **Empty exception checks.** Default ARC keeps the exception value per
   OS thread and publishes a count of active slots. Generated checks skip

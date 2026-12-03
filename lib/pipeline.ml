@@ -5,7 +5,7 @@ let module_name_of_file filename =
 
 include Pipeline_types
 
-let lower_source ?ast ?input ?resolve_imports (request : Request.t) source =
+let lower_source ?ast ?input ?resolve_imports ?(int_bits = 63) (request : Request.t) source =
   let open Sys_util.Result_syntax in
   let { Request.filename; modname; include_dirs; hidden_include_dirs; stdlib_dir; output_prefix;
         emit_cmi; nopervasives; nostdlib; no_alias_deps; nolabels; open_modules;
@@ -29,7 +29,7 @@ let lower_source ?ast ?input ?resolve_imports (request : Request.t) source =
   let* anf, exported =
     Anf.lower ~use_builtins:(not nostdlib) ~include_dirs ?stdlib_dir ~imports
       ?load_exports ~nonsuspending_externals ~optimize ~debug_info
-      ~source_file:filename ~collect_exports:(export_policy <> Omit) lambda
+      ~source_file:filename ~int_bits ~collect_exports:(export_policy <> Omit) lambda
     |> Result.map_error (Printf.sprintf "unsupported: %s")
   in
   Ok (implementation, anf, exported)
@@ -83,7 +83,7 @@ let compile_embedded_file ?ast (request : Request.t) =
   let request = { request with nostdlib = true; nopervasives = true;
     export_policy = Collect } in
   let* source = read_source ~ast request.filename in
-  let* implementation, anf, exported = lower_source ?ast ~resolve_imports:true request source in
+  let* implementation, anf, exported = lower_source ?ast ~resolve_imports:true ~int_bits:31 request source in
   let anf, _, _ = Arc_pass.run_with_effects ~exported anf in
   Embedded_c.emit ~cmis:implementation.cmis ~modname:request.modname ~exported anf
 

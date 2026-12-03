@@ -1,143 +1,341 @@
 open Lambda
 
-type path = Local of Ident.t | Field of path * int
-type kind = Array | Bytes
+module Width = struct
+  type t = { minimum : int64; maximum : int64 }
 
-type value =
-  | Path of path
-  | Integer of int
-  | Length of kind * path
-  | Sized_array of path * int
+  let of_bits bits =
+    let limit = Int64.shift_left 1L (bits - 1) in
+    { minimum = Int64.neg limit; maximum = Int64.pred limit }
 
-type fact =
-  | Nonnegative of path
-  | Below of path * kind * path
-  | Below_constant of path * int
+  let wrap bits n =
+    let excess = 64 - bits in
+    Int64.(shift_right (shift_left n excess) excess |> to_int)
+end
 
-type binding = {
-  value : value option;
-  on_true : fact list;
-  on_false : fact list;
-}
+module Path = struct
+  type t = Local of Ident.t | Field of t * int
+end
 
-let path_of_value = function
-  | Path path | Sized_array (path, _) -> Some path
-  | Integer _ | Length _ -> None
+module Length = struct
+  type t = Array | Bytes | Bigarray
+end
 
-let rec value bindings = function
+module Symbol = struct
+  type t =
+    | Zero
+    | Path of Path.t
+    | Length of Length.t * Path.t
+    | Offset of t * int64
+
+  let compare = Stdlib.compare
+end
+
+module Term = struct
+  type t = Constant of int | Symbol of Symbol.t | Sized_array of Path.t * int
+
+  let path = function
+    | Symbol (Path path) | Sized_array (path, _) -> Some path
+    | Constant _ | Symbol _ -> None
+
+  let parts = function
+    | Constant n -> Symbol.Zero, Int64.of_int n
+    | Symbol symbol -> symbol, 0L
+    | Sized_array (path, _) -> Symbol.Path path, 0L
+end
+
+let add_exact x y =
+  let sum = Int64.add x y in
+  if (y >= 0L && sum >= x) || (y < 0L && sum < x) then Some sum
+  else None
+
+module Graph : sig
+  type t
+  val empty : Width.t -> t
+  val constrain : t -> left:Term.t -> right:Term.t -> int64 -> t
+  val proves : t -> left:Term.t -> right:Term.t -> int64 -> bool
+end = struct
+  module Nodes = Map.Make (Symbol)
+
+  module Edge = struct
+    type t = { destination : Symbol.t; weight : int64 }
+  end
+
+  type t = {
+    width : Width.t;
+    edges : Edge.t list Nodes.t;
+    pending : Symbol.t list;
+  }
+
+  let empty width = { width; edges = Nodes.singleton Zero []; pending = [] }
+
+  let insert graph source destination weight =
+    let edges = Nodes.update source (fun current ->
+      Some ({ Edge.destination; weight } :: Option.value ~default:[] current)) graph.edges in
+    { graph with edges }
+
+  let rec ensure graph symbol =
+    if Nodes.mem symbol graph.edges then graph
+    else
+      let minimum = match symbol with Symbol.Length _ -> 0L | _ -> graph.width.minimum in
+      let graph = insert (insert graph Zero symbol graph.width.maximum)
+          symbol Zero (Int64.neg minimum) in
+      match symbol with
+      | Symbol.Offset (base, _) ->
+          let graph = ensure graph base in
+          { graph with pending = symbol :: graph.pending }
+      | _ -> graph
+
+  (* A demand-driven shortest-path query over signed difference bounds.
+     Lexical facts can be inconsistent in unreachable branches. Limiting
+     paths to the number of vertices keeps negative cycles from looping. *)
+  let path_proves graph ~source ~target limit =
+    if Symbol.compare source target = 0 && limit >= 0L then true
+    else
+      let capacity = Nodes.cardinal graph.edges in
+      let queue = Queue.create () in
+      let insert_queue pending node weight hops =
+        Queue.add (node, weight, hops) queue;
+        Nodes.add node weight pending
+      in
+      let rec search distances =
+        match Queue.take_opt queue with
+        | None -> false
+        | Some (node, weight, hops) ->
+            if Symbol.compare node target = 0 && weight <= limit then true
+            else if hops >= capacity || Nodes.find_opt node distances <> Some weight
+            then search distances
+            else
+              let outgoing = Option.value ~default:[] (Nodes.find_opt node graph.edges) in
+              let relax distances { Edge.destination; weight = edge } =
+                match add_exact weight edge with
+                | Some next when Option.fold ~none:true
+                    ~some:(fun previous -> next < previous) (Nodes.find_opt destination distances) ->
+                    insert_queue distances destination next (hops + 1)
+                | _ -> distances
+              in
+              search (List.fold_left relax distances outgoing)
+      in
+      search (insert_queue Nodes.empty source 0L 0)
+
+  let relation graph ~left ~right limit =
+    let target, left = Term.parts left and source, right = Term.parts right in
+    let graph = ensure (ensure graph target) source in
+    let weight = add_exact limit (Int64.sub right left) in
+    graph, source, target, weight
+
+  let constrain graph ~left ~right limit =
+    let graph, source, target, weight = relation graph ~left ~right limit in
+    Option.fold ~none:graph ~some:(insert graph source target) weight
+
+  let offset_fits graph base amount =
+    let open Width in
+    if amount >= 0L then
+      path_proves graph ~source:Zero ~target:base (Int64.sub graph.width.maximum amount)
+    else
+      path_proves graph ~source:base ~target:Zero (Int64.sub amount graph.width.minimum)
+
+  (* An [Offset] is a symbolic wrapping operation until the incoming facts
+     prove that its mathematical result fits the target integer range. *)
+  let prove_offsets graph =
+    let rec pass graph unresolved changed = function
+      | [] when changed ->
+          let graph = { graph with pending = unresolved } in
+          pass graph [] false unresolved
+      | [] -> { graph with pending = unresolved }
+      | ((Symbol.Offset (base, amount)) as offset) :: rest when offset_fits graph base amount ->
+          let graph = insert (insert graph base offset amount)
+              offset base (Int64.neg amount) in
+          pass graph unresolved true rest
+      | offset :: rest -> pass graph (offset :: unresolved) changed rest
+    in
+    pass graph [] false graph.pending
+
+  let proves graph ~left ~right limit =
+    let graph, source, target, weight = relation graph ~left ~right limit in
+    match weight with
+    | None -> false
+    | Some weight ->
+        path_proves graph ~source ~target weight
+        || (graph.pending <> [] && path_proves (prove_offsets graph) ~source ~target weight)
+end
+
+module Fact = struct
+  type t = { left : Term.t; right : Term.t; bound : int64 }
+
+  let apply graph { left; right; bound } = Graph.constrain graph ~left ~right bound
+end
+
+module Binding = struct
+  type t = {
+    value : Term.t option;
+    on_true : Fact.t list;
+    on_false : Fact.t list;
+  }
+end
+
+let length kind value =
+  match kind, value with
+  | Length.Array, Term.Sized_array (_, size) -> Some (Term.Constant size)
+  | _, value -> Option.map (fun path -> Term.Symbol (Symbol.Length (kind, path))) (Term.path value)
+
+let offset int_bits amount = function
+  | Term.Constant n -> Term.Constant (Width.wrap int_bits (Int64.add (Int64.of_int n) amount))
+  | Symbol base when amount <> 0L -> Symbol (Offset (base, amount))
+  | value -> value
+
+let rec value int_bits bindings = function
   | Lvar id ->
       (match Ident.Map.find_opt id bindings with
-       | Some { value = Some v; _ } -> Some v
-       | _ -> Some (Path (Local id)))
-  | Lconst (Const_int n) -> Some (Integer n)
-  | Lprim (Pfield (index, Pointer, Immutable), [owner], _) ->
-      (match Option.bind (value bindings owner) path_of_value with
-       | Some path -> Some (Path (Field (path, index)))
-       | _ -> None)
-  | Lprim ((Parraylength _ | Pstringlength | Pbyteslength as op), [arg], _) ->
-      let kind = match op with Parraylength _ -> Array | _ -> Bytes in
-      (match value bindings arg with
-       | Some (Sized_array (_, size)) when kind = Array -> Some (Integer size)
-       | value -> Option.map (fun path -> Length (kind, path))
-                    (Option.bind value path_of_value))
+       | Some { Binding.value = Some v; _ } -> Some v
+       | _ -> Some (Term.Symbol (Symbol.Path (Path.Local id))))
+  | Lconst (Const_int n) -> Some (Term.Constant n)
+  | Lprim (Pfield (index, _, Immutable), [owner], _) ->
+      Option.bind (value int_bits bindings owner) Term.path
+      |> Option.map (fun path -> Term.Symbol (Symbol.Path (Path.Field (path, index))))
+  | Lprim ((Parraylength _ | Pstringlength | Pbyteslength | Pbigarraydim 1 as op), [arg], _) ->
+      let kind = match op with
+        | Parraylength _ -> Length.Array | Pbigarraydim _ -> Bigarray | _ -> Bytes in
+      Option.bind (value int_bits bindings arg) (length kind)
+  | Lprim (Paddint, [arg; Lconst (Const_int n)], _)
+  | Lprim (Paddint, [Lconst (Const_int n); arg], _)
+  | Lprim (Poffsetint n, [arg], _) ->
+      Option.map (offset int_bits (Int64.of_int n)) (value int_bits bindings arg)
+  | Lprim (Psubint, [arg; Lconst (Const_int n)], _) ->
+      Option.map (offset int_bits (Int64.neg (Int64.of_int n))) (value int_bits bindings arg)
   | _ -> None
+
+let comparison value cmp lhs rhs =
+  match value lhs, value rhs with
+  | Some lhs, Some rhs ->
+      let le left right : Fact.t = { left; right; bound = 0L } in
+      let lt left right : Fact.t = { left; right; bound = -1L } in
+      let equal = [le lhs rhs; le rhs lhs] in
+      (match cmp with
+       | Clt -> [lt lhs rhs], [le rhs lhs]
+       | Cle -> [le lhs rhs], [lt rhs lhs]
+       | Cgt -> [lt rhs lhs], [le lhs rhs]
+       | Cge -> [le rhs lhs], [lt lhs rhs]
+       | Ceq -> equal, []
+       | Cne -> [], equal)
+  | _ -> [], []
 
 let intersection a b = List.filter (fun fact -> List.mem fact b) a
 
-let less_than strict lhs rhs = match lhs, rhs with
-  | Some (Integer n), Some (Path path) when n >= (if strict then -1 else 0) ->
-      [Nonnegative path]
-  | Some (Path index), Some (Length (kind, receiver)) when strict ->
-      [Below (index, kind, receiver)]
-  | Some (Path index), Some (Integer n) when strict || n < max_int ->
-      [Below_constant (index, if strict then n else n + 1)]
-  | _ -> []
-
-let comparison bindings cmp lhs rhs =
-  let lhs = value bindings lhs and rhs = value bindings rhs in
-  let less = less_than true and le = less_than false in
-  match cmp with
-  | Clt -> less lhs rhs, le rhs lhs
-  | Cle -> le lhs rhs, less rhs lhs
-  | Cgt -> less rhs lhs, le lhs rhs
-  | Cge -> le rhs lhs, less lhs rhs
-  | Ceq -> le lhs rhs @ le rhs lhs, []
-  | Cne -> [], le lhs rhs @ le rhs lhs
-
-let rec edges bindings = function
+let rec edges int_bits bindings = function
   | Lvar id ->
       (match Ident.Map.find_opt id bindings with
-       | Some { on_true; on_false; _ } -> on_true, on_false
+       | Some { Binding.on_true; on_false; _ } -> on_true, on_false
        | None -> [], [])
-  | Lprim (Pintcomp cmp, [lhs; rhs], _) -> comparison bindings cmp lhs rhs
+  | Lprim (Pintcomp cmp, [lhs; rhs], _) -> comparison (value int_bits bindings) cmp lhs rhs
   | Lprim (Pnot, [cond], _) ->
-      let yes, no = edges bindings cond in no, yes
+      let yes, no = edges int_bits bindings cond in no, yes
   | Lprim (Psequand, [lhs; rhs], _) ->
-      let ly, ln = edges bindings lhs and ry, rn = edges bindings rhs in
+      let ly, ln = edges int_bits bindings lhs and ry, rn = edges int_bits bindings rhs in
       ly @ ry, intersection ln (ly @ rn)
   | Lprim (Psequor, [lhs; rhs], _) ->
-      let ly, ln = edges bindings lhs and ry, rn = edges bindings rhs in
+      let ly, ln = edges int_bits bindings lhs and ry, rn = edges int_bits bindings rhs in
       intersection ly (ln @ ry), ln @ rn
   | _ -> [], []
 
-let proves_index bindings facts kind receiver index =
-  match value bindings index with
-  | Some (Path index) when List.mem (Nonnegative index) facts ->
-      (match value bindings receiver with
-       | Some (Sized_array (path, size)) when kind = Array ->
-           List.mem (Below (index, kind, path)) facts
-           || List.exists (function
-                | Below_constant (bounded, limit) -> bounded = index && limit <= size
-                | _ -> false) facts
-       | Some (Path path) -> List.mem (Below (index, kind, path)) facts
-       | _ -> false)
-  | _ -> false
-
-let remove_redundant_checks ?(is_array_initializer = fun _ -> false) code =
+let remove_redundant_checks ?(int_bits = 63) ?(is_array_initializer = fun _ -> false)
+    ?(byte_access = fun _ -> None) code =
+  let empty = Graph.empty (Width.of_bits int_bits) in
   let bind_value bindings id rhs =
+    let sized size = Some (Term.Sized_array (Path.Local id, size)) in
     match rhs with
-    | Lprim (Pmakearray _, fields, _) -> Some (Sized_array (Local id, List.length fields))
-    | Lapply { ap_func; ap_args = [length; _]; _ } when is_array_initializer ap_func ->
-        (match value bindings length with
-         | Some (Integer n) when n >= 0 -> Some (Sized_array (Local id, n))
+    | Lprim (Pmakearray _, fields, _) -> sized (List.length fields)
+    | Lapply { ap_func; ap_args = [count; _]; _ } when is_array_initializer ap_func ->
+        (match value int_bits bindings count with
+         | Some (Constant n) when n >= 0 -> sized n
          | _ -> None)
-    | _ -> value bindings rhs
+    | _ -> value int_bits bindings rhs
   in
   let captured_arrays =
     Ident.Map.filter (fun _ binding ->
-      match binding.value with Some (Sized_array _) -> true | _ -> false)
+      match binding.Binding.value with Some (Sized_array _) -> true | _ -> false)
   in
-  let rec visit bindings facts = function
-    | Llet (mode, kind, id, rhs, body) ->
-        let on_true, on_false = edges bindings rhs in
-        let binding = { value = bind_value bindings id rhs; on_true; on_false } in
-        Llet (mode, kind, id, visit bindings facts rhs,
-              visit (Ident.Map.add id binding bindings) facts body)
-    | Lifthenelse (cond, yes, no) ->
-        let on_true, on_false = edges bindings cond in
-        Lifthenelse (visit bindings facts cond,
-                     visit bindings (on_true @ facts) yes,
-                     visit bindings (on_false @ facts) no)
-    | Lprim ((Psequand | Psequor as op), [lhs; rhs], loc) ->
-        let on_true, on_false = edges bindings lhs in
-        let next = match op with Psequand -> on_true | _ -> on_false in
-        Lprim (op, [visit bindings facts lhs; visit bindings (next @ facts) rhs], loc)
-    | Lprim (op, (receiver :: index :: _ as args), loc) ->
-        let op =
-          match op with
-          | Parrayrefs rep when proves_index bindings facts Array receiver index -> Parrayrefu rep
-          | Parraysets rep when proves_index bindings facts Array receiver index -> Parraysetu rep
-          | Pstringrefs when proves_index bindings facts Bytes receiver index -> Pstringrefu
-          | Pbytesrefs when proves_index bindings facts Bytes receiver index -> Pbytesrefu
-          | Pbytessets when proves_index bindings facts Bytes receiver index -> Pbytessetu
-          | _ -> op
+  let proves_index value graph kind width receiver index =
+    match Option.bind (value receiver) (length kind), value index with
+    | Some length, Some index ->
+        Graph.proves graph ~left:(Term.Constant 0) ~right:index 0L
+        && Graph.proves graph ~left:index ~right:length (Int64.of_int (-width))
+    | _ -> false
+  in
+  let unchecked value graph op receiver index =
+    let safe = proves_index value graph in
+    match op with
+    | Parrayrefs rep when safe Array 1 receiver index -> Parrayrefu rep
+    | Parraysets rep when safe Array 1 receiver index -> Parraysetu rep
+    | Pstringrefs when safe Bytes 1 receiver index -> Pstringrefu
+    | Pbytesrefs when safe Bytes 1 receiver index -> Pbytesrefu
+    | Pbytessets when safe Bytes 1 receiver index -> Pbytessetu
+    | Pstring_load_16 false when safe Bytes 2 receiver index -> Pstring_load_16 true
+    | Pstring_load_32 false when safe Bytes 4 receiver index -> Pstring_load_32 true
+    | Pstring_load_64 false when safe Bytes 8 receiver index -> Pstring_load_64 true
+    | Pbytes_load_16 false when safe Bytes 2 receiver index -> Pbytes_load_16 true
+    | Pbytes_load_32 false when safe Bytes 4 receiver index -> Pbytes_load_32 true
+    | Pbytes_load_64 false when safe Bytes 8 receiver index -> Pbytes_load_64 true
+    | Pbytes_set_16 false when safe Bytes 2 receiver index -> Pbytes_set_16 true
+    | Pbytes_set_32 false when safe Bytes 4 receiver index -> Pbytes_set_32 true
+    | Pbytes_set_64 false when safe Bytes 8 receiver index -> Pbytes_set_64 true
+    | _ -> op
+  in
+  let checked_byte_call value graph (call : lambda_apply) =
+    match call.ap_func, call.ap_args with
+    | Lprim (Pfield _, [(Lprim (Pgetglobal _, [], _) as import)], _),
+      receiver :: index :: rest when call.ap_inlined <> Never_inline ->
+        let safe width = proves_index value graph Length.Bytes width receiver index in
+        let primitive =
+          match byte_access call.ap_func, rest with
+          | Some (Builtins.Byte_access.Load Word32), [] when safe 4 -> Some (Pbytes_load_32 true)
+          | Some (Load Word64), [] when safe 8 -> Some (Pbytes_load_64 true)
+          | Some (Store Word32), [_] when safe 4 -> Some (Pbytes_set_32 true)
+          | Some (Store Word64), [_] when safe 8 -> Some (Pbytes_set_64 true)
+          | _ -> None
         in
-        Lprim (op, List.map (visit bindings facts) args, loc)
-    | Lfunction lf -> Lfunction (map_lfunction (visit (captured_arrays bindings) []) lf)
+        Option.map (fun primitive -> import, primitive) primitive
+    | _ -> None
+  in
+  let rec visit bindings graph = function
+    | Llet (mode, kind, id, rhs, body) ->
+        let on_true, on_false = edges int_bits bindings rhs in
+        let binding : Binding.t = { value = bind_value bindings id rhs; on_true; on_false } in
+        Llet (mode, kind, id, visit bindings graph rhs,
+              visit (Ident.Map.add id binding bindings) graph body)
+    | Lifthenelse (cond, yes, no) ->
+        let on_true, on_false = edges int_bits bindings cond in
+        Lifthenelse (visit bindings graph cond,
+                     visit bindings (List.fold_left Fact.apply graph on_true) yes,
+                     visit bindings (List.fold_left Fact.apply graph on_false) no)
+    | Lprim ((Psequand | Psequor as op), [lhs; rhs], loc) ->
+        let on_true, on_false = edges int_bits bindings lhs in
+        let next = match op with Psequand -> on_true | _ -> on_false in
+        Lprim (op, [visit bindings graph lhs; visit bindings (List.fold_left Fact.apply graph next) rhs], loc)
+    | Lapply call as expr ->
+        (match checked_byte_call (value int_bits bindings) graph call with
+         | Some (import, primitive) ->
+             Lsequence (import, Lprim (primitive, List.map (visit bindings graph) call.ap_args, call.ap_loc))
+         | None -> shallow_map (visit bindings graph) expr)
+    | Lprim (op, (receiver :: index :: _ as args), loc) ->
+        let op = unchecked (value int_bits bindings) graph op receiver index in
+        Lprim (op, List.map (visit bindings graph) args, loc)
+    | Lfor (id, start, stop, dir, body) ->
+        let lower, upper = match dir with Asttypes.Upto -> start, stop | Downto -> stop, start in
+        let index = Term.Symbol (Path (Local id)) in
+        let graph_in_loop =
+          let lower, upper = value int_bits bindings lower, value int_bits bindings upper in
+          let graph = Option.fold ~none:graph
+            ~some:(fun left -> Graph.constrain graph ~left ~right:index 0L) lower in
+          Option.fold ~none:graph
+            ~some:(fun right -> Graph.constrain graph ~left:index ~right 0L) upper
+        in
+        Lfor (id, visit bindings graph start, visit bindings graph stop, dir,
+          visit bindings graph_in_loop body)
+    | Lfunction lf -> Lfunction (map_lfunction (visit (captured_arrays bindings) empty) lf)
     | Lletrec (defs, body) ->
         let defs = List.map (fun rb ->
-          { rb with def = map_lfunction (visit (captured_arrays bindings) []) rb.def }) defs in
-        Lletrec (defs, visit bindings facts body)
-    | expr -> Lambda.shallow_map (visit bindings facts) expr
+          { rb with def = map_lfunction (visit (captured_arrays bindings) empty) rb.def }) defs in
+        Lletrec (defs, visit bindings graph body)
+    | expr -> Lambda.shallow_map (visit bindings graph) expr
   in
-  visit Ident.Map.empty [] code
+  visit Ident.Map.empty empty code

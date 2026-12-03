@@ -1023,7 +1023,8 @@ module Optimized = struct
   }
 end
 
-let optimize ?(optimize = true) ~imports ~selectors ~is_array_initializer ~collect_exports code =
+let optimize ?(optimize = true) ?(int_bits = 63) ?(byte_access = fun _ -> None)
+    ~imports ~selectors ~is_array_initializer ~collect_exports code =
   let code =
     match selectors with
     | Some table when optimize -> specialize_int_selector_aliases table code
@@ -1038,7 +1039,7 @@ let optimize ?(optimize = true) ~imports ~selectors ~is_array_initializer ~colle
     let code =
       if optimize then
         code |> promote_local_refs |> replace_local_aggregates
-        |> Bounds.remove_redundant_checks ~is_array_initializer
+        |> Bounds.remove_redundant_checks ~int_bits ~is_array_initializer ~byte_access
       else code
     in
     lift_recursive_calls code

@@ -778,7 +778,7 @@ and seq_stmt (stmt : aexpr) (next : aexpr) : aexpr =
 
 let lower ?(use_builtins = true) ?(include_dirs = []) ?stdlib_dir ?(imports = [])
     ?(load_exports = fun _ -> None) ?(nonsuspending_externals = [])
-    ?(optimize = true) ?(debug_info = false) ?source_file
+    ?(optimize = true) ?(int_bits = 63) ?(debug_info = false) ?source_file
     ~collect_exports (program : Lambda.program) :
     (program * (int list * Ident.t) list, string) result =
   let printing = if use_builtins then Some (Builtins.load ~include_dirs ()) else None in
@@ -803,17 +803,17 @@ let lower ?(use_builtins = true) ?(include_dirs = []) ?stdlib_dir ?(imports = []
         ~some:(fun stdlib_dir -> Builtins.array_initializer ~include_dirs ~stdlib_dir)
         stdlib_dir
     in
+    let byte_access =
+      Option.fold ~none:(fun _ -> None)
+        ~some:(fun stdlib_dir -> Builtins.Byte_access.resolve ~include_dirs ~stdlib_dir)
+        stdlib_dir
+    in
     let optimized =
-      Lambda_opt.optimize ~optimize ~imports ~selectors ~is_array_initializer
+      Lambda_opt.optimize ~optimize ~int_bits ~byte_access ~imports ~selectors ~is_array_initializer
         ~collect_exports program.code
     in
     let locs_tbl = Hashtbl.create 64 in
     let env =
-      let byte_access =
-        Option.fold ~none:(fun _ -> None)
-          ~some:(fun stdlib_dir -> Builtins.Byte_access.resolve ~include_dirs ~stdlib_dir)
-          stdlib_dir
-      in
       { Lower_env.scalars = optimized.scalars; imports; slots = optimized.slots;
         printing; selectors; byte_access; nonsuspending_externals;
         debug_info; source_file; locs = locs_tbl }

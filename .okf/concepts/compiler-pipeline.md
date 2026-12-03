@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-03T13:16:00Z
+  at: 2026-12-03T13:42:00Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -32,6 +32,9 @@ sources:
   - id: lambda-clone
     resource: ../lib/lambda_clone.ml
     title: Local procedure specialization for invariant arguments
+  - id: bounds
+    resource: ../lib/bounds.ml
+    title: Difference constraints for checked indexed accesses
   - id: anf-scalar
     resource: ../lib/anf_scalar.ml
     title: Unboxed scalar selection inside ANF
@@ -202,6 +205,17 @@ top-level (mutually recursive) pure functions with direct saturated calls,
 direct calls to known Stdlib builtins resolved via
 [Builtins](/concepts/compiler-pipeline.md). Everything else fails with an
 "unsupported" error naming the construct.
+
+# Bounds checks
+
+The release Lambda pass records signed inequalities from branch predicates
+and the limits of inclusive `for` loops. When it reaches a checked access,
+it follows those constraints to prove a nonnegative index and an upper
+bound that covers the whole element or byte slice. Offsets participate in
+arithmetic proofs after the pass establishes that the addition fits the
+target's integer range. It uses 63-bit integers for QBE and 31-bit integers
+for embedded C. Checked access remains when either proof fails.
+The ANF pass can then omit the bounds exception edge for proven accesses.[^bounds]
 
 # Bigarray scalar accesses
 
@@ -587,6 +601,8 @@ assertions from the stock build.
   `lib/pipeline.mli`.
 
 [^lambda-opt]: `lib/lambda_opt.mli` describes the facts returned alongside the optimized term.
+[^bounds]: `test/bounds_test.ml` covers ascending and descending loops,
+    wrapping addition and subtraction, and multi-byte access widths.
 [^lambda-clone]: `test/lambda_clone_test.ml` covers self and mutual recursion,
     clone sharing, local reference promotion, and generic calls.
 [^signed-division]: `lib/codegen_scalar.ml` lowers literal divisors. The differential test is wired as `test_integer_division`.
