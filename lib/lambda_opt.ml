@@ -70,7 +70,6 @@ let inline_local_calls ~imports code =
     | (Lvar id | Lmutvar id) when not (Ident.Set.mem id skip) -> mark_other id
     | expr -> iter_head_constructor (record_uses skip) expr
   in
-  record_uses Ident.Set.empty code;
   let nodes = size code in
   let max_depth = 12 in
   let small_body_limit = 24 in
@@ -90,6 +89,12 @@ let inline_local_calls ~imports code =
         Lstaticraise (id, List.map (fresh_exits labels) args)
     | expr -> shallow_map (fresh_exits labels) expr
   in
+  let copy def =
+    let def = duplicate_function def in
+    map_lfunction (fresh_exits Labels.empty) def
+  in
+  let code = Lambda_clone.specialize ~copy ~budget:nodes ~inline_limit:repeated_call_limit code in
+  record_uses Ident.Set.empty code;
   let known defs = function
     | Lfunction def -> Some (def, size def.body)
     | Lvar id -> Ident.Map.find_opt id defs
@@ -211,8 +216,8 @@ let inline_local_calls ~imports code =
                     && (small_inline_hint defs def call depth || forwards_to_import def))) ->
             let remaining = budget imported in
             remaining := max 0 (!remaining - cost);
-            let def = duplicate_function def in
-            let body = fresh_exits Labels.empty def.body in
+            let def = copy def in
+            let body = def.body in
             record_uses (free_variables (Lfunction def)) body;
             List.iter2 (fun ((id, _) as param) arg ->
               if known_callback defs param arg then

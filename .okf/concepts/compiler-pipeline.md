@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-03T12:48:25Z
+  at: 2026-12-03T13:16:00Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -29,6 +29,9 @@ sources:
   - id: lambda-opt
     resource: ../lib/lambda_opt.ml
     title: Pre-ANF Lambda optimization and export analysis
+  - id: lambda-clone
+    resource: ../lib/lambda_clone.ml
+    title: Local procedure specialization for invariant arguments
   - id: anf-scalar
     resource: ../lib/anf_scalar.ml
     title: Unboxed scalar selection inside ANF
@@ -251,6 +254,17 @@ The inliner bounds expansion by depth and total copied Lambda nodes. A copy
 gets fresh variable and static exit identifiers, and strict argument bindings
 preserve evaluation order and side effects. Partial applications, unknown
 callees, and functions marked `[@inline never]` keep ordinary calls.
+
+Release builds can specialize saturated calls to local functions before
+inlining. A known callback must be used only at its full arity or passed
+unchanged to another member of the recursive group. An integer argument
+can specialize a parameter tested by a branch. The compiler copies just
+the strongly connected group, shares copies across calls with the same
+known arguments, and passes immutable captures as extra arguments.
+Functions that access a mutable slot outside the copied group keep the
+original call. A self-tail iterator that captures a local reference can lower to
+a loop in the caller, where the ordinary reference pass can promote the
+accumulator to a stack slot.[^lambda-clone]
 
 The local reference and aggregate rewrites share Lambda escape analysis.
 They follow immutable aliases and keep the allocation if an alias is used
@@ -573,5 +587,7 @@ assertions from the stock build.
   `lib/pipeline.mli`.
 
 [^lambda-opt]: `lib/lambda_opt.mli` describes the facts returned alongside the optimized term.
+[^lambda-clone]: `test/lambda_clone_test.ml` covers self and mutual recursion,
+    clone sharing, local reference promotion, and generic calls.
 [^signed-division]: `lib/codegen_scalar.ml` lowers literal divisors. The differential test is wired as `test_integer_division`.
 [^anf-scalar]: `lib/anf_scalar.mli` exposes one ANF-to-ANF transformation.
