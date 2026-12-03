@@ -104,6 +104,12 @@ and Marshal buffer growth verified all 458 files again. The Stage 2
 package tool also passed the merged PPX and Jsont deriving fixtures.
 The bootstrap stub suite passed with the shared ARC Unix port.
 
+After the compiler optimization workstreams on 2026-12-03, the bootstrap
+again passed. Stage 2 and Stage 3 matched across all 478 SSA and assembly
+files. Each stage built 79 stdlib modules, 104 compiler-libs implementations,
+and 55 compiler modules. The Stage 2 smoke, bindgen, and sanitizer fixtures
+also passed.
+
 # Embedded C verification
 
 On 2026-12-02, `ninja -j1 bootstrap` completed end-to-end with **446/446
