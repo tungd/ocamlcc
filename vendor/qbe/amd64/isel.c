@@ -269,6 +269,22 @@ sel(Ins i, Num *tn, Fn *fn)
 	i0 = curi;
 	k = i.cls;
 	switch (i.op) {
+	case Omulhs:
+		/* imulq reads RAX and clobbers both RAX and RDX.
+		 * Keep RAX live through the multiply just as for division. */
+		emit(Ocopy, Kl, i.to, TMP(RDX), R);
+		emit(Ocopy, Kl, R, TMP(RAX), R);
+		r0 = i.arg[1];
+		if (rtype(r0) == RCon)
+			r0 = newtmp("mulhs", Kl, fn);
+		emit(Oximul, Kl, TMP(RDX), r0, TMP(RAX));
+		i1 = curi;
+		emit(Ocopy, Kl, TMP(RAX), i.arg[0], R);
+		fixarg(&curi->arg[0], Kl, curi, fn);
+		fixarg(&i1->arg[0], Kl, i1, fn);
+		if (rtype(i.arg[1]) == RCon)
+			emit(Ocopy, Kl, r0, i.arg[1], R);
+		break;
 	case Odiv:
 	case Orem:
 	case Oudiv:

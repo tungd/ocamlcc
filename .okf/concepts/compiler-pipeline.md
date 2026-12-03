@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-03T12:38:19Z
+  at: 2026-12-03T12:48:25Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -238,6 +238,8 @@ remainder uses the quotient and subtracts its product with the divisor.
 ARC classifies a typed nonzero literal divisor as non-raising. Dynamic
 and zero divisors retain the runtime exception path. The stock-OCaml
 differential test covers signed boundaries and zero in both build modes.[^signed-division]
+The [QBE simplifier](/concepts/vendored-qbe.md#signed-division-by-literals)
+lowers the remaining non-power-of-two tagged, int64, and nativeint literals.
 
 # Local inlining and known callbacks
 

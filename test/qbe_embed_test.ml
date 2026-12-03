@@ -18,6 +18,12 @@ export function w $add_one(w %x) {
 @no
   ret %x
 }
+
+export function l $quotient(l %x) {
+@start
+  %q =l div %x, -7
+  ret %q
+}
 |}
 
 let () =
@@ -51,5 +57,14 @@ let () =
         | Ok () -> ()
         | Error msg -> failwith ("second arm64_apple failed: " ^ msg));
         let out1 = read_all asm1 and out3 = read_all asm3 in
+        let uses opcode asm =
+          String.split_on_char '\n' asm
+          |> List.exists (fun line ->
+            let line = String.trim line in
+            String.starts_with ~prefix:(opcode ^ " ") line
+            || String.starts_with ~prefix:(opcode ^ "\t") line)
+        in
+        if not (uses "smulh" out1 && uses "imulq" (read_all asm2)) then
+          failwith "embedded QBE did not lower signed division to a high-half multiply";
         if out1 <> out3 then
           failwith "embedded QBE output drifted across sequential invocations"))

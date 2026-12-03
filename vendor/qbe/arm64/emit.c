@@ -52,6 +52,7 @@ static struct {
 	{ Oshr,    Ki, "lsr %=, %0, %1" },
 	{ Oshl,    Ki, "lsl %=, %0, %1" },
 	{ Omul,    Ki, "mul %=, %0, %1" },
+	{ Omulhs,  Kl, "smulh %=, %0, %1" },
 	{ Omul,    Ka, "fmul %=, %0, %1" },
 	{ Odiv,    Ki, "sdiv %=, %0, %1" },
 	{ Odiv,    Ka, "fdiv %=, %0, %1" },

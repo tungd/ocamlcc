@@ -54,10 +54,92 @@ ispow2(uint64_t v)
 	return v && (v & (v - 1)) == 0;
 }
 
+/* Granlund–Montgomery, Figures 5.2 and 6.2. Start at floor(log2(d))
+ * for a non-power-of-two divisor. The upper end of the reciprocal
+ * interval fits in 64 bits at that shift. Track quotient and remainder
+ * while doubling to compute 2^(64+shift)/d without a host 128-bit type. */
+static uint64_t
+reciprocal(uint64_t d, int *shift)
+{
+	uint64_t high, low, rem;
+	int n;
+
+	for (n=0, high=d; high > 1; high >>= 1)
+		n++;
+	*shift = n;
+	low = (UINT64_C(1) << 63) / d;
+	rem = (UINT64_C(1) << 63) % d;
+	for (; n >= 0; n--) {
+		low <<= 1;
+		rem <<= 1;
+		if (rem >= d) {
+			rem -= d;
+			low++;
+		}
+	}
+	high = low + (rem + (UINT64_C(2) << *shift)) / d;
+	while (*shift && (low >> 1) < (high >> 1)) {
+		low >>= 1;
+		high >>= 1;
+		--*shift;
+	}
+	return high;
+}
+
+static void
+signed_div(Ins *i, int64_t divisor, uint64_t magnitude, Fn *fn)
+{
+	Ref x, q, product, sign, rounded, high, mul;
+	uint64_t m;
+	int shift;
+
+	m = reciprocal(magnitude, &shift);
+	x = i->arg[0];
+	q = i->to;
+	if (i->op == Orem) {
+		q = newtmp("divq", Kl, fn);
+		product = newtmp("divp", Kl, fn);
+		emit(Osub, Kl, i->to, x, product);
+		emit(Omul, Kl, product, q, getcon(magnitude, fn));
+	} else if (divisor < 0) {
+		q = newtmp("divq", Kl, fn);
+		emit(Oneg, Kl, i->to, q, R);
+	}
+	sign = newtmp("divsign", Kl, fn);
+	rounded = newtmp("divr", Kl, fn);
+	emit(Oadd, Kl, q, rounded, sign);
+	emit(Oshr, Kl, sign, x, getcon(63, fn));
+	high = rounded;
+	if (shift) {
+		high = newtmp("divh", Kl, fn);
+		emit(Osar, Kl, rounded, high, getcon(shift, fn));
+	}
+	mul = high;
+	if (m >> 63) {
+		mul = newtmp("divm", Kl, fn);
+		emit(Oadd, Kl, high, mul, x);
+	}
+	emit(Omulhs, Kl, mul, x, getcon(m, fn));
+}
+
+static void
+start_rewrite(Ins *i, int *new, Blk *b)
+{
+	ulong ni;
+
+	if (*new)
+		return;
+	curi = &insb[NIns];
+	ni = &b->ins[b->nins] - (i+1);
+	curi -= ni;
+	icpy(curi, i+1, ni);
+	*new = 1;
+}
+
 static void
 ins(Ins **pi, int *new, Blk *b, Fn *fn)
 {
-	ulong ni;
+	uint64_t magnitude;
 	Con *c;
 	Ins *i;
 	Ref r;
@@ -71,15 +153,25 @@ ins(Ins **pi, int *new, Blk *b, Fn *fn)
 	case Oblit1:
 		assert(i > b->ins);
 		assert((i-1)->op == Oblit0);
-		if (!*new) {
-			curi = &insb[NIns];
-			ni = &b->ins[b->nins] - (i+1);
-			curi -= ni;
-			icpy(curi, i+1, ni);
-			*new = 1;
-		}
+		start_rewrite(i, new, b);
 		blit((i-1)->arg, rsval(i->arg[0]), fn);
 		*pi = i-1;
+		return;
+	case Odiv:
+	case Orem:
+		r = i->arg[1];
+		if (i->cls != Kl || rtype(r) != RCon)
+			break;
+		c = &fn->con[r.val];
+		if (c->type != CBits)
+			break;
+		magnitude = c->bits.i;
+		if (c->bits.i < 0)
+			magnitude = -magnitude;
+		if (!magnitude || ispow2(magnitude))
+			break;
+		start_rewrite(i, new, b);
+		signed_div(i, c->bits.i, magnitude, fn);
 		return;
 	case Oudiv:
 	case Ourem:

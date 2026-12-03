@@ -5,8 +5,8 @@ description: QBE 1.3 as an out-of-tree vendored source drop under vendor/qbe, bu
 tags: [qbe, vendor, build, pic]
 status: stable
 generated:
-  by: antigravity/1
-  at: 2026-12-02T08:06:00Z
+  by: codex/1
+  at: 2026-12-03T12:48:25Z
 sources:
   - id: qbe-upstream
     resource: https://c9x.me/compile/release/qbe-1.3.tar.xz
@@ -14,6 +14,9 @@ sources:
   - id: build-ninja
     resource: ../build.ninja
     title: Top-level ninja build pipeline
+  - id: signed-division
+    resource: ../vendor/qbe/simpl.c
+    title: Constant signed division before instruction selection
 ---
 
 # Schema
@@ -38,6 +41,17 @@ and `extern $sym` PIC addressing (`:got:`/`:got_lo12:` on ELF arm64,
 `Qbe_il.optimize_blocks` rewrites local branch conditions and splits wide
 phi predecessor sets. The function takes blocks and a fresh-name supply
 and returns the rewritten blocks and the resulting supply.
+
+# Signed division by literals
+
+The QBE simplifier lowers signed long division and remainder by nonzero
+non-power-of-two literals to a reciprocal multiply with sign correction.
+The high half of the product uses `smulh` on ARM64, `mulh` on RV64,
+and one-operand `imulq` on AMD64. The AMD64 selector exposes the fixed
+register constraints to the allocator. Both the standalone driver and
+the in-process library run this simplifier before instruction selection.
+ARM64 uses immediate operands for shift counts within the instruction
+width. The SSA grammar stays the same.[^signed-division]
 
 # ARM64 conditional branch reach
 
@@ -84,3 +98,5 @@ relocations. (See [roadmap](/concepts/roadmap.md)).
 [^qbe-upstream]: The official git repo (`c9x.me/git/qbe.git`) is not
     cloneable over its dumb-HTTP gateway; releases are fetched as tarballs
     instead.
+[^signed-division]: `test_qbe_signed_division` inspects six assembly targets
+    and verifies the signed arithmetic on the host.

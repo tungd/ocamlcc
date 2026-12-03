@@ -23,6 +23,7 @@ static struct {
 	{ Oudiv,   Ki, "divu%k %=, %0, %1" },
 	{ Ourem,   Ki, "remu%k %=, %0, %1" },
 	{ Omul,    Ki, "mul%k %=, %0, %1" },
+	{ Omulhs,  Kl, "mulh %=, %0, %1" },
 	{ Omul,    Ka, "fmul.%k %=, %0, %1" },
 	{ Oand,    Ki, "and %=, %0, %1" },
 	{ Oor,     Ki, "or %=, %0, %1" },

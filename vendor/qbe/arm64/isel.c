@@ -201,6 +201,7 @@ static void
 sel(Ins i, Fn *fn)
 {
 	Ref *iarg;
+	Con *count;
 	Ins *i0;
 	int ck, cc;
 
@@ -228,6 +229,13 @@ sel(Ins i, Fn *fn)
 		emiti(i);
 		iarg = curi->arg; /* fixarg() can change curi */
 		fixarg(&iarg[0], argcls(&i, 0), 0, fn);
+		if ((i.op == Osar || i.op == Oshr || i.op == Oshl)
+		&& rtype(iarg[1]) == RCon) {
+			count = &fn->con[iarg[1].val];
+			if (count->type == CBits
+			&& 0 <= count->bits.i && count->bits.i < (i.cls == Kl ? 64 : 32))
+				return; /* immediate shift */
+		}
 		fixarg(&iarg[1], argcls(&i, 1), 0, fn);
 	}
 }
