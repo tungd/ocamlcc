@@ -290,11 +290,13 @@ let compile_ccall hooks b sym args =
 
 let compile_scalar_operand hooks b rep = function
   | Anf.Raw_scalar id -> bound_value b id
-  | Boxed_scalar a ->
-      let boxed = compile_atom hooks b a in
+  | Boxed_scalar a as operand ->
       match rep with
-      | Anf.Double_scalar -> load_double b boxed
-      | Integer_scalar kind -> unbox_bint b kind boxed
+      | Anf.Double_scalar -> load_double b (compile_atom hooks b a)
+      | Integer_scalar kind ->
+          match Anf.integer_literal kind operand with
+          | Some bits when optimize b -> Int bits
+          | _ -> unbox_bint b kind (compile_atom hooks b a)
 
 let compile_native_ccall hooks b (prim : Primitive.description) args =
   let arg rep value =

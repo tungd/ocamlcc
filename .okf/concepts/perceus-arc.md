@@ -5,8 +5,8 @@ description: Static Perceus reference counting with reuse analysis, zero-leak er
 tags: [arc, memory, allocator, perceus, phase-2]
 status: stable
 generated:
-  by: antigravity/1
-  at: 2026-12-02T08:10:00Z
+  by: codex/1
+  at: 2026-12-03T12:45:49Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -166,6 +166,10 @@ terminal bytes paths still reach generic closure application.
 ## Zero-Leak Exceptions, Cycle Collection & Weak Clearing
 - **Zero-leak exceptions & `in_tail` tracking**: The exception slot carries raised values and is swapped per fiber by `fiber_swap_to`; `CheckExn`/`Unwind` execute local frame cleanup before branching to enclosing `TryWith` handlers or returning `1` to callers. `Arc_pass` tracks `env.exn.in_tail` (`false` inside `LetJoin` rhs, `TryWith` body, and `While`/`For` loops) so `is_pure_tail` never suppresses `CheckExn` or shadow push/pop on a `Halt` that flows into a downstream join point or loop continuation (regression-tested in `test/arc_checkexn_join_test.ml`). The raising analysis treats unknown and over-applied calls, yielding `Ccall`s, `Weak` `Ccall`s, structural/total-order comparison `Ccall`s (`caml_equal`/`caml_notequal`/`caml_compare`/`caml_lessthan`/`caml_lessequal`/`caml_greaterthan`/`caml_greaterequal`, which raise `Invalid_argument` on cyclic structures or functional values), `Binop ((Div | Mod), _, _)`, safe indexing (`StringGet`/`BytesSet`/`ArrayGet`/`ArraySet` with `safe = true`), `CreateBytes`, and `MakeArrayInit` as potentially raising so enclosing `TryWith` handlers retain live values, `CheckExn` unwinds frame values/reuse tokens, and `arc_alloc_bytes`/`arc_alloc_array`/`ocamlcc_weak_*` raise `Invalid_argument` (releasing consumed `init` on invalid array length) instead of aborting. `TryWith` preserves `env.scope.frame_borrowed` alongside `catch_owned` in `try_owned` so raising inside joined expressions keeps borrowed references alive across handler and continuation execution.
 - **Exception checks on the slow path.** A failed inline bounds check raises and enters the same ARC cleanup as a checked call. Success continues directly after the access. A fixed-point analysis follows saturated local calls and imported raising facts. Unknown calls and automatic finalizer callbacks remain potentially raising.
+- **Literal integer divisors.** Tagged and boxed division and remainder
+  by a nonzero literal have no division exception edge. A zero or dynamic
+  divisor keeps its check and associated unwind. Automatic finalizer
+  callbacks keep their own exception checks.[^arc-analysis]
 - **Fixed-length array indexing.** Bounds analysis follows immutable
   Lambda bindings created by a literal array or the selected Stdlib's
   `Array.init` with a constant nonnegative length. Captured arrays carry

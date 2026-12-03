@@ -207,6 +207,7 @@ let open_label b = b.cur_fn.open_label
 let block_is_open b = b.cur_fn.term = None
 let inline_rc b = b.inline_single_thread_rc
 let may_suspend b id = b.may_suspend id
+let optimize b = b.optimize
 let compact_arc b = b.cur_fn.compact_arc
 let in_initializer b = b.cur_fn.in_init
 let self b = b.cur_fn.self

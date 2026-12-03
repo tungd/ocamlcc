@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-03T11:52:42Z
+  at: 2026-12-03T12:38:19Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -14,6 +14,9 @@ sources:
   - id: lib-codegen
     resource: ../lib/codegen.ml
     title: Modular ANF-to-QBE code generator (codegen_ctx, codegen_analysis, codegen_expr, codegen_fn, codegen)
+  - id: signed-division
+    resource: ../lib/codegen_scalar.ml
+    title: QBE lowering for tagged and boxed integer arithmetic
   - id: lib-pipeline
     resource: ../lib/pipeline.ml
     title: Typed per-unit compile request and output
@@ -223,6 +226,18 @@ tagged bool or int results. Integer conversions share the signed widening,
 narrowing, and tagged-int instructions used by the boxed path. The
 demand scan selects a binding only when its scalar uses agree on the
 representation and the binding has no boxed use.
+
+# Constant integer division
+
+Release code generation lowers division and remainder by signed powers of
+two to shifts, with a sign bias for truncation towards zero. Divisors of
+`1` and `-1` reduce to identity, negation, or zero at the operand width.
+Other nonzero int32 literals use a signed reciprocal multiply in a 64-bit
+temporary. The quotient uses arithmetic shifts and a sign correction. The
+remainder uses the quotient and subtracts its product with the divisor.
+ARC classifies a typed nonzero literal divisor as non-raising. Dynamic
+and zero divisors retain the runtime exception path. The stock-OCaml
+differential test covers signed boundaries and zero in both build modes.[^signed-division]
 
 # Local inlining and known callbacks
 
@@ -556,4 +571,5 @@ assertions from the stock build.
   `lib/pipeline.mli`.
 
 [^lambda-opt]: `lib/lambda_opt.mli` describes the facts returned alongside the optimized term.
+[^signed-division]: `lib/codegen_scalar.ml` lowers literal divisors. The differential test is wired as `test_integer_division`.
 [^anf-scalar]: `lib/anf_scalar.mli` exposes one ANF-to-ANF transformation.

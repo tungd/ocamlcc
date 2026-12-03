@@ -20,6 +20,7 @@ val create :
   string ->
   t
 val may_suspend : t -> Ident.t -> bool
+val optimize : t -> bool
 val module_prefix : t -> string
 val sanitize : string -> string
 val alloc_global_name : t -> Ident.t -> string

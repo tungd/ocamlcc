@@ -19,6 +19,11 @@ let il =
     let sub_left x = 0 - x
     let add_min x = x + (-4611686018427387904)
     let scale x = 4 * x
+    let divide_power_of_two x = x / -8
+    let remainder_power_of_two x = x mod -8
+    let divide_word x = Int32.to_int (Int32.div x 7l)
+    let remainder_word x = Int32.to_int (Int32.rem x (-3l))
+    let divide_word_zero x = Int32.to_int (Int32.div x 0l)
   |} with
   | Ok { Pipeline.Output.ssa = il; _ } -> il
   | Error error -> failwith error
@@ -37,7 +42,7 @@ let check name pattern expected =
     | exception Not_found -> false
   in
   if matches <> expected then
-    failwith (Printf.sprintf "%s: expected pattern %S = %b" name pattern expected)
+    failwith (Printf.sprintf "%s: expected pattern %S = %b in:\n%s" name pattern expected body)
 
 let () =
   let fused = "\\(%[^ ]+\\) =l csltl [^\n]*\njnz \\1, @" in
@@ -55,4 +60,15 @@ let () =
   check "sub_left" " =l sub 2, %" true;
   check "add_min" " =l add [^,\n]+, -9223372036854775808\n" true;
   check "scale" " =l sar " false;
-  check "scale" " =l shl [^,\n]+, 2\n" true
+  check "scale" " =l shl [^,\n]+, 2\n" true;
+  check "divide_power_of_two" " =l div " false;
+  check "remainder_power_of_two" " =l rem " false;
+  check "divide_word" " =w div " false;
+  check "divide_word" " =l mul " true;
+  (* The entry finalizer poll has one exception check of its own. *)
+  let checks =
+    Str.split_delim (Str.regexp_string "ocamlcc_get_exn") (function_body "divide_word")
+  in
+  assert (List.length checks = 2);
+  check "remainder_word" " =w rem " false;
+  check "divide_word_zero" "ocamlcc_set_exn" true

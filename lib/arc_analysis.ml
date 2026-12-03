@@ -291,8 +291,9 @@ let operation_can_raise ~finalizers known raising = function
   | DirectApp (target, _) ->
       target.raises = May_raise || (finalizers && target.raises = Finalizer_raise)
   | Binop ((Div | Mod), _, Int n) when n <> 0 -> false
-  | Binop ((Div | Mod), _, _)
-  | IntegerBinop (_, (Div_int | Rem_int), _, _) -> true
+  | Binop ((Div | Mod), _, _) -> true
+  | IntegerBinop (kind, (Div_int | Rem_int), _, rhs) ->
+      (match Anf.integer_literal kind rhs with Some n -> n = 0L | None -> true)
   | StringGet (true, _, _)
   | BytesSet (true, _, _, _)
   | BytesGetN (true, _, _, _)

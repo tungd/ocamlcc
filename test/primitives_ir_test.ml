@@ -77,9 +77,9 @@ let () =
        external i64_of_i32 : int32 -> int64 = \"%int64_of_int32\"\n\
        external nat_mul : nativeint -> nativeint -> nativeint = \"%nativeint_mul\"\n\
        external ( < ) : 'a -> 'a -> bool = \"%lessthan\"\n\
-       let work n =\n\
+       let work n divisor =\n\
          let a = i32_add (i32_of_int n) 10l in\n\
-         let b = i32_div a 2l in\n\
+         let b = i32_div (i32_div a 2l) divisor in\n\
          let c = i64_add (i64_of_i32 b) 100L in\n\
          let d = nat_mul 3n 4n in\n\
          if d < 20n then (i32_to_int b, c) else (0, 0L)"

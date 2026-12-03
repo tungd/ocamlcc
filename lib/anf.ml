@@ -2,6 +2,12 @@
 
 include Anf_ir
 
+let integer_literal kind = function
+  | Boxed_scalar (Int32 n) when kind = Lambda.Pint32 -> Some (Int64.of_int32 n)
+  | Boxed_scalar (Int64 n) when kind = Lambda.Pint64 -> Some n
+  | Boxed_scalar (Nativeint n) when kind = Lambda.Pnativeint -> Some (Int64.of_nativeint n)
+  | _ -> None
+
 exception Unsupported of string
 
 let primitive_name p =

@@ -1,5 +1,7 @@
 include module type of struct include Anf_ir end
 
+val integer_literal : Lambda.boxed_integer -> scalar_operand -> int64 option
+
 val lower :
   ?use_builtins:bool ->
   ?include_dirs:string list ->

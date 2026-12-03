@@ -74,19 +74,88 @@ let guarded_div_mod b ~boxed_width ~operand_ty ~result_ty ~wrap ~failure qop lhs
   start_block b done_;
   emit_phi b (prefix ^ "v") result_ty (success :: Option.to_list overflow @ [error])
 
+module Word_divisor = struct
+  type t = { multiplier : int64; shift : int }
+
+  (* Granlund–Montgomery, Figures 5.2 and 6.2. The interval has enough
+     precision for the signed dividend range. Shrink it while it still
+     contains an integer multiplier. *)
+  let reciprocal magnitude =
+    let shift = 64 - Int64.leading_zeros magnitude in
+    let numerator = Int64.shift_left 1L (32 + shift) in
+    let tolerance = Int64.shift_left 1L (shift + 1) in
+    let low = Int64.unsigned_div numerator magnitude in
+    let high = Int64.unsigned_div (Int64.add numerator tolerance) magnitude in
+    let rec choose shift low high =
+      let half n = Int64.shift_right_logical n 1 in
+      let low', high' = half low, half high in
+      if shift > 0 && low' < high' then choose (shift - 1) low' high'
+      else { multiplier = high; shift }
+    in
+    choose shift low high
+end
+
+let divide_word_by_reciprocal b lhs magnitude =
+  let { Word_divisor.multiplier; shift } = Word_divisor.reciprocal magnitude in
+  let emit = emit_binop b "div_const" in
+  let x = define_temp b "div_wide" (fun dst -> Extsw (dst, lhs)) in
+  let m = Int64.of_int32 (Int64.to_int32 multiplier) in
+  let product = emit Mul Long x (Int m) in
+  let high = emit Sar Long product (Int 32L) in
+  let high = if m < 0L then emit Add Long high x else high in
+  let scaled = if shift = 0 then high else emit Sar Long high (Int (Int64.of_int shift)) in
+  let correction = emit Shr Long x (Int 63L) in
+  let quotient = emit Add Long scaled correction in
+  define_temp b "div_word" (fun dst -> Copy (Word, dst, quotient))
+
+let constant_div_mod b ~bits ty qop lhs divisor =
+  let magnitude = Int64.abs divisor in
+  let emit = emit_binop b "div_const" in
+  let neg x = emit Sub ty (Int 0L) x in
+  if magnitude = 1L then
+    match qop with
+    | Binop.Div -> if divisor < 0L then neg lhs else lhs
+    | _ -> Int 0L
+  else if Int64.logand magnitude (Int64.pred magnitude) = 0L then begin
+    let shift = Int64.trailing_zeros magnitude in
+    let count n = Int (Int64.of_int n) in
+    (* Bias negative dividends so the arithmetic shift truncates towards zero. *)
+    let sign = emit Sar ty lhs (count (bits - 1)) in
+    let bias = emit Shr ty sign (count (bits - shift)) in
+    let biased = emit Add ty lhs bias in
+    let quotient = emit Sar ty biased (count shift) in
+    match qop with
+    | Binop.Div -> if divisor < 0L then neg quotient else quotient
+    | _ -> emit Sub ty lhs (emit Shl ty quotient (count shift))
+  end else
+    match ty with
+    | Word ->
+        let quotient = divide_word_by_reciprocal b lhs magnitude in
+        (match qop with
+         | Binop.Div -> if divisor < 0L then neg quotient else quotient
+         | _ -> emit Sub Word lhs (emit Mul Word quotient (Int magnitude)))
+    | Long | Double -> emit qop ty lhs (Int divisor)
+
 let tagged_div_mod b qop lhs rhs =
   let left = untag b lhs in
   let right = untag b rhs in
-  match rhs with
-  | Int n when n <> 1L -> retag b (emit_binop b "divr" qop Long left right)
+  match right with
+  | Int d when d <> 0L ->
+      let raw = if optimize b then constant_div_mod b ~bits:64 Long qop left d
+        else emit_binop b "divr" qop Long left right in
+      retag b raw
   | _ ->
       guarded_div_mod b ~boxed_width:false ~operand_ty:Long ~result_ty:Long
         ~wrap:(retag b) ~failure:unit_const qop left right
 
 let compile_bint_div_mod b bi qop lhs rhs =
-  let ty, _, _ = bint_spec bi in
-  guarded_div_mod b ~boxed_width:true ~operand_ty:ty ~result_ty:ty
-    ~wrap:Fun.id ~failure:(Int 0L) qop lhs rhs
+  let ty, _, sign_bit = bint_spec bi in
+  match rhs with
+  | Int d when optimize b && d <> 0L ->
+      constant_div_mod b ~bits:(Int64.to_int sign_bit + 1) ty qop lhs d
+  | _ ->
+      guarded_div_mod b ~boxed_width:true ~operand_ty:ty ~result_ty:ty
+        ~wrap:Fun.id ~failure:(Int 0L) qop lhs rhs
 
 let compile_raw_bint_shift b bi qop ua cv : t =
   let ty, _, mask = bint_spec bi in
