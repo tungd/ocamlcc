@@ -13,22 +13,40 @@ aggreg(Blk *hd, Blk *b)
 			hd->nlive[k] = b->nlive[k];
 }
 
+/* A numeric constant copied into one block can be recreated at any
+ * reload in that block. Phi operands and interblock live ranges retain
+ * the normal spill-slot convention. */
+static struct {
+	Ref value;
+	uint block;
+} *remat;
+
+static int
+can_remat(int t)
+{
+	return t >= Tmp0 && !req(remat[t].value, R);
+}
+
 static void
-tmpuse(Ref r, int use, int loop, Fn *fn)
+tmpuse(Ref r, int use, int loop, uint block, Fn *fn)
 {
 	Mem *m;
 	Tmp *t;
 
 	if (rtype(r) == RMem) {
 		m = &fn->mem[r.val];
-		tmpuse(m->base, 1, loop, fn);
-		tmpuse(m->index, 1, loop, fn);
+		tmpuse(m->base, 1, loop, block, fn);
+		tmpuse(m->index, 1, loop, block, fn);
 	}
 	else if (rtype(r) == RTmp && r.val >= Tmp0) {
 		t = &fn->tmp[r.val];
 		t->nuse += use;
 		t->ndef += !use;
 		t->cost += loop;
+		if (!remat[r.val].block)
+			remat[r.val].block = block;
+		else if (remat[r.val].block != block)
+			remat[r.val].block = UINT_MAX;
 	}
 }
 
@@ -41,11 +59,14 @@ fillcost(Fn *fn)
 {
 	int n;
 	uint a;
+	Con *c;
 	Blk *b;
 	Ins *i;
 	Tmp *t;
 	Phi *p;
 
+	remat = alloc(fn->ntmp * sizeof remat[0]);
+	memset(remat, 0, fn->ntmp * sizeof remat[0]);
 	loopiter(fn, aggreg);
 	if (debug['S']) {
 		fprintf(stderr, "\n> Loop information:\n");
@@ -69,21 +90,40 @@ fillcost(Fn *fn)
 	for (b=fn->start; b; b=b->link) {
 		for (p=b->phi; p; p=p->link) {
 			t = &fn->tmp[p->to.val];
-			tmpuse(p->to, 0, 0, fn);
+			tmpuse(p->to, 0, 0, UINT_MAX, fn);
 			for (a=0; a<p->narg; a++) {
 				n = p->blk[a]->loop;
 				t->cost += n;
-				tmpuse(p->arg[a], 1, n, fn);
+				tmpuse(p->arg[a], 1, n, UINT_MAX, fn);
 			}
 		}
 		n = b->loop;
 		for (i=b->ins; i<&b->ins[b->nins]; i++) {
-			tmpuse(i->to, 0, n, fn);
-			tmpuse(i->arg[0], 1, n, fn);
-			tmpuse(i->arg[1], 1, n, fn);
+			tmpuse(i->to, 0, n, b->id + 1, fn);
+			tmpuse(i->arg[0], 1, n, b->id + 1, fn);
+			tmpuse(i->arg[1], 1, n, b->id + 1, fn);
+			if (i->op == Ocopy && rtype(i->to) == RTmp && !isreg(i->to)
+			&& KBASE(i->cls) == 0 && rtype(i->arg[0]) == RCon) {
+				c = &fn->con[i->arg[0].val];
+				/* Fits a single integer immediate on all targets. */
+				if (c->type == CBits && c->bits.i >= -2048 && c->bits.i < 2048)
+					remat[i->to.val].value = i->arg[0];
+			}
 		}
-		tmpuse(b->jmp.arg, 1, n, fn);
+		tmpuse(b->jmp.arg, 1, n, b->id + 1, fn);
 	}
+	for (n=Tmp0; n<fn->ntmp; n++)
+		if (fn->tmp[n].ndef != 1 || remat[n].block == UINT_MAX)
+			remat[n].value = R;
+	/* Instruction selection may first copy the literal into a fresh
+	 * register and then copy that register into the original temporary. */
+	for (b=fn->start; b; b=b->link)
+		for (i=b->ins; i<&b->ins[b->nins]; i++)
+			if (i->op == Ocopy && rtype(i->to) == RTmp && !isreg(i->to)
+			&& rtype(i->arg[0]) == RTmp && can_remat(i->arg[0].val)
+			&& fn->tmp[i->arg[0].val].cls == i->cls
+			&& fn->tmp[i->to.val].ndef == 1 && remat[i->to.val].block == b->id + 1)
+				remat[i->to.val].value = remat[i->arg[0].val].value;
 	if (debug['S']) {
 		fprintf(stderr, "\n> Spill costs:\n");
 		for (n=Tmp0; n<fn->ntmp; n++)
@@ -106,7 +146,11 @@ static int
 tcmp0(const void *pa, const void *pb)
 {
 	uint ca, cb;
+	int rematerialize;
 
+	rematerialize = can_remat(*(int *)pa) - can_remat(*(int *)pb);
+	if (rematerialize)
+		return rematerialize;
 	ca = tmp[*(int *)pa].cost;
 	cb = tmp[*(int *)pb].cost;
 	return (cb < ca) ? -1 : (cb > ca);
@@ -190,7 +234,8 @@ limit(BSet *b, int k, BSet *f)
 	for (i=0; i<k && i<nt; i++)
 		bsset(b, tarr[i]);
 	for (; i<nt; i++)
-		slot(tarr[i]);
+		if (!can_remat(tarr[i]))
+			slot(tarr[i]);
 }
 
 /* spills temporaries to fit the
@@ -231,8 +276,12 @@ reloads(BSet *u, BSet *v)
 	int t;
 
 	for (t=Tmp0; bsiter(u, &t); t++)
-		if (!bshas(v, t))
-			emit(Oload, tmp[t].cls, TMP(t), slot(t), R);
+		if (!bshas(v, t)) {
+			if (can_remat(t))
+				emit(Ocopy, tmp[t].cls, TMP(t), remat[t].value, R);
+			else
+				emit(Oload, tmp[t].cls, TMP(t), slot(t), R);
+		}
 }
 
 static void
@@ -437,6 +486,9 @@ spill(Fn *fn)
 			if (!req(i->to, R)) {
 				assert(rtype(i->to) == RTmp);
 				t = i->to.val;
+				if (can_remat(t) && i->op == Ocopy && tmp[t].slot == -1
+				&& !bshas(v, t))
+					continue;
 				if (bshas(v, t))
 					bsclr(v, t);
 				else {

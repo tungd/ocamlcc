@@ -333,6 +333,90 @@ schedins(Fn *fn, Blk *b, Ins *i, Ins **pvins, uint *pnins)
 	return i1;
 }
 
+static int cheap(Ins *);
+
+static int
+use_position(Blk *b, Use *u)
+{
+	if (u->bid != b->id)
+		return -1;
+	if (u->type == UIns)
+		return u->u.ins - b->ins;
+	if (u->type == UJmp)
+		return b->nins;
+	return -1;
+}
+
+typedef struct {
+	uint block;
+	int position;
+} LocalUse;
+
+static void
+record_use(LocalUse *uses, Blk *b, Ref r, int position)
+{
+	if (rtype(r) == RTmp && !isreg(r))
+		uses[r.val] = (LocalUse){ b->id + 1, position };
+}
+
+static int
+live_after(LocalUse *uses, Blk *b, Ref r, int barrier)
+{
+	if (req(r, R) || rtype(r) == RCon)
+		return 1;
+	return rtype(r) == RTmp && !isreg(r)
+		&& uses[r.val].block == b->id + 1
+		&& uses[r.val].position > barrier;
+}
+
+/* bestbid already chooses the latest block at equal loop depth. Within a
+ * block, defer a cheap producer until a use needs it after the call, when
+ * its inputs will be available there anyway. */
+static void
+call_sinks(Fn *fn, Blk *b, uchar *delay, int *last_call, LocalUse *uses)
+{
+	Ins *i;
+	Tmp *t;
+	Use *u;
+	int n, first, position, barrier, last;
+
+	last = -1;
+	for (n=0, i=b->ins; i<&b->ins[b->nins]; n++, i++) {
+		if (i->op == Odbgloc)
+			return;
+		record_use(uses, b, i->arg[0], n);
+		record_use(uses, b, i->arg[1], n);
+		last_call[n] = last;
+		if (i->op == Ocall)
+			last = n;
+	}
+	last_call[n] = last;
+	record_use(uses, b, b->jmp.arg, n);
+	if (last < 0)
+		return;
+
+	for (n=0, i=b->ins; n<last; n++, i++) {
+		if (rtype(i->to) != RTmp || isreg(i->to) || pinned(i) || !cheap(i))
+			continue;
+		t = &fn->tmp[i->to.val];
+		if (!t->nuse)
+			continue;
+		first = b->nins;
+		for (u=t->use; u<&t->use[t->nuse]; u++) {
+			position = use_position(b, u);
+			if (position < first)
+				first = position;
+		}
+		if (first <= n)
+			continue;
+		barrier = last_call[first];
+		if (barrier > n
+		&& live_after(uses, b, i->arg[0], barrier)
+		&& live_after(uses, b, i->arg[1], barrier))
+			delay[n] = 1;
+	}
+}
+
 /* order ins within a block */
 static void
 schedblk(Fn *fn)
@@ -340,10 +424,22 @@ schedblk(Fn *fn)
 	Blk *b;
 	Ins *i, *vins, *tail, *after;
 	uint nins;
+	uchar *delay;
+	int *last_call;
+	LocalUse *uses;
+	Tmp *t;
 
+	uses = alloc(fn->ntmp * sizeof uses[0]);
+	memset(uses, 0, fn->ntmp * sizeof uses[0]);
+	delay = vnew(0, sizeof delay[0], PHeap);
+	last_call = vnew(0, sizeof last_call[0], PHeap);
 	vins = vnew(0, sizeof vins[0], PHeap);
 	for (b=fn->start; b; b=b->link) {
 		nins = 0;
+		vgrow(&delay, b->nins);
+		vgrow(&last_call, b->nins + 1);
+		memset(delay, 0, b->nins);
+		call_sinks(fn, b, delay, last_call, uses);
 		tail = after = 0;
 		if (b->jmp.type == Jtail) {
 			/* Motion and sinking append instructions to the block.
@@ -357,12 +453,22 @@ schedblk(Fn *fn)
 		for (i=b->ins; i<&b->ins[b->nins];)
 			if (i == tail)
 				i = after;
+			else if (delay[i-b->ins])
+				i++;
 			else
 				i = schedins(fn, b, i, &vins, &nins);
+		if (rtype(b->jmp.arg) == RTmp) {
+			t = &fn->tmp[b->jmp.arg.val];
+			if (t->def && t->bid == b->id && delay[t->def-b->ins]
+			&& t->def->op != Onop)
+				schedins(fn, b, t->def, &vins, &nins);
+		}
 		if (tail)
 			schedins(fn, b, tail, &vins, &nins);
 		idup(b, vins, nins);
 	}
+	vfree(last_call);
+	vfree(delay);
 	vfree(vins);
 }
 
@@ -384,6 +490,8 @@ cheap(Ins *i)
 	case Osar:
 	case Oshr:
 	case Oshl:
+	case Oextsw:
+	case Oextuw:
 		return 1;
 	default:
 		return iscmp(i->op, &x, &x);

@@ -1,0 +1,7 @@
+export function l $pressure(l %x, l %owner, l %out) {
+@entry
+    %derived =l sar %x, 1
+    call $arc_release_val(l %owner)
+    storel %derived, %out
+    ret %x
+}

@@ -57,6 +57,20 @@ the in-process library run this simplifier before instruction selection.
 ARM64 uses immediate operands for shift counts within the instruction
 width. The SSA grammar stays the same.[^signed-division]
 
+# Call boundaries and register pressure
+
+Global code motion already prefers the latest block at equal loop depth.
+Within an unannotated block, the scheduler can delay a cheap, pure
+instruction until its first use after a call when its operands are
+already live across that call. Argument groups and tail calls retain
+their ordering.
+
+The spill pass can recreate a cheap integer literal or a same-class copy
+of one instead of reloading it. This applies to single-definition
+temporaries with uses confined to one block and no phi edges. The
+allocator still assigns a slot when the selected instruction needs a
+memory operand.
+
 # Cold block placement
 
 The standalone driver and embedded library lay out allocated blocks before
