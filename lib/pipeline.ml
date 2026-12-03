@@ -40,6 +40,7 @@ let compile_source_with_input ?ast ?input (request : Request.t) source =
         mode; debug_info; export_policy; _ } = request in
   let optimize = Build_mode.optimize mode in
   let* implementation, anf, exported = lower_source ?ast ?input request source in
+  let anf = if optimize then Anf_sccp.run anf else anf in
   let { Frontend.Implementation.lambda; interface; _ } = implementation in
   let inline_leaf =
     match exported with
@@ -84,6 +85,7 @@ let compile_embedded_file ?ast (request : Request.t) =
     export_policy = Collect } in
   let* source = read_source ~ast request.filename in
   let* implementation, anf, exported = lower_source ?ast ~resolve_imports:true ~int_bits:31 request source in
+  let anf = if Build_mode.optimize request.mode then Anf_sccp.run ~int_bits:31 anf else anf in
   let anf, _, _ = Arc_pass.run_with_effects ~exported anf in
   Embedded_c.emit ~cmis:implementation.cmis ~modname:request.modname ~exported anf
 

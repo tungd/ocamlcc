@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-03T13:42:00Z
+  at: 2026-12-03T13:46:00Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -38,6 +38,9 @@ sources:
   - id: anf-scalar
     resource: ../lib/anf_scalar.ml
     title: Unboxed scalar selection inside ANF
+  - id: anf-sccp
+    resource: ../lib/anf_sccp.ml
+    title: Conditional constant and constructor-tag propagation
   - id: lib-arc-pass
     resource: ../lib/arc_pass.ml
     title: Perceus ARC, reuse, exception-unwind, and yield-effect pass
@@ -216,6 +219,16 @@ arithmetic proofs after the pass establishes that the addition fits the
 target's integer range. It uses 63-bit integers for QBE and 31-bit integers
 for embedded C. Checked access remains when either proof fails.
 The ANF pass can then omit the bounds exception edge for proven accesses.[^bounds]
+
+# Conditional constant propagation
+
+Before ARC insertion, release compilation tracks immediate integers and
+known constructor tags through reachable ANF. A static catch joins only
+the argument values from reachable raises. Known conditions select a
+single arm and unused catch handlers disappear. Mutable slots and calls
+keep unknown values, and computations that can raise or have side effects
+still run even when their result is known. Debug builds skip this pass.
+The pass preserves the program's source-location map.[^anf-sccp]
 
 # Bigarray scalar accesses
 
@@ -607,3 +620,5 @@ assertions from the stock build.
     clone sharing, local reference promotion, and generic calls.
 [^signed-division]: `lib/codegen_scalar.ml` lowers literal divisors. The differential test is wired as `test_integer_division`.
 [^anf-scalar]: `lib/anf_scalar.mli` exposes one ANF-to-ANF transformation.
+[^anf-sccp]: `test/anf_sccp_test.ml` covers effects, mutable loops,
+    unreachable static raises, and source locations.

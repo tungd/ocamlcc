@@ -285,7 +285,8 @@ let reachable_functions roots definitions =
 
 (* Conditional tests may bind temporaries before the branch itself. *)
 let rec returns_scalar = function
-  | Let (_, _, body) -> returns_scalar body
+  | HaltScalar _ -> true
+  | Let (_, _, body) | MutLet (_, _, body) | LetJoin (_, _, body) -> returns_scalar body
   | ScalarIf _ | Switch (_, { result_rep = Some _; _ })
   | StaticCatch (_, _, _, _, Some _) -> true
   | _ -> false
