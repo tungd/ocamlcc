@@ -83,6 +83,26 @@ let () =
         let sum = ref 0n in
         for i = 0 to n - 1 do sum := Nativeint.add !sum (Nativeint.of_int i) done;
         !sum
+      let byte_slot bytes n =
+        let word = ref 0l in
+        for _i = 1 to n do word := Bytes.get_int32_ne bytes 0 done;
+        Int32.to_int !word
+      let bigarray_slot (a : (int64, Bigarray.int64_elt, Bigarray.c_layout) Bigarray.Array1.t) =
+        let word = ref 0L in
+        for i = 0 to Bigarray.Array1.dim a - 1 do word := Bigarray.Array1.get a i done;
+        Int64.to_int !word
+      let reset_slot n =
+        let sum = ref 0L in
+        for i = 1 to n do
+          sum := (if i land 3 = 0 then 0L else Int64.add !sum 3L)
+        done;
+        Int64.to_int !sum
+      let boxed_reset_slot n =
+        let sum = ref 0L in
+        for i = 1 to n do
+          sum := (if i land 3 = 0 then 0L else Int64.add !sum 3L)
+        done;
+        !sum
       external observe_box : float -> unit = "numeric_observe_box"
       let boxed_slot n =
         let sum = ref 0. in
@@ -125,5 +145,31 @@ let () =
   check "word_slot" "storew " "ocamlcc_alloc_custom" 1;
   check "long_slot" "storel " "ocamlcc_alloc_custom" 1;
   check "native_slot" "storel " "ocamlcc_alloc_custom" 1;
+  check "byte_slot" "storew " "ocamlcc_alloc_custom" 0;
+  check "bigarray_slot" "ocamlcc_ba_get_int64" "ocamlcc_alloc_custom" 0;
+  check "reset_slot" "storel " "ocamlcc_alloc_custom" 0;
+  check "boxed_reset_slot" "storel " "ocamlcc_alloc_custom" 1;
   check "boxed_slot" "call extern $numeric_observe_box(" "ocamlcc_alloc_float" 1;
   check "boxed_loop" "call extern $numeric_observe_box(" "ocamlcc_alloc_float" 1
+
+let () =
+  let open Lambda in
+  let loc = Debuginfo.Scoped_location.Loc_unknown in
+  let array = Ident.create_local "table" and i = Ident.create_local "i" in
+  let value n = Lconst (Const_int n) in
+  let loop ~mutability index =
+    let init = Lprim (Pmakearray (Pintarray, mutability), [value 9], loc) in
+    let read = Lprim (Parrayrefs Pintarray, [Lvar array; index], loc) in
+    Llet (Strict, Pgenval, array, init, Lfor (i, value 1, value 0, Asttypes.Upto, read))
+  in
+  (match Lambda_loop_loads.run (loop ~mutability:Immutable (value 0)) with
+   | Llet (_, _, _, _, Llet (_, Pintval, id, Lprim (Parrayrefu Pintarray, _, _),
+      Lfor (_, _, _, _, Lvar result))) -> assert (Ident.same id result)
+   | _ -> failwith "expected a proven immutable array load before the loop");
+  let check_preserved mutability index =
+    let original = loop ~mutability index in
+    assert (Lambda_loop_loads.run original = original)
+  in
+  check_preserved Immutable (value 1);
+  check_preserved Mutable (value 0);
+  check_preserved Immutable (Lvar i)

@@ -84,6 +84,21 @@ baseline; it does not establish a timing baseline.
 These behaviors are in `runtime/bigarray.inc`, `runtime/arc.c`, `lib/anf.ml`,
 `lib/codegen_expr.ml`, and `lib/c_bindgen.ml`.[^bigarray][^runtime][^lowering][^codegen][^bindgen]
 
+# Numeric loop slots
+
+A nonescaping local reference can hold the raw value from typed Bigarray
+loads and 32- or 64-bit Bytes reads. Conditional updates that select
+between fresh numeric results and literal resets can use the same slot
+when all reads are scalar. If a boxed exit exposes a literal, the
+compiler keeps the boxed path so the result preserves its identity.
+Bounds checks retain their original position for mutable buffer reads.
+
+The compiler can move invariant, statically in-range reads from a known
+immutable record or immediate-integer array out of a loop. Bounds proofs
+must hold before entering the loop, including if it runs zero times.
+Potentially aliased mutable arrays, Bytes, and Bigarrays retain their
+individual loads.
+
 # Ownership and view contracts
 
 ## OCaml views

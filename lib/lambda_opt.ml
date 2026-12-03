@@ -894,8 +894,13 @@ let inline_export_bodies defs exported =
    writes must produce their own values, and a read that needs an OCaml value
    must leave the slot's scope. References that escape have already been
    excluded by [promote_local_refs]. *)
-let specialize_mutable_slots code =
+module Scalar_producer = struct
+  type origin = Fresh | Literal of Lambda.structured_constant | Mixed
+end
+
+let specialize_mutable_slots ~optimize ~byte_access code =
   let open Lambda in
+  let open Scalar_producer in
   let exception Boxed_use in
   let slots = ref Ident.Map.empty in
   let produced_by = function
@@ -906,6 +911,9 @@ let specialize_mutable_slots code =
     | Paddbint k | Psubbint k | Pmulbint k | Pandbint k | Porbint k | Pxorbint k
     | Plslbint k | Plsrbint k | Pasrbint k
     | Pdivbint { size = k; _ } | Pmodbint { size = k; _ } -> Some (Integer_scalar k)
+    | Pbigarrayref (_, (1 | 2 | 3), kind, layout) when optimize && scalar_layout layout -> scalar_rep kind
+    | (Pbytes_load_32 _ | Pstring_load_32 _) when optimize -> Some (Integer_scalar Pint32)
+    | (Pbytes_load_64 _ | Pstring_load_64 _) when optimize -> Some (Integer_scalar Pint64)
     | _ -> None
   in
   let rec producer = function
@@ -916,12 +924,18 @@ let specialize_mutable_slots code =
           | Const_int64 _ -> Some (Integer_scalar Pint64)
           | Const_nativeint _ -> Some (Integer_scalar Pnativeint)
           | _ -> None in
-        Option.map (fun kind -> kind, Some c) rep
-    | Lprim (p, _, _) -> Option.map (fun rep -> rep, None) (produced_by p)
+        Option.map (fun kind -> kind, Literal c) rep
+    | Lprim (p, _, _) -> Option.map (fun rep -> rep, Fresh) (produced_by p)
+    | Lapply { ap_func; ap_args = [_; _]; ap_inlined; _ } when optimize && ap_inlined <> Never_inline ->
+        (match byte_access ap_func with
+        | Some (Builtins.Byte_access.Load word) ->
+            Some (Integer_scalar (Builtins.Byte_access.boxed_integer word), Fresh)
+        | _ -> None)
     | Llet (_, _, _, _, tail) | Lsequence (_, tail) | Levent (tail, _) -> producer tail
     | Lifthenelse (_, yes, no) ->
         (match producer yes, producer no with
-        | Some (rep, None), Some (other, None) when rep = other -> Some (rep, None)
+        | Some (rep, Fresh), Some (other, Fresh) when rep = other -> Some (rep, Fresh)
+        | Some (rep, _), Some (other, _) when optimize && rep = other -> Some (rep, Mixed)
         | _ -> None)
     | _ -> None
   in
@@ -935,6 +949,10 @@ let specialize_mutable_slots code =
       | Pbintcomp (k, _) | Pcompare_bints k
       | Pnegbint k | Pintofbint k | Pcvtbint (k, _) -> Some (Integer_scalar k)
       | (Plslbint k | Plsrbint k | Pasrbint k) when index = 0 -> Some (Integer_scalar k)
+      | Pbigarrayset (_, (1 | 2 | 3 as rank), kind, layout)
+        when optimize && index = rank + 1 && scalar_layout layout -> scalar_rep kind
+      | Pbytes_set_32 _ when optimize && index = 2 -> Some (Integer_scalar Pint32)
+      | Pbytes_set_64 _ when optimize && index = 2 -> Some (Integer_scalar Pint64)
       | _ -> None in
     expected = Some rep
   in
@@ -953,9 +971,9 @@ let specialize_mutable_slots code =
               Lifthenelse (Lmutvar written, expr, Lconst constant))
       | Lassign (id, rhs) when Ident.same id slot ->
           (match producer rhs with
-          | Some (actual, literal) when actual = rep ->
+          | Some (actual, origin) when actual = rep ->
               assigns := true;
-              if Option.is_some literal then writes_literal := true
+              if origin <> Fresh then writes_literal := true
           | _ -> raise Boxed_use);
           let assignment = Lassign (id, check rhs) in
           (match flag with
@@ -968,6 +986,15 @@ let specialize_mutable_slots code =
             | Lmutvar id when Ident.same id slot && consumes rep prim index -> value
             | _ -> check value) args in
           Lprim (prim, args, loc)
+      | Lapply ({ ap_func; ap_args = [bytes; index; contents]; ap_inlined; _ } as call)
+        when optimize && ap_inlined <> Never_inline ->
+          let raw = match byte_access ap_func, contents with
+            | Some (Builtins.Byte_access.Store word), Lmutvar id ->
+                Ident.same id slot && rep = Integer_scalar (Builtins.Byte_access.boxed_integer word)
+            | _ -> false
+          in
+          let contents = if raw then contents else check contents in
+          Lapply { call with ap_func = check ap_func; ap_args = [check bytes; check index; contents] }
       | expr when has_result_paths expr -> map_result_paths ~result:tail ~other:check expr
       | Ltrywith (body, id, handler) -> Ltrywith (tail body, id, tail handler)
       | Levent (body, event) -> Levent (tail body, event)
@@ -981,9 +1008,10 @@ let specialize_mutable_slots code =
       | _ -> shallow_map check expr
     in
     ignore (visit None ~exit:true body);
-    if not !assigns || (!boxed_exit && !writes_literal) then raise Boxed_use;
+    if not !assigns || (!boxed_exit && (!writes_literal || initial = Mixed))
+    then raise Boxed_use;
     match initial with
-    | Some constant when !boxed_exit ->
+    | Literal constant when !boxed_exit ->
         (* A zero-write exit still returns a static constant. *)
         let written = Ident.create_local "slot_written" in
         Lmutlet (Pintval, written, Lconst (Const_int 0),
@@ -1052,11 +1080,12 @@ let optimize ?(optimize = true) ?(int_bits = 63) ?(byte_access = fun _ -> None)
       if optimize then
         code |> promote_local_refs |> Lambda_captures.project |> replace_local_aggregates
         |> Bounds.remove_redundant_checks ~int_bits ~is_array_initializer ~byte_access
+        |> Lambda_loop_loads.run
       else code
     in
     lift_recursive_calls ~separate_groups:optimize code
   in
-  let code, scalars = specialize_mutable_slots code in
+  let code, scalars = specialize_mutable_slots ~optimize ~byte_access code in
   let exported = exported_functions code in
   let bindings = module_bindings code in
   let slots = module_captures bindings exported in
