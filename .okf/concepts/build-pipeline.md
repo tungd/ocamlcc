@@ -6,7 +6,7 @@ tags: [build, ninja, ocamlopt, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-11-30T04:30:34Z
+  at: 2026-12-03T01:41:27Z
 sources:
   - id: build-ninja
     resource: ../build.ninja
@@ -35,8 +35,9 @@ The top-level `build.ninja` drives the build.[^build-ninja]
 
 `tools/host-ninja.py` uses `ocamldep` to generate `host.ninja`. Ninja
 regenerates the included graph when a source or directory changes and
-preserves its timestamp when the graph stays identical. Host objects and
-test executables live under `build/host/`.
+preserves its timestamp when the graph stays identical. The same scan emits
+the compiler source order for the [self-hosting bootstrap](/concepts/self-hosting.md#bootstrap-artifacts-and-verification).
+Host objects and test executables live under `build/host/`.
 
 `ninja smoke` builds and runs `build/hello`. `ninja test` runs the host
 OCaml suites, native examples, and `ocpkg` integration tests. Use

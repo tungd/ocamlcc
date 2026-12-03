@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""
-Multi-stage self-hosting bootstrap orchestrator for ocamlcc.
-
-  Stage 0: host ocamlopt under Ninja -> build/bin/occ
-  Stage 1: stage0 compiles stdlib_compat (72) + compiler-libs subset (104+4)
-           + bootstrap/unix + ocamlcc -> build/bootstrap/stage1/ocamlcc
-  Stage 2: stage1 compiles the exact same ~193 modules -> build/bootstrap/stage2/ocamlcc
-  Verify:  bit-for-bit .ssa and .s diff between stage1 and stage2 + smoke tests.
-"""
+"""Build the native compiler in three stages and verify the Stage 2/3 fixed point."""
 
 from __future__ import annotations
 
@@ -29,49 +21,12 @@ sys.path.insert(0, str(ROOT / "tools"))
 import stdlib_compat  # noqa: E402
 
 
-OCAMLCC_MODULES: list[tuple[str, bool, bool]] = [
-    # (basename, has_mli, is_mod)
-    ("bigarray_header", False, True),
-    ("sys_util", True, True),
-    ("qbe_embed", True, True),
-    ("build_mode", True, True),
-    ("sha256", True, True),
-    ("build_cache", True, True),
-    ("qbe_il", True, True),
-    ("ccalls", True, True),
-    ("builtins", True, True),
-    ("ppx", True, True),
-    ("frontend", True, True),
-    ("bounds", True, True),
-    ("anf_ir", True, True),
-    ("anf_scalar", True, True),
-    ("lambda_leaf", True, True),
-    ("lambda_opt", True, True),
-    ("anf", True, True),
-    ("arc_analysis", True, True),
-    ("arc_views", True, True),
-    ("arc_pass", True, True),
-    ("target", True, True),
-    ("codegen_ctx", True, True),
-    ("codegen_apply", True, True),
-    ("codegen_analysis", True, True),
-    ("codegen_scalar", True, True),
-    ("codegen_expr", True, True),
-    ("codegen_fn", True, True),
-    ("codegen", True, True),
-    ("export_summary", True, True),
-    ("embedded_c", True, True),
-    ("embedded_bindgen", True, True),
-    ("pipeline", True, True),
-    ("c_bindgen", True, True),
-    ("linker", True, True),
-    ("runtime_build", True, True),
-    ("stdlib_build", True, True),
-    ("dep_graph", True, True),
-    ("build_units", True, True),
-    ("driver", True, True),
-    ("main", False, False),
-]
+BUILD = ROOT / "build"
+BOOT = BUILD / "bootstrap"
+VENDOR_STDLIB = ROOT / "vendor/ocaml-stdlib/src"
+OVERLAY = ROOT / "stdlib/overlay"
+EXAMPLES = ("hello", "fib", "closures", "exn", "fiber_test", "fiber_io", "primitives_test")
+MULTI_MODULE = ("mod_lib.mli", "mod_lib.ml", "mod_main.ml")
 
 
 @dataclasses.dataclass
@@ -186,12 +141,11 @@ def compile_ocaml_unit(
     include_dirs: list[Path],
     is_mod: bool,
     emit_cmi: bool,
-    extra_flags: list[str] | None = None,
+    reuse_objects: Path | None = None,
 ) -> tuple[UnitStatus, Path | None]:
     t0 = time.monotonic()
     base = ml_path.stem
     ssa_path = out_dir / f"{base}.ssa"
-    asm_path = out_dir / f"{base}.s"
     obj_path = out_dir / f"{base}.o"
 
     cmd = [str(compiler), "compile", "--nostdlib"]
@@ -201,8 +155,6 @@ def compile_ocaml_unit(
         cmd.append("--mod")
     if emit_cmi:
         cmd += ["--cmi-prefix", str(out_dir / base)]
-    if extra_flags:
-        cmd += extra_flags
     cmd += [str(ml_path), "-o", str(ssa_path)]
 
     p_ml = runner.run(cmd)
@@ -215,23 +167,14 @@ def compile_ocaml_unit(
             None,
         )
 
-    p_qbe = runner.run([str(qbe), "-t", qbe_target, str(ssa_path)])
-    if p_qbe.returncode != 0:
+    phase, failure = stdlib_compat.assemble_unit(
+        runner.run, qbe, qbe_target, ssa_path, reuse_objects
+    )
+    if failure is not None:
         return (
             UnitStatus(
-                layer, modname, True, True, False, False, "qbe",
-                first_err(p_qbe), time.monotonic() - t0,
-            ),
-            None,
-        )
-    asm_path.write_text(p_qbe.stdout, encoding="utf-8")
-
-    p_as = runner.run(["cc", "-c", "-fPIC", str(asm_path), "-o", str(obj_path)])
-    if p_as.returncode != 0:
-        return (
-            UnitStatus(
-                layer, modname, True, True, True, False, "cc-as",
-                first_err(p_as), time.monotonic() - t0,
+                layer, modname, True, True, phase != "qbe", False, phase,
+                first_err(failure), time.monotonic() - t0,
             ),
             None,
         )
@@ -264,7 +207,9 @@ def build_stage(
     manifest: dict,
     stage_dir: Path,
     timeout: int,
+    compiler_sources: list[Path],
     reuse_stdlib: Path | None = None,
+    previous_stage: Path | None = None,
     stop_on_error: bool = False,
     only_compiler_libs: bool = False,
 ) -> tuple[bool, list[UnitStatus], Path | None]:
@@ -275,6 +220,9 @@ def build_stage(
     runner = CommandRunner(stage_dir / "logs", timeout=timeout)
 
     statuses: list[UnitStatus] = []
+
+    def reuse(subdir: str) -> Path | None:
+        return previous_stage / subdir if previous_stage is not None else None
 
     # 1. Canonical stdlib with the ARC overlay.
     # Use a stage-invariant prepared-source directory so embedded [assert]
@@ -287,18 +235,19 @@ def build_stage(
         stdlib_archive = stdlib_dir / "libocamlstdlib.a"
     else:
         print(f"[{stage_name}] Compiling the canonical stdlib...", flush=True)
-        stdlib_compat.COMMAND_LOG_DIR = stage_dir / "logs" / "stdlib"
-        stdlib_compat.COMMAND_NUMBER = 0
+        stdlib_runner = CommandRunner(stage_dir / "logs" / "stdlib", timeout=timeout)
         t0 = time.monotonic()
         mod_results, _objs = stdlib_compat.compile_stdlib(
             root=ROOT,
             ocamlcc=compiler,
             qbe=qbe,
             qbe_target=qbe_target,
-            vendor_src=ROOT / "vendor" / "ocaml-stdlib" / "src",
-            overlay_dir=ROOT / "stdlib" / "overlay",
+            vendor_src=VENDOR_STDLIB,
+            overlay_dir=OVERLAY,
             out_dir=stdlib_dir,
             work_src=stdlib_work_src,
+            run=stdlib_runner.run,
+            reuse_objects=reuse("stdlib"),
         )
         stdlib_dt = time.monotonic() - t0
         stdlib_ok = sum(1 for r in mod_results if r.as_ok)
@@ -325,26 +274,6 @@ def build_stage(
 
     # 2. compiler-libs.common (108 .mli + 104 .ml)
     comp_src = src_dir / "compiler-libs"
-    comp_ml = comp_src / "compression.ml"
-    if comp_ml.exists():
-        ctxt = comp_ml.read_text(encoding="utf-8")
-        needle = "let compression_supported = zstd_initialize ()"
-        if needle in ctxt and "CamlinternalMarshal.register_codec" not in ctxt:
-            comp_ml.write_text(
-                ctxt.replace(
-                    needle,
-                    'external ocamlcc_zstd_compress_bytes : bytes -> bytes -> int = "ocamlcc_zstd_compress_bytes"\n'
-                    'external ocamlcc_zstd_decompress_bytes : bytes -> int -> int -> bytes -> int = "ocamlcc_zstd_decompress_bytes"\n\n'
-                    "let compression_supported =\n"
-                    "  let ok = zstd_initialize () in\n"
-                    "  if ok then\n"
-                    "    CamlinternalMarshal.register_codec\n"
-                    "      ~compress:(fun src _len dst -> ocamlcc_zstd_compress_bytes src dst)\n"
-                    "      ~decompress:ocamlcc_zstd_decompress_bytes;\n"
-                    "  ok",
-                ),
-                encoding="utf-8",
-            )
     comp_out = stage_dir / "compiler-libs"
     comp_out.mkdir(parents=True, exist_ok=True)
     mli_order: list[str] = manifest["mli_order"]
@@ -418,6 +347,7 @@ def build_stage(
             include_dirs=[stdlib_dir, comp_out],
             is_mod=True,
             emit_cmi=False,
+            reuse_objects=reuse("compiler-libs"),
         )
         statuses.append(st)
         if st.as_ok and obj is not None:
@@ -482,6 +412,7 @@ def build_stage(
         include_dirs=[stdlib_dir, unix_out],
         is_mod=True,
         emit_cmi=False,
+        reuse_objects=reuse("unix"),
     )
     statuses.append(st_unix)
     if not st_unix.as_ok or unix_obj is None:
@@ -538,44 +469,36 @@ def build_stage(
     gen_ba = occ_out / "bigarray_header.ml"
     generate_bigarray_header_ml(gen_ba)
 
-    print(f"[{stage_name}] Compiling ocamlcc ({len(OCAMLCC_MODULES)} modules)...", flush=True)
+    sources = [gen_ba if path == Path("$host/generated/bigarray_header.ml") else ROOT / path
+               for path in compiler_sources]
+    interfaces = {path.stem for path in sources if path.suffix == ".mli"}
+    units = sum(path.suffix == ".ml" for path in sources)
+    print(f"[{stage_name}] Compiling ocamlcc ({units} modules)...", flush=True)
     occ_objs: list[Path] = []
-    occ_pass = 0
-    for base, has_mli, is_mod in OCAMLCC_MODULES:
+    failed_interfaces = set()
+    include_dirs = [stdlib_dir, comp_out, unix_out, occ_out]
+    include_flags = [flag for inc in include_dirs for flag in ("-I", str(inc))]
+    for source in sources:
+        base = source.stem
         mod = base[0].upper() + base[1:]
-        if base == "bigarray_header":
-            ml_path = gen_ba
-            mli_path = None
-        elif base == "main":
-            ml_path = ROOT / "bin" / "main.ml"
-            mli_path = None
-        else:
-            ml_path = ROOT / "lib" / f"{base}.ml"
-            mli_path = ROOT / "lib" / f"{base}.mli" if has_mli else None
-
-        if mli_path is not None:
-            p_m = runner.run(
-                [
-                    str(compiler),
-                    "compile-mli",
-                    "--nostdlib",
-                    "-I", str(stdlib_dir),
-                    "-I", str(comp_out),
-                    "-I", str(unix_out),
-                    "-I", str(occ_out),
-                    "--cmi-prefix", str(occ_out / base),
-                    str(mli_path),
-                ]
-            )
-            if p_m.returncode != 0:
-                err = first_err(p_m)
+        if source.suffix == ".mli":
+            result = runner.run([
+                str(compiler), "compile-mli", "--nostdlib", *include_flags,
+                "--cmi-prefix", str(occ_out / base), str(source),
+            ])
+            if result.returncode != 0:
+                err = first_err(result)
+                failed_interfaces.add(base)
                 statuses.append(UnitStatus("ocamlcc", mod, False, False, False, False, "compile-mli", err, 0.0))
                 print(f"  FAIL ocamlcc mli {mod}: {err}", flush=True)
                 if stop_on_error:
                     write_stage_report(stage_dir, stage_name, statuses, None)
                     return False, statuses, None
-                continue
+            continue
+        if base in failed_interfaces:
+            continue
 
+        is_mod = source != ROOT / "bin/main.ml"
         st, obj = compile_ocaml_unit(
             runner=runner,
             compiler=compiler,
@@ -583,16 +506,16 @@ def build_stage(
             qbe_target=qbe_target,
             layer="ocamlcc",
             modname=mod,
-            ml_path=ml_path,
+            ml_path=source,
             out_dir=occ_out,
-            include_dirs=[stdlib_dir, comp_out, unix_out, occ_out],
+            include_dirs=include_dirs,
             is_mod=is_mod,
-            emit_cmi=(mli_path is None and is_mod),
+            emit_cmi=(base not in interfaces and is_mod),
+            reuse_objects=reuse("ocamlcc_objs"),
         )
         statuses.append(st)
-        if st.as_ok and obj is not None:
+        if obj is not None:
             occ_objs.append(obj)
-            occ_pass += 1
             print(f"  PASS ocamlcc/{mod} ({st.seconds:.2f}s)", flush=True)
         else:
             print(f"  FAIL ocamlcc/{mod} ({st.stage_failed}): {st.error}", flush=True)
@@ -600,7 +523,7 @@ def build_stage(
                 write_stage_report(stage_dir, stage_name, statuses, None)
                 return False, statuses, None
 
-    if occ_pass != len(OCAMLCC_MODULES):
+    if len(occ_objs) != units or failed_interfaces:
         write_stage_report(stage_dir, stage_name, statuses, None)
         return False, statuses, None
 
@@ -700,369 +623,211 @@ def verify_fixed_point(stage1_dir: Path, stage2_dir: Path) -> tuple[bool, list[s
     return len(diffs) == 0, diffs
 
 
-def smoke_test_compiler(compiler: Path, stage_dir: Path, qbe: Path, qbe_target: str) -> bool:
+def check_output(runner: CommandRunner, exe: Path, fixture: str) -> bool:
+    result = runner.run([str(exe)])
+    expected = (ROOT / "tests" / f"{fixture}.expected").read_text(encoding="utf-8")
+    if result.returncode != 0 or result.stdout != expected:
+        print(f"  FAIL {exe.name}: rc={result.returncode} out={result.stdout!r}", flush=True)
+        return False
+    return True
+
+
+def check_commands(runner: CommandRunner, commands: list[list[str]]) -> bool:
+    for cmd in commands:
+        result = runner.run(cmd)
+        if result.returncode != 0:
+            print(f"  FAIL {shlex.join(cmd)}: {first_err(result)}", flush=True)
+            return False
+    return True
+
+
+def check_example(runner, compiler, out_dir, stdlib_dir, qbe, qbe_target, name):
+    ssa = out_dir / f"{name}.ssa"
+    asm = out_dir / f"{name}.s"
+    exe = out_dir / name
+    return check_commands(runner, [
+        [str(compiler), "compile", "--nostdlib", "-I", str(stdlib_dir),
+         str(ROOT / "examples" / f"{name}.ml"), "-o", str(ssa)],
+        [str(qbe), "-t", qbe_target, "-o", str(asm), str(ssa)],
+        ["cc", str(asm), str(stdlib_dir / "libocamlstdlib.a"), str(BUILD / "rt/libocamlrt.a"),
+         "-lm", "-pthread", "-o", str(exe)],
+    ]) and check_output(runner, exe, name)
+
+
+def check_multi_module(runner, compiler, exe, stdlib_dir, qbe):
+    return check_commands(runner, [[
+        str(compiler), "build", "--no-cache", "--qbe", str(qbe),
+        "--runtime-objects-dir", str(BUILD / "rt"), "--stdlib-dir", str(stdlib_dir),
+        *[str(ROOT / "examples" / name) for name in MULTI_MODULE], "-o", str(exe),
+    ]]) and check_output(runner, exe, "mod_main")
+
+
+def smoke_test_compiler(compiler, stage_dir, qbe, qbe_target, timeout):
     smoke_dir = stage_dir / "smoke"
-    if smoke_dir.exists():
-        shutil.rmtree(smoke_dir)
-    smoke_dir.mkdir(parents=True, exist_ok=True)
-
-    # 1. Compile and run examples/hello.ml using stage compiler's own stdlib.
-    ssa = smoke_dir / "hello.ssa"
-    asm = smoke_dir / "hello.s"
-    exe = smoke_dir / "hello"
+    smoke_dir.mkdir()
+    runner = CommandRunner(stage_dir / "logs" / "smoke", timeout)
     stdlib_dir = stage_dir / "stdlib"
-    p1 = subprocess.run(
-        [
-            str(compiler), "compile", "--nostdlib",
-            "-I", str(stdlib_dir),
-            str(ROOT / "examples" / "hello.ml"), "-o", str(ssa),
-        ],
-        capture_output=True, text=True,
-    )
-    if p1.returncode != 0:
-        print(f"[smoke] FAIL compile hello.ml: {p1.stderr}{p1.stdout}", flush=True)
+    if not check_example(runner, compiler, smoke_dir, stdlib_dir, qbe, qbe_target, "hello"):
         return False
-    p2 = subprocess.run([str(qbe), "-t", qbe_target, str(ssa)], capture_output=True, text=True)
-    if p2.returncode != 0:
-        print(f"[smoke] FAIL qbe hello.ssa: {p2.stderr}", flush=True)
-        return False
-    asm.write_text(p2.stdout, encoding="utf-8")
-    p3 = subprocess.run(
-        ["cc", str(asm), str(stdlib_dir / "libocamlstdlib.a"),
-         str(ROOT / "build" / "rt" / "libocamlrt.a"), "-lm", "-pthread", "-o", str(exe)],
-        capture_output=True, text=True,
-    )
-    if p3.returncode != 0:
-        print(f"[smoke] FAIL link hello: {p3.stderr}", flush=True)
-        return False
-    p4 = subprocess.run([str(exe)], capture_output=True, text=True)
-    expected = (ROOT / "tests" / "hello.expected").read_text(encoding="utf-8")
-    if p4.returncode != 0 or p4.stdout != expected:
-        print(f"[smoke] FAIL run hello: rc={p4.returncode} out={p4.stdout!r}", flush=True)
+    if not check_multi_module(runner, compiler, smoke_dir / "mod_app", stdlib_dir, qbe):
         return False
 
-    # 2. Full `ocamlcc build` multi-module driver test (exercises bootstrap/unix + QBE + cc!).
-    mod_exe = smoke_dir / "mod_app"
-    p5 = subprocess.run(
-        [
-            str(compiler), "build",
-            "--qbe", str(qbe),
-            "--runtime-objects-dir", str(ROOT / "build" / "rt"),
-            "--stdlib-dir", str(ROOT / "build" / "stdlib"),
-            str(ROOT / "examples" / "mod_lib.mli"),
-            str(ROOT / "examples" / "mod_lib.ml"),
-            str(ROOT / "examples" / "mod_main.ml"),
-            "-o", str(mod_exe),
-        ],
-        capture_output=True, text=True,
-    )
-    if p5.returncode != 0:
-        print(f"[smoke] FAIL driver build mod_app: {p5.stderr}{p5.stdout}", flush=True)
+    # The bootstrap compiler must also read stock OCaml's compressed .cmi files.
+    host_stdlib = runner.run(["ocamlopt", "-where"])
+    if host_stdlib.returncode != 0:
+        print(f"  FAIL ocamlopt -where: {first_err(host_stdlib)}", flush=True)
         return False
-    p6 = subprocess.run([str(mod_exe)], capture_output=True, text=True)
-    mod_expected = (ROOT / "tests" / "mod_main.expected").read_text(encoding="utf-8")
-    if p6.returncode != 0 or p6.stdout != mod_expected:
-        print(f"[smoke] FAIL run mod_app: rc={p6.returncode} out={p6.stdout!r}", flush=True)
+    if not check_commands(runner, [[
+        str(compiler), "compile", "--nostdlib", "-I", host_stdlib.stdout.strip(),
+        str(ROOT / "examples/hello.ml"), "-o", str(smoke_dir / "hello_hostcmi.ssa"),
+    ]]):
         return False
-
-    # 3. Direct host zstd-compressed .cmi interop check (reading host OCaml 5.5 stdlib.cmi).
-    host_stdlib = subprocess.check_output(["ocamlopt", "-where"], text=True).strip()
-    p7 = subprocess.run(
-        [
-            str(compiler), "compile", "--nostdlib",
-            "-I", host_stdlib,
-            str(ROOT / "examples" / "hello.ml"), "-o", str(smoke_dir / "hello_hostcmi.ssa"),
-        ],
-        capture_output=True, text=True,
-    )
-    if p7.returncode != 0:
-        print(f"[smoke] FAIL host zstd .cmi interop: {p7.stderr}{p7.stdout}", flush=True)
-        return False
-
     print("[smoke] PASS (hello, multi-module driver build, host zstd .cmi interop)", flush=True)
     return True
 
 
-def validate_stage2(compiler: Path, stage2_dir: Path, qbe: Path, qbe_target: str) -> bool:
-    """Build Stage-2 stdlib/ and run the core example + ASan suite against tests/*.expected."""
-    val_dir = stage2_dir / "validate"
-    if val_dir.exists():
-        shutil.rmtree(val_dir)
-    val_dir.mkdir(parents=True, exist_ok=True)
-    runner = CommandRunner(stage2_dir / "logs" / "validate", timeout=120)
-
-    stdlib_out = val_dir / "stdlib"
-    modules, _ = stdlib_compat.compile_stdlib(
-        ROOT, compiler, qbe, qbe_target, ROOT / "vendor/ocaml-stdlib/src",
-        ROOT / "stdlib/overlay", stdlib_out, val_dir / "stdlib-src",
-    )
-    for module in modules:
-        if not module.as_ok:
-            print(f"[validate] FAIL stdlib/{module.prefix} ({module.stage_failed}): {module.error}",
-                  flush=True)
-            return False
+def validate_stage2(stage2_dir, stage3_dir, qbe, qbe_target, timeout):
+    compiler = stage2_dir / "occ"
+    stdlib_out = stage3_dir / "stdlib"
     stdlib_a = stdlib_out / "libocamlstdlib.a"
-    rt_a = ROOT / "build" / "rt" / "libocamlrt.a"
+    rt_a = BUILD / "rt/libocamlrt.a"
+    val_dir = stage2_dir / "validate"
+    log_dir = stage2_dir / "logs" / "validate"
+    for directory in (val_dir, log_dir):
+        if directory.exists():
+            shutil.rmtree(directory)
+    val_dir.mkdir()
+    runner = CommandRunner(log_dir, timeout)
 
-    def compile_and_run_single(name: str) -> bool:
-        ssa = val_dir / f"{name}.ssa"
-        asm = val_dir / f"{name}.s"
-        exe = val_dir / name
-        p1 = runner.run(
-            [str(compiler), "compile", "--nostdlib", "-I", str(stdlib_out),
-             str(ROOT / "examples" / f"{name}.ml"), "-o", str(ssa)]
-        )
-        if p1.returncode != 0:
-            print(f"[validate] FAIL compile {name}: {first_err(p1)}", flush=True)
+    for name in EXAMPLES:
+        if not check_example(runner, compiler, val_dir, stdlib_out, qbe, qbe_target, name):
             return False
-        p2 = runner.run([str(qbe), "-t", qbe_target, str(ssa)])
-        if p2.returncode != 0:
-            print(f"[validate] FAIL qbe {name}: {first_err(p2)}", flush=True)
-            return False
-        asm.write_text(p2.stdout, encoding="utf-8")
-        p3 = runner.run(["cc", str(asm), str(stdlib_a), str(rt_a), "-lm", "-pthread", "-o", str(exe)])
-        if p3.returncode != 0:
-            print(f"[validate] FAIL link {name}: {first_err(p3)}", flush=True)
-            return False
-        p4 = runner.run([str(exe)])
-        expected = (ROOT / "tests" / f"{name}.expected").read_text(encoding="utf-8")
-        if p4.returncode != 0 or p4.stdout != expected:
-            print(f"[validate] FAIL run {name}: rc={p4.returncode} out={p4.stdout!r}", flush=True)
-            return False
-        return True
-
-    for name in ("hello", "fib", "closures", "exn", "fiber_test", "fiber_io", "primitives_test"):
-        if not compile_and_run_single(name):
-            return False
-
-    # mod_main via `stage2/ocamlcc build` with Stage-2 stdlib
-    mod_exe = val_dir / "mod_main"
-    p_mod = runner.run(
-        [
-            str(compiler), "build",
-            "--qbe", str(qbe),
-            "--runtime-objects-dir", str(ROOT / "build" / "rt"),
-            "--stdlib-dir", str(stdlib_out),
-            str(ROOT / "examples" / "mod_lib.mli"),
-            str(ROOT / "examples" / "mod_lib.ml"),
-            str(ROOT / "examples" / "mod_main.ml"),
-            "-o", str(mod_exe),
-        ]
-    )
-    if p_mod.returncode != 0:
-        print(f"[validate] FAIL build mod_main: {first_err(p_mod)}", flush=True)
-        return False
-    p_mod_run = runner.run([str(mod_exe)])
-    if p_mod_run.returncode != 0 or p_mod_run.stdout != (ROOT / "tests" / "mod_main.expected").read_text(encoding="utf-8"):
-        print(f"[validate] FAIL run mod_main: rc={p_mod_run.returncode}", flush=True)
+    if not check_multi_module(runner, compiler, val_dir / "mod_main", stdlib_out, qbe):
         return False
 
-    # bindgen end-to-end
-    bg_cmi = runner.run(
-        [
-            str(compiler), "compile-mli", "--nostdlib", "-I", str(stdlib_out),
-            "--cmi-prefix", str(val_dir / "bindgen_lib"),
-            str(ROOT / "examples" / "bindgen_lib.mli"),
-        ]
-    )
-    if bg_cmi.returncode != 0:
-        print(f"[validate] FAIL bindgen cmi: {first_err(bg_cmi)}", flush=True)
-        return False
-    bg_ssa = val_dir / "bindgen_lib.ssa"
-    bg_asm = val_dir / "bindgen_lib.s"
-    bg_hdr = val_dir / "bindgen_lib.h"
-    bg_shim = val_dir / "bindgen_lib_shim.c"
-    bg_ml = runner.run(
-        [
-            str(compiler), "compile", "--nostdlib", "-I", str(stdlib_out),
-            "-I", str(val_dir), "--cmi-prefix", str(val_dir / "bindgen_lib"),
-            "--mod", str(ROOT / "examples" / "bindgen_lib.ml"), "-o", str(bg_ssa),
-        ]
-    )
-    if bg_ml.returncode != 0:
-        print(f"[validate] FAIL bindgen ml: {first_err(bg_ml)}", flush=True)
-        return False
-    p_bg_qbe = runner.run([str(qbe), "-t", qbe_target, str(bg_ssa)])
-    if p_bg_qbe.returncode != 0:
-        print(f"[validate] FAIL bindgen qbe: {first_err(p_bg_qbe)}", flush=True)
-        return False
-    bg_asm.write_text(p_bg_qbe.stdout, encoding="utf-8")
-    p_bg_gen = runner.run(
-        [
-            str(compiler), "bindgen", "--nostdlib", "-I", str(stdlib_out),
-            str(ROOT / "examples" / "bindgen_lib.mli"),
-            "-o", str(bg_hdr), "--shim", str(bg_shim),
-        ]
-    )
-    if p_bg_gen.returncode != 0:
-        print(f"[validate] FAIL bindgen gen: {first_err(p_bg_gen)}", flush=True)
-        return False
-    bg_exe = val_dir / "bindgen_host"
-    p_bg_cc = runner.run(
-        [
-            "cc", "-std=c99", "-O2", "-g", "-Wall", "-Wextra", "-Werror",
-            f"-I{val_dir}", str(ROOT / "tests" / "bindgen_host.c"),
-            str(bg_shim), str(bg_asm), str(stdlib_a), str(rt_a), "-lm",
-            "-o", str(bg_exe),
-        ]
-    )
-    if p_bg_cc.returncode != 0:
-        print(f"[validate] FAIL bindgen cc: {first_err(p_bg_cc)}", flush=True)
-        return False
-    p_bg_run = runner.run([str(bg_exe)])
-    if p_bg_run.returncode != 0 or p_bg_run.stdout != (ROOT / "tests" / "bindgen_host.expected").read_text(encoding="utf-8"):
-        print(f"[validate] FAIL bindgen run: rc={p_bg_run.returncode}", flush=True)
+    # Validate the exported C ABI as well as OCaml callers.
+    bindgen = val_dir / "bindgen_lib"
+    mli = ROOT / "examples/bindgen_lib.mli"
+    ml = mli.with_suffix(".ml")
+    ssa, asm, header = (bindgen.with_suffix(ext) for ext in (".ssa", ".s", ".h"))
+    shim = val_dir / "bindgen_lib_shim.c"
+    host = val_dir / "bindgen_host"
+    compile_flags = ["--nostdlib", "-I", str(stdlib_out)]
+    cmi_prefix = ["--cmi-prefix", str(bindgen)]
+    if not check_commands(runner, [
+        [str(compiler), "compile-mli", *compile_flags, *cmi_prefix, str(mli)],
+        [str(compiler), "compile", *compile_flags, "-I", str(val_dir),
+         *cmi_prefix, "--mod", str(ml), "-o", str(ssa)],
+        [str(qbe), "-t", qbe_target, "-o", str(asm), str(ssa)],
+        [str(compiler), "bindgen", *compile_flags, str(mli), "-o", str(header), "--shim", str(shim)],
+        ["cc", "-std=c99", "-O2", "-g", "-Wall", "-Wextra", "-Werror", f"-I{val_dir}",
+         str(ROOT / "tests/bindgen_host.c"), str(shim), str(asm), str(stdlib_a), str(rt_a),
+         "-lm", "-o", str(host)],
+    ]) or not check_output(runner, host, "bindgen_host"):
         return False
 
-    # ASan smoke check on Stage-2 compiled closures + exn
-    asan_rt = ROOT / "build" / "asan" / "rt" / "libocamlrt.a"
-    if asan_rt.is_file():
+    asan_rt = BUILD / "asan/rt/libocamlrt.a"
+    asan = asan_rt.is_file()
+    if asan:
         for name in ("closures", "exn"):
             exe = val_dir / f"asan_{name}"
-            p_as = runner.run(
-                [
-                    "cc", "-std=c99", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                    str(val_dir / f"{name}.s"), str(stdlib_a), str(asan_rt), "-lm", "-pthread",
-                    "-o", str(exe),
-                ]
-            )
-            if p_as.returncode != 0:
-                print(f"[validate] FAIL link asan_{name}: {first_err(p_as)}", flush=True)
-                return False
-            p_arun = runner.run([str(exe)])
-            if p_arun.returncode != 0 or p_arun.stdout != (ROOT / "tests" / f"{name}.expected").read_text(encoding="utf-8"):
-                print(f"[validate] FAIL run asan_{name}: rc={p_arun.returncode}", flush=True)
+            if not check_commands(runner, [[
+                "cc", "-std=c99", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                str(val_dir / f"{name}.s"), str(stdlib_a), str(asan_rt), "-lm", "-pthread",
+                "-o", str(exe),
+            ]]) or not check_output(runner, exe, name):
                 return False
 
-    print(
-        "[validate] PASS Stage-2 suite (hello, fib, closures, exn, mod_main, "
-        "fiber_test, fiber_io, primitives_test, bindgen + ASan)",
-        flush=True,
-    )
+    suffix = " + ASan/UBSan" if asan else ""
+    print(f"[validate] PASS Stage-2 examples and bindgen{suffix}", flush=True)
     return True
+
+
+def write_depfile(depfile: Path, src_dir: Path) -> None:
+    inputs = [
+        *stdlib_compat.source_dependencies(VENDOR_STDLIB, OVERLAY),
+        *(src_dir / "compiler-libs").iterdir(),
+        *[ROOT / "examples" / f"{name}.ml" for name in EXAMPLES],
+        *[ROOT / "examples" / name for name in (*MULTI_MODULE, "bindgen_lib.ml", "bindgen_lib.mli")],
+        *[ROOT / "tests" / f"{name}.expected" for name in (*EXAMPLES, "mod_main", "bindgen_host")],
+        ROOT / "tests/bindgen_host.c",
+        BUILD / "asan/rt/libocamlrt.a",
+    ]
+    deps = " ".join(str(path.relative_to(ROOT)) for path in inputs if path.is_file() or path.is_dir())
+    output = (BOOT / "verified").relative_to(ROOT)
+    depfile.write_text(f"{output}: {deps}\n", encoding="utf-8")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Self-hosted bootstrap runner for ocamlcc.")
-    parser.add_argument(
-        "--stage",
-        choices=["fetch", "stage1", "stage2", "stage3", "verify", "all"],
-        default="all",
-    )
-    parser.add_argument("--tarball", type=Path, default=None)
+    stage_names = ("stage1", "stage2", "stage3")
+    parser.add_argument("--stage", choices=("fetch", *stage_names, "verify", "all"), default="all")
+    parser.add_argument("--tarball", type=Path)
     parser.add_argument("--reuse-stage1-stdlib", action="store_true")
     parser.add_argument("--stop-on-error", action="store_true")
     parser.add_argument("--only-compiler-libs", action="store_true")
     parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--depfile", type=Path)
     args = parser.parse_args()
 
-    boot_dir = ROOT / "build" / "bootstrap"
-    src_dir = boot_dir / "src"
-    stage1_dir = boot_dir / "stage1"
-    stage2_dir = boot_dir / "stage2"
-    stage3_dir = boot_dir / "stage3"
-
-    stage0 = ROOT / "build" / "bin" / "occ"
-    qbe = ROOT / "build" / "qbe" / "qbe"
-    # Each stage links the runtime archive. Ninja owns its implementation
-    # members, including the separate ARC, slab, cycle, weak and primitive objects.
-    rt_archive = ROOT / "build" / "rt" / "libocamlrt.a"
-    qbe_target = stdlib_compat.detect_host_qbe_target()
-
+    qbe = BUILD / "qbe/qbe"
+    runtime = BUILD / "rt/libocamlrt.a"
+    compiler = BUILD / "bin/occ"
+    src_dir = BOOT / "src"
+    stamp = BOOT / "verified"
+    if args.stage in ("stage2", "stage3", "all"):
+        stamp.unlink(missing_ok=True)
     manifest = ensure_fetched(src_dir, args.tarball)
     if args.stage == "fetch":
         return 0
 
-    for req in (stage0, qbe, rt_archive):
-        if not req.is_file():
-            print(f"error: required build artifact missing: {req} (run `ninja -j1` first)", file=sys.stderr)
-            return 1
+    requested = stage_names if args.stage == "all" else (args.stage,)
+    stages = [BOOT / name for name in stage_names]
+    stage2_dir, stage3_dir = stages[1:]
+    qbe_target = stdlib_compat.detect_host_qbe_target()
 
-    if args.stage in ("stage1", "all"):
-        reuse = (ROOT / "build" / "stdlib") if args.reuse_stage1_stdlib else None
-        ok1, _st1, bin1 = build_stage(
-            stage_name="stage1",
-            compiler=stage0,
-            qbe=qbe,
-            qbe_target=qbe_target,
-            rt_archive=rt_archive,
-            src_dir=src_dir,
-            manifest=manifest,
-            stage_dir=stage1_dir,
-            timeout=args.timeout,
-            reuse_stdlib=reuse,
-            stop_on_error=args.stop_on_error,
-            only_compiler_libs=args.only_compiler_libs,
-        )
-        if not ok1:
-            return 1
-        if bin1 is not None and not smoke_test_compiler(bin1, stage1_dir, qbe, qbe_target):
-            return 1
-        if args.stage == "stage1":
+    if args.stage != "verify":
+        sources = BOOT / "compiler-sources"
+        required = (compiler, qbe, runtime, sources) if not args.only_compiler_libs else (compiler, qbe, runtime)
+        for path in required:
+            if not path.is_file():
+                print(f"error: missing build artifact {path} (run ninja first)", file=sys.stderr)
+                return 1
+        compiler_sources = list(map(Path, sources.read_text().splitlines())) if not args.only_compiler_libs else []
+        build_dirs = [compiler.parent, *stages]
+        previous_stage = None
+        for name in requested:
+            index = stage_names.index(name)
+            stage_dir = stages[index]
+            compiler = build_dirs[index] / "occ"
+            if not compiler.is_file():
+                print(f"error: prerequisite compiler missing at {compiler}", file=sys.stderr)
+                return 1
+            reuse_stdlib = BUILD / "stdlib" if index == 0 and args.reuse_stage1_stdlib else None
+            ok, _, binary = build_stage(
+                name, compiler, qbe, qbe_target, runtime, src_dir, manifest, stage_dir,
+                args.timeout, compiler_sources, reuse_stdlib=reuse_stdlib,
+                previous_stage=previous_stage, stop_on_error=args.stop_on_error,
+                only_compiler_libs=args.only_compiler_libs,
+            )
+            if not ok or (binary is not None and not smoke_test_compiler(
+                    binary, stage_dir, qbe, qbe_target, args.timeout)):
+                return 1
+            previous_stage = None if reuse_stdlib is not None else stage_dir
+        if args.stage != "all":
             return 0
 
-    stage1_bin = stage1_dir / "occ"
-    if args.stage in ("stage2", "all"):
-        if not stage1_bin.is_file():
-            print(f"error: stage1 binary not found at {stage1_bin}", file=sys.stderr)
-            return 1
-        ok2, _st2, bin2 = build_stage(
-            stage_name="stage2",
-            compiler=stage1_bin,
-            qbe=qbe,
-            qbe_target=qbe_target,
-            rt_archive=rt_archive,
-            src_dir=src_dir,
-            manifest=manifest,
-            stage_dir=stage2_dir,
-            timeout=args.timeout,
-            reuse_stdlib=None,
-            stop_on_error=args.stop_on_error,
-            only_compiler_libs=args.only_compiler_libs,
-        )
-        if not ok2:
-            return 1
-        if bin2 is not None and not smoke_test_compiler(bin2, stage2_dir, qbe, qbe_target):
-            return 1
-        if args.stage == "stage2":
-            return 0
+    # Both Stage 2 and Stage 3 were compiled with ocamlcc's evaluation order.
+    if not all((path / "occ").is_file() for path in (stage2_dir, stage3_dir)):
+        print("error: Stage 2 and Stage 3 compiler binaries are required for verification", file=sys.stderr)
+        return 1
+    fixed_point, _ = verify_fixed_point(stage2_dir, stage3_dir)
+    if not fixed_point or not validate_stage2(stage2_dir, stage3_dir, qbe, qbe_target, args.timeout):
+        return 1
 
-    stage2_bin = stage2_dir / "occ"
-    if args.stage in ("stage3", "all"):
-        if not stage2_bin.is_file():
-            print(f"error: stage2 binary not found at {stage2_bin}", file=sys.stderr)
-            return 1
-        ok3, _st3, bin3 = build_stage(
-            stage_name="stage3",
-            compiler=stage2_bin,
-            qbe=qbe,
-            qbe_target=qbe_target,
-            rt_archive=rt_archive,
-            src_dir=src_dir,
-            manifest=manifest,
-            stage_dir=stage3_dir,
-            timeout=args.timeout,
-            reuse_stdlib=None,
-            stop_on_error=args.stop_on_error,
-            only_compiler_libs=args.only_compiler_libs,
-        )
-        if not ok3:
-            return 1
-        if bin3 is not None and not smoke_test_compiler(bin3, stage3_dir, qbe, qbe_target):
-            return 1
-        if args.stage == "stage3":
-            return 0
-
-    if args.stage in ("verify", "all"):
-        # Stage 0 is built by host ocamlopt (right-to-left tuple/cons evaluation order);
-        # Stage 1 and Stage 2 are both built by ocamlcc (left-to-right), so Stage 2 == Stage 3
-        # is the true bit-for-bit compiler fixed point.
-        fp_ok, _diffs = verify_fixed_point(stage2_dir, stage3_dir)
-        if not fp_ok:
-            return 1
-        if not validate_stage2(stage2_bin, stage2_dir, qbe, qbe_target):
-            return 1
-
+    if args.depfile is not None:
+        write_depfile(args.depfile, src_dir)
+        stamp.touch()
     print("\n=== BOOTSTRAP COMPLETE: Stage 2 == Stage 3 FIXED POINT VERIFIED ===", flush=True)
     return 0
 

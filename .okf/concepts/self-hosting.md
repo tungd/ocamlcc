@@ -1,12 +1,12 @@
 ---
 type: Concept
 title: Self-hosting bootstrap
-description: Stage 0 -> Stage 1 -> Stage 2 self-hosted compiler bootstrap, compiler-only stubs, and minimal-C / OCaml-first runtime boundary.
+description: Stage 0 through Stage 3 self-hosting, fixed-point verification, and compiler-only stubs.
 tags: [bootstrap, self-hosting, compiler-libs, runtime]
 status: draft
 generated:
-  by: antigravity/1
-  at: 2026-12-02T08:46:00Z
+  by: codex/1
+  at: 2026-12-03T01:41:27Z
 sources:
   - id: compiler-stubs
     resource: ../bootstrap/stubs/compiler_stubs.c
@@ -22,7 +22,10 @@ sources:
     title: On-demand SHA-256-pinned OCaml 5.5.0 compiler-libs.common fetcher
   - id: bootstrap-runner
     resource: ../tools/bootstrap.py
-    title: Multi-stage self-hosting bootstrap orchestrator (Stage 1, Stage 2, fixed-point diff)
+    title: Three-stage native build and fixed-point verification
+  - id: host-graph
+    resource: ../tools/host-ninja.py
+    title: Shared OCaml source inventory and dependency scan
 ---
 
 # Architecture
@@ -38,18 +41,46 @@ tracing GC):
    overlay), the 104-module transitive subset of OCaml
    5.5.0 `compiler-libs.common` (+ 4 `.mli`-only interfaces, fetched on demand
    from a SHA-256-pinned OCaml 5.5.0 release tarball), `bootstrap/unix/`, and
-   the compiler modules listed in `tools/bootstrap.py`, linking against
+   the compiler sources ordered by the host dependency scan, linking against
    `libocamlrt.a` and compiler-only C
    stubs (`bootstrap/stubs/compiler_stubs.c` + `-lzstd`). Because `ocamlcc`
    emits left-to-right argument evaluation, the Stage 1 binary runs with
    `ocamlcc`'s own left-to-right semantics.
 3. **Stage 2** — `stage1` compiles the same sources into `stage2/`.
 4. **Stage 3 & fixed point (`ninja -j1 bootstrap`)** — `stage2` compiles the
-   same modules into `stage3/`, verifies **446/446 bit-for-bit `.ssa` and
-   `.s` equality** between `stage2` and `stage3` (including `Qbe_embed`,
-   `Embedded_c`, and `Embedded_bindgen`), and validates the Stage 2 compiler
+   same modules into `stage3/`, checks bit-for-bit `.ssa` and `.s` equality
+   between `stage2` and `stage3`, and validates the Stage 2 compiler
    across `hello`, `fib`, `closures`, `exn`, `mod_main`, `fiber_test`,
    `fiber_io`, `primitives_test`, `bindgen`, and ASan checks.
+
+# Bootstrap artifacts and verification
+
+The host graph generator writes `build/bootstrap/compiler-sources` from the
+same `ocamldep` scan and compiler module set used for `host.ninja`. It orders
+interfaces before their consumers and implementations before the modules
+that link against them.[^host-graph]
+
+In a full run, each stage independently emits SSA and QBE assembly. The
+assembler can reuse an object built earlier in that run when its generated
+assembly matches byte for byte. The final comparison still checks every
+Stage 2 and Stage 3 SSA and assembly file. Stage 2 validation links the
+Stage 3 stdlib that Stage 2 already compiled. The multi-module smoke
+build uses `occ build --no-cache`.[^bootstrap-runner]
+
+Ninja records the verified build and its output files under
+`build/bootstrap/`. Compiler-libs, stdlib, and validation inputs are
+recorded in a depfile. The rule uses `restat` because the fetcher can
+materialize compiler-libs while the bootstrap is running. Run
+`python3 tools/bootstrap.py --stage all` to rebuild all stages explicitly,
+or use `--stage verify` to repeat the fixed-point and runtime checks on
+existing stages. The standalone runner requires the Stage 0 compiler,
+QBE, the runtime archive, and the generated source list from Ninja.
+
+The December 3 macOS run rebuilt the extracted compiler-libs sources,
+compared 446 files with zero differences, and passed the Stage 2 examples,
+bindgen, and ASan/UBSan checks. It took 8m15s, compared with the earlier
+21m03s baseline. Stage 2 reused 79 of 223 assembled objects, and
+Stage 3 reused all 223. The next `ninja -j1 bootstrap` reported no work.
 
 # Embedded C verification
 
@@ -67,6 +98,11 @@ build/bootstrap/stage2/occ` passed all four host ASan/UBSan probes (`probe`,
 native libcurl and file-stat adapters. `test_ppx_bootstrap` exercises
 binary AST exchange and package preprocessing with these two
 executables.[^bootstrap-ocpkg]
+
+Both targets reuse current Stage 2 outputs from Ninja. When Ninja needs to
+regenerate those outputs, it runs the full verified bootstrap. The December 3
+run passed both the self-hosted PPX and native Jsont checks. The next
+`ninja -j1 bootstrap_ocpkg` reported no work.
 
 # Native compiler stack use
 
@@ -112,10 +148,6 @@ the irreducible C/asm kernel (`pal_ctx.S`, `pal.c`, ARC allocator/cycle
 collector/weak/finalizers, `closure.c`, fiber stack/shadow-stack core, and thin
 POSIX/libm/Bigarray primitives).
 
-The bootstrap source order includes `Sys_util` and builds `Bounds`,
-`Anf_ir`, `Anf_scalar`, `Lambda_leaf`, and `Lambda_opt` ahead of the ANF
-converter. `Arc_analysis` and `Arc_views` then build before the ownership
-transformer. `Target` precedes `Codegen_ctx` and `Codegen_apply` so
-native tail calls use the selected backend's argument register limit.
-
 [^bootstrap-ocpkg]: Stage 2 package-tool build inputs and link recipe.
+[^bootstrap-runner]: Fixed-point comparison, object reuse and validation inputs.
+[^host-graph]: Shared inventory and interface/implementation dependency order.

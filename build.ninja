@@ -159,7 +159,7 @@ host_flags = -g -I +compiler-libs -I +unix -I +str -I $host/lib -I $host/bin
 host_libraries = ocamlcommon.cmxa unix.cmxa str.cmxa
 
 rule host_graph
-  command = python3 tools/host-ninja.py $out --depfile $builddir/host-ninja.d --ocamldep $ocamldep
+  command = python3 tools/host-ninja.py $out --depfile $builddir/host-ninja.d --ocamldep $ocamldep --bootstrap-sources $builddir/bootstrap/compiler-sources
   depfile = $builddir/host-ninja.d
   description = SCAN OCaml dependencies
   generator = 1
@@ -167,7 +167,7 @@ rule host_graph
 
 # Ninja checks the root manifest for regeneration before scheduling targets.
 build build.ninja: phony host.ninja
-build host.ninja | $builddir/host-ninja.d: host_graph tools/host-ninja.py lib bin
+build host.ninja | $builddir/host-ninja.d $builddir/bootstrap/compiler-sources: host_graph tools/host-ninja.py lib bin
 
 rule host_header
   command = (printf '%s\n' 'let contents = {|'; cat $in; printf '%s\n' '|}') > $out
@@ -701,19 +701,44 @@ rule run_bootstrap
   description = BOOTSTRAP ($stage)
   pool = console
 
+rule verify_bootstrap
+  command = python3 tools/bootstrap.py --depfile $builddir/bootstrap/bootstrap.d
+  description = BOOTSTRAP (all)
+  pool = console
+  depfile = $builddir/bootstrap/bootstrap.d
+  restat = 1
+
+build bootstrap_inputs: phony tools/bootstrap.py tools/stdlib_compat.py tools/fetch-ocaml-compiler-libs.py $
+  $builddir/bootstrap/compiler-sources $builddir/bin/occ $builddir/qbe/qbe $
+  $builddir/qbe/libqbe.a $builddir/rt/libocamlrt.a lib/qbe_embed_stub.c $
+  bootstrap/unix/unix.ml bootstrap/unix/unix.mli bootstrap/unix/unix_stubs.c $
+  bootstrap/stubs/compiler_stubs.c runtime/caml/alloc.h runtime/caml/memory.h
+
 build bootstrap_fetch: run_bootstrap
   stage = fetch
-build bootstrap_stage1: run_bootstrap | $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a
+build bootstrap_stage1: run_bootstrap | bootstrap_inputs
   stage = stage1
-build bootstrap: run_bootstrap | $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a
-  stage = all
+build $builddir/bootstrap/verified | $
+    $builddir/bootstrap/stage2/occ $builddir/bootstrap/stage2/stdlib/libocamlstdlib.a $
+    $builddir/bootstrap/stage2/stdlib/libocamlstdlib.a.opt $builddir/bootstrap/stage2/stdlib/stdlib.cmi $
+    $builddir/bootstrap/stage2/compiler-libs/libocamlcommon.a $builddir/bootstrap/stage2/ocamlcc_objs/bigarray_header.ml $
+    $builddir/bootstrap/stage2/compiler_stubs.o $builddir/bootstrap/stage2/qbe_embed_stub.o $
+    $builddir/bootstrap/stage3/occ $builddir/bootstrap/stage3/stdlib/libocamlstdlib.a: verify_bootstrap | bootstrap_inputs
+build bootstrap: phony $builddir/bootstrap/verified
 
 rule build_bootstrap_ocpkg
   command = python3 tools/bootstrap-ocpkg.py "$builddir/bootstrap/stage2" "$host/generated/ocpkg_version.ml"
   description = BOOTSTRAP ocpkg
   pool = console
 
-build $builddir/bootstrap/stage2/ocpkg: build_bootstrap_ocpkg tools/bootstrap-ocpkg.py | bootstrap $host/generated/ocpkg_version.ml
+build $builddir/bootstrap/stage2/ocpkg: build_bootstrap_ocpkg tools/bootstrap-ocpkg.py | $
+  $builddir/bootstrap/stage2/occ $builddir/bootstrap/stage2/stdlib/libocamlstdlib.a $
+  $builddir/bootstrap/stage2/stdlib/libocamlstdlib.a.opt $builddir/bootstrap/stage2/compiler-libs/libocamlcommon.a $
+  $builddir/bootstrap/stage2/compiler_stubs.o $builddir/bootstrap/stage2/qbe_embed_stub.o $
+  $builddir/bootstrap/stage2/ocamlcc_objs/bigarray_header.ml $builddir/qbe/libqbe.a $
+  $host/generated/ocpkg_version.ml bootstrap_ocpkg_sources bin/ocpkg_main.ml bin/ocpkg_curl.c lib/digest_stat.c $
+  packages/ports/arc-unix/unix.mli packages/ports/arc-unix/unix.ml packages/ports/arc-unix/unix_stubs.c $
+  runtime tools/curl-link-flags.sh ocamlcc.opam
 build bootstrap_ocpkg: phony $builddir/bootstrap/stage2/ocpkg
 
 rule run_bootstrap_ppx
@@ -721,7 +746,9 @@ rule run_bootstrap_ppx
   description = TEST self-hosted PPX
   pool = console
 
-build test_ppx_bootstrap: run_bootstrap_ppx | $builddir/bootstrap/stage2/ocpkg $host/test/occ_ppx_test.exe tests/ppx_wire.ml tests/ocpkg/ppx.sh tests/ocpkg/ppx_jsont.sh
+build test_ppx_bootstrap: run_bootstrap_ppx | $builddir/bootstrap/stage2/ocpkg $
+  $builddir/bootstrap/stage2/occ $builddir/bootstrap/stage2/stdlib/libocamlstdlib.a $
+  $host/test/occ_ppx_test.exe tests/ppx_wire.ml tests/ocpkg/ppx.sh tests/ocpkg/ppx_jsont.sh
 
 # ----------------------------------------------------- toolchain bundle ----
 

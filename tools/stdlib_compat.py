@@ -932,6 +932,23 @@ def parse_cmi_deps(depend_path: Path, bases: list[str]) -> list[str]:
     return order
 
 
+def assemble_unit(run, qbe, qbe_target, ssa_path, reuse_objects=None):
+    asm_path = ssa_path.with_suffix(".s")
+    obj_path = ssa_path.with_suffix(".o")
+    lowered = run([str(qbe), "-t", qbe_target, "-o", str(asm_path), str(ssa_path)])
+    if lowered.returncode != 0:
+        return "qbe", lowered
+    if reuse_objects is not None:
+        previous_obj = reuse_objects / obj_path.name
+        previous_asm = reuse_objects / asm_path.name
+        if (previous_obj.is_file() and previous_asm.is_file()
+                and previous_asm.read_bytes() == asm_path.read_bytes()):
+            shutil.copyfile(previous_obj, obj_path)
+            return "", None
+    assembled = run(["cc", "-c", "-fPIC", str(asm_path), "-o", str(obj_path)])
+    return ("cc-as", assembled) if assembled.returncode else ("", None)
+
+
 def compile_stdlib(
     root: Path,
     ocamlcc: Path,
@@ -942,6 +959,9 @@ def compile_stdlib(
     out_dir: Path,
     work_src: Path,
     source_bundle: Path | None = None,
+    *,
+    run=run_cmd,
+    reuse_objects: Path | None = None,
 ) -> tuple[list[ModuleResult], list[Path]]:
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -970,7 +990,7 @@ def compile_stdlib(
             *compflags_for(base, "mli"),
             str(mli_path),
         ]
-        p_mli = run_cmd(cmd_mli)
+        p_mli = run(cmd_mli)
         if p_mli.returncode != 0:
             mli_status[base] = (False, extract_first_error(p_mli.stderr, p_mli.stdout))
         else:
@@ -986,11 +1006,11 @@ def compile_stdlib(
 
     def publish_archive(objects: list[Path]) -> None:
         archive.unlink(missing_ok=True)
-        archived = run_cmd(["ar", "rcs", str(archive), *map(str, objects)])
+        archived = run(["ar", "rcs", str(archive), *map(str, objects)])
         if archived.returncode != 0:
             raise RuntimeError(extract_first_error(archived.stderr, archived.stdout))
-        summary = run_cmd([str(ocamlcc), "archive-opt", str(archive),
-                           *[str(obj.with_suffix(".opt")) for obj in objects]])
+        summary = run([str(ocamlcc), "archive-opt", str(archive),
+                       *[str(obj.with_suffix(".opt")) for obj in objects]])
         if summary.returncode != 0:
             raise RuntimeError(extract_first_error(summary.stderr, summary.stdout))
 
@@ -1001,7 +1021,6 @@ def compile_stdlib(
         prefix = unit_prefix(base)
         cmi_prefix = out_dir / prefix
         ssa_path = out_dir / f"{prefix}.ssa"
-        asm_path = out_dir / f"{prefix}.s"
         obj_path = out_dir / f"{prefix}.o"
 
         mli_ok, mli_err = mli_status.get(base, (True, ""))
@@ -1030,32 +1049,22 @@ def compile_stdlib(
                 "-o",
                 str(ssa_path),
             ]
-            p_ml = run_cmd(cmd_ml)
+            p_ml = run(cmd_ml)
             if p_ml.returncode != 0:
                 stage_failed = "compile-ml"
                 error = extract_first_error(p_ml.stderr, p_ml.stdout)
             else:
                 ml_ok = True
-                p_qbe = run_cmd([str(qbe), "-t", qbe_target, str(ssa_path)])
-                if p_qbe.returncode != 0:
-                    stage_failed = "qbe"
-                    error = extract_first_error(p_qbe.stderr, p_qbe.stdout)
+                stage_failed, failure = assemble_unit(run, qbe, qbe_target, ssa_path, reuse_objects)
+                qbe_ok = stage_failed != "qbe"
+                as_ok = failure is None
+                if failure is not None:
+                    error = extract_first_error(failure.stderr, failure.stdout)
                 else:
-                    asm_path.write_text(p_qbe.stdout, encoding="utf-8")
-                    qbe_ok = True
-                    p_as = run_cmd(
-                        ["cc", "-c", "-fPIC", str(asm_path), "-o", str(obj_path)]
-                    )
-                    if p_as.returncode != 0:
-                        stage_failed = "cc-as"
-                        error = extract_first_error(p_as.stderr, p_as.stdout)
-                    else:
-                        as_ok = True
-                        built_objs.append(obj_path)
-                        summary = run_cmd([str(ocamlcc), "object-opt",
-                                           str(obj_path.with_suffix(".opt"))])
-                        if summary.returncode != 0:
-                            raise RuntimeError(extract_first_error(summary.stderr, summary.stdout))
+                    built_objs.append(obj_path)
+                    summary = run([str(ocamlcc), "object-opt", str(obj_path.with_suffix(".opt"))])
+                    if summary.returncode != 0:
+                        raise RuntimeError(extract_first_error(summary.stderr, summary.stdout))
 
         results.append(
             ModuleResult(
@@ -1342,6 +1351,15 @@ def write_source_bundle(
                 bundle.write(contents)
 
 
+def source_dependencies(vendor_src: Path, overlay_dir: Path) -> list[Path]:
+    stdlib = overlay_dir.parent
+    return [
+        stdlib, overlay_dir, vendor_src,
+        *sorted(vendor_src.iterdir()), *sorted(overlay_dir.iterdir()),
+        *sorted(stdlib.glob("camlinternal*.ml")), stdlib / "stdlib__fiber.ml",
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build & test upstream OCaml stdlib with overlay")
     parser.add_argument("--tests", nargs="+", help="Select upstream paths by glob, e.g. 'lib-bigarray/*'")
@@ -1416,10 +1434,7 @@ def main() -> int:
         tests=[asdict(result) for result in test_results] if test_results is not None else None,
         command_logs=str(COMMAND_LOG_DIR)), indent=2))
     if args.depfile is not None:
-        sources = [vendor_src, overlay_dir, overlay_dir.parent]
-        sources += list(vendor_src.iterdir()) + list(overlay_dir.iterdir())
-        sources += sorted(overlay_dir.parent.glob("camlinternal*.ml"))
-        sources += [overlay_dir.parent / "stdlib__fiber.ml"]
+        sources = source_dependencies(vendor_src, overlay_dir)
         deps = " ".join(str(source.relative_to(root)) for source in sources if source.exists())
         args.depfile.write_text("build/stdlib/libocamlstdlib.a: " + deps + "\n", encoding="utf-8")
     return int(full_pass != total_mods)

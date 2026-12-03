@@ -403,6 +403,7 @@ def extract_sources(tarball: Path, out_dir: Path) -> dict:
         mli_order = compute_mli_order(tf)
 
     manifest = {
+        "recipe": 1,
         "version": OCAML_VERSION,
         "url": TARBALL_URL,
         "sha256": TARBALL_SHA256,
@@ -455,12 +456,18 @@ def main() -> int:
     if not args.force and manifest_path.is_file():
         try:
             existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+            compiler_libs = args.out / "compiler-libs"
             if (
-                existing.get("version") == OCAML_VERSION
+                existing.get("recipe") == 1
+                and existing.get("version") == OCAML_VERSION
                 and existing.get("sha256") == TARBALL_SHA256
                 and len(existing.get("modules", [])) == len(COMPILER_LIBS_MODULES)
                 and len(existing.get("mli_order", []))
                 == len(COMPILER_LIBS_MODULES) + len(MLI_ONLY_MODULES)
+                and all((compiler_libs / f"{mod[0].lower()}{mod[1:]}{ext}").is_file()
+                        for ext, modules in ((".ml", COMPILER_LIBS_MODULES),
+                                             (".mli", COMPILER_LIBS_MODULES + MLI_ONLY_MODULES))
+                        for mod in modules)
             ):
                 print(
                     f"compiler-libs {OCAML_VERSION} already extracted at {args.out} "
