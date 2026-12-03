@@ -7,5 +7,5 @@ module Names : sig
 end
 
 val optimize_blocks : ?optimize:bool -> Names.t -> block list -> block list * Names.t
-(** Simplify branch conditions and split wide phi nodes. Take the fresh-name
+(** Simplify branch conditions, merge tails, and split wide phi nodes. Take the fresh-name
     counters from the caller and return their updated values. *)

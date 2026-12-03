@@ -60,3 +60,40 @@ let () =
       if rc <> 0 then
         failwith (Printf.sprintf "qbe rejected wide match SSA (exit %d)" rc);
       print_endline "phi_split_test: PASS"
+
+open Qbe_il
+
+let release value = Call_void { fn = Extern "arc_release_val"; args = [Long, value] }
+
+let () =
+  let arms = List.init 55 (fun i -> "arm_" ^ string_of_int i) in
+  let dispatch i = if i = 0 then "start" else "dispatch_" ^ string_of_int i in
+  let choices = List.mapi (fun i label ->
+    { label = dispatch i; insts = [];
+      term = if i = 54 then Jmp label else Br (Temp ("p" ^ string_of_int i), label, dispatch (i + 1)) })
+    arms in
+  let values = List.mapi (fun i l -> l, Int (Int64.of_int i)) arms in
+  let member label =
+    { label; insts = [release (Temp "owner"); release (Temp "other")]; term = Jmp "join" } in
+  let join =
+    { label = "join"; insts = [Phi (Long, Temp "out", values)]; term = Ret (Some (Temp "out")) } in
+  let blocks, _ = optimize_blocks { Names.temp_counter = 0; label_counter = 0 }
+      (choices @ List.map member arms @ [join]) in
+  let pred target =
+    List.filter_map (fun b ->
+      match b.term with
+      | Jmp label when label = target -> Some b.label
+      | Br (_, left, right) when left = target || right = target -> Some b.label
+      | _ -> None) blocks |> List.sort String.compare in
+  List.iter (fun b -> List.iter (function
+    | Phi (_, _, edges) ->
+        assert (List.length edges <= 50);
+        assert (List.sort String.compare (List.map fst edges) = pred b.label)
+    | _ -> ()) b.insts) blocks;
+  (match (List.find (fun b -> b.label = "join") blocks).insts with
+   | [Phi (_, _, [_])] -> ()
+   | _ -> failwith "exact fusion did not reduce the original join to one predecessor");
+  let params = (Long, "owner") :: (Long, "other")
+    :: List.init 54 (fun i -> Word, "p" ^ string_of_int i) in
+  let func = { name = "wide_fused"; export = true; retty = Some Long; params; blocks } in
+  assert (run_qbe Sys.argv.(1) (to_string { funcs = [func]; datas = [] }) = 0)

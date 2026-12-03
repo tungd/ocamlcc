@@ -38,9 +38,13 @@ and `extern $sym` PIC addressing (`:got:`/`:got_lo12:` on ELF arm64,
 
 # CFG optimization
 
-`Qbe_il.optimize_blocks` rewrites local branch conditions and splits wide
-phi predecessor sets. The function takes blocks and a fresh-name supply
-and returns the rewritten blocks and the resulting supply.
+`Qbe_il.optimize_blocks` rewrites local branch conditions and merges
+identical void-call or store suffixes. Sibling arms can share void-call
+tails with up to two differing operands when the saved instructions
+outweigh the extra edge and phi copies. Phi inputs in the successor are
+rewritten to use the new common predecessor. Hot loop bodies, cold paths,
+and source-location order constrain sharing. Wide phis are split last.
+The function takes blocks and a fresh-name supply and returns both.
 
 # Signed division by literals
 

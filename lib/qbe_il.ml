@@ -386,6 +386,7 @@ let optimize_blocks ?(optimize = true) (names : Names.t) blocks =
   let blocks =
     if optimize then
       blocks |> shortcut_boolean_joins ~fresh_temp |> fuse_tagged_branches
+      |> Qbe_merge.run ~fresh_label ~fresh_temp
       |> split_wide_phis ~fresh_label ~fresh_temp
     else
       split_wide_phis ~fresh_label ~fresh_temp blocks
