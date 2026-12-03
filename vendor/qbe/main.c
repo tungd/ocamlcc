@@ -53,8 +53,6 @@ data(Dat *d)
 static void
 func(Fn *fn)
 {
-	uint n;
-
 	if (dbg)
 		fprintf(stderr, "**** Function %s ****", fn->name);
 	if (debug['P']) {
@@ -106,13 +104,7 @@ func(Fn *fn)
 	fillcfg(fn);
 	simpljmp(fn);
 	fillcfg(fn);
-	assert(fn->rpo[0] == fn->start);
-	for (n=0;; n++)
-		if (n == fn->nblk-1) {
-			fn->rpo[n]->link = 0;
-			break;
-		} else
-			fn->rpo[n]->link = fn->rpo[n+1];
+	emitlayout(fn);
 	if (!dbg) {
 		T.emitfn(fn, outf);
 		fprintf(outf, "/* end function %s */\n\n", fn->name);

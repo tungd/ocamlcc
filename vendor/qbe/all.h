@@ -550,6 +550,7 @@ void elimsb(Fn *);
 Blk *newblk(void);
 void fillpreds(Fn *);
 void fillcfg(Fn *);
+void emitlayout(Fn *);
 void filldom(Fn *);
 int sdom(Blk *, Blk *);
 int dom(Blk *, Blk *);

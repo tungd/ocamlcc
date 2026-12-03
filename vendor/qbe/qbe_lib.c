@@ -38,8 +38,6 @@ lib_data(Dat *d)
 static void
 lib_func(Fn *fn)
 {
-	uint n;
-
 	T.abi0(fn);
 	fillcfg(fn);
 	filluse(fn);
@@ -85,13 +83,7 @@ lib_func(Fn *fn)
 	fillcfg(fn);
 	simpljmp(fn);
 	fillcfg(fn);
-	assert(fn->rpo[0] == fn->start);
-	for (n=0;; n++)
-		if (n == fn->nblk-1) {
-			fn->rpo[n]->link = 0;
-			break;
-		} else
-			fn->rpo[n]->link = fn->rpo[n+1];
+	emitlayout(fn);
 	T.emitfn(fn, lib_outf);
 	fprintf(lib_outf, "/* end function %s */\n\n", fn->name);
 	freeall();

@@ -1,0 +1,11 @@
+export function l $choose(l %code) {
+@entry
+    %ok =w ceql %code, 0
+    jnz %ok, @hot, @cold
+@hot
+    call $hot_path()
+    ret 1
+@cold
+    call $ocamlcc_set_exn(l %code)
+    ret 2
+}

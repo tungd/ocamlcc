@@ -565,3 +565,118 @@ simplcfg(Fn *fn)
 		printfn(fn, stderr);
 	}
 }
+
+/* Lay out the allocated blocks without changing CFG edges or block ids.
+ * Emitters select the branch polarity from the chosen fall-through edge. */
+enum { Cold = 1, Placed = 2 };
+
+static int
+coldblock(Fn *fn, Blk *b)
+{
+	Ins *i;
+	Ref target;
+	Con *c;
+	char *name;
+	static char *const prefixes[] = {
+		"exn_err.", "exn_check.", "finalizers_check.", "finalizers_run.",
+		"rc_release_slow.",
+	};
+	uint k;
+
+	if (b->jmp.type == Jhlt)
+		return 1;
+	if (b->name)
+		for (k=0; k<sizeof prefixes / sizeof prefixes[0]; k++)
+			if (strncmp(b->name, prefixes[k], strlen(prefixes[k])) == 0)
+				return 1;
+	for (i=b->ins; i<&b->ins[b->nins]; i++) {
+		if (!iscall(i->op))
+			continue;
+		target = i->arg[0];
+		if (rtype(target) != RCon)
+			continue;
+		c = &fn->con[target.val];
+		if (c->type != CAddr || c->bits.i)
+			continue;
+		name = str(c->sym.id);
+		if (strncmp(name, "ocamlcc_raise_", sizeof "ocamlcc_raise_" - 1) == 0
+		|| strcmp(name, "ocamlcc_set_exn") == 0
+		|| strcmp(name, "ocamlcc_poll_finalizers") == 0)
+			return 1;
+	}
+	return 0;
+}
+
+static int
+along_trace(Blk *b, uchar *marks, int cold)
+{
+	return b && (marks[b->id] & (Cold | Placed)) == cold;
+}
+
+static Blk *
+trace_successor(Blk *b, uchar *marks, int cold)
+{
+	Blk *a, *c;
+
+	/* Keep reverse postorder in straight-line regions. Within a loop,
+	 * favor the successor that stays closest to the loop body. */
+	if (b->loop <= 1)
+		return 0;
+	a = b->s1;
+	c = b->s2;
+	if (!along_trace(a, marks, cold))
+		return along_trace(c, marks, cold) ? c : 0;
+	if (!along_trace(c, marks, cold))
+		return a;
+	if (a->loop != c->loop)
+		return a->loop > c->loop ? a : c;
+	return a->id < c->id ? a : c;
+}
+
+void
+emitlayout(Fn *fn)
+{
+	Blk *b, **last;
+	Ins *i;
+	uchar *marks;
+	uint n;
+	int cold, hascold, locations;
+
+	assert(fn->rpo[0] == fn->start);
+	marks = alloc(fn->nblk * sizeof marks[0]);
+	memset(marks, 0, fn->nblk * sizeof marks[0]);
+	hascold = 0;
+	locations = 0;
+	for (b=fn->start; b && !locations; b=b->link)
+		for (i=b->ins; i<&b->ins[b->nins]; i++)
+			if (i->op == Odbgloc) {
+				locations = 1;
+				break;
+			}
+	for (n=fn->nblk; !locations && n>1;) {
+		b = fn->rpo[--n];
+		if (coldblock(fn, b)
+		|| (b->s1 && b->s1->id > n && marks[b->s1->id] == Cold
+		    && (!b->s2 || (b->s2->id > n && marks[b->s2->id] == Cold)))) {
+			marks[n] = Cold;
+			hascold = 1;
+		}
+	}
+	last = &fn->start;
+	if (!hascold) {
+		for (n=0; n<fn->nblk; n++) {
+			*last = fn->rpo[n];
+			last = &(*last)->link;
+		}
+	} else {
+		for (cold=0; cold<=Cold; cold+=Cold)
+			for (n=0; n<fn->nblk; n++)
+				for (b=fn->rpo[n]; along_trace(b, marks, cold);
+				     b=trace_successor(b, marks, cold)) {
+					marks[b->id] |= Placed;
+					*last = b;
+					last = &b->link;
+				}
+	}
+	*last = 0;
+}

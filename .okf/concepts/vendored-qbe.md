@@ -53,6 +53,16 @@ the in-process library run this simplifier before instruction selection.
 ARM64 uses immediate operands for shift counts within the instruction
 width. The SSA grammar stays the same.[^signed-division]
 
+# Cold block placement
+
+The standalone driver and embedded library lay out allocated blocks before
+assembly emission. The entry stays first. Halt blocks, exception cleanup,
+finalizer polls, and inline ARC release slow paths go after the hot blocks.
+The layout follows hot successors inside loops and retains reverse
+postorder in acyclic regions. Emitters choose conditional branch polarity
+from the new fall-through edge. Blocks retain their CFG edges and IDs.
+Functions with source locations retain reverse postorder.
+
 # ARM64 conditional branch reach
 
 Generated initializers such as Uucp 17.0.0's Unicode block tables can exceed

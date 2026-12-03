@@ -24,6 +24,18 @@ export function l $quotient(l %x) {
   %q =l div %x, -7
   ret %q
 }
+
+export function l $choose(l %code) {
+@entry
+  %ok =w ceql %code, 0
+  jnz %ok, @hot, @cold
+@hot
+  call $hot_path()
+  ret 1
+@cold
+  call $ocamlcc_set_exn(l %code)
+  ret 2
+}
 |}
 
 let () =
@@ -66,5 +78,14 @@ let () =
         in
         if not (uses "smulh" out1 && uses "imulq" (read_all asm2)) then
           failwith "embedded QBE did not lower signed division to a high-half multiply";
+        let call_order =
+          String.split_on_char '\n' out1
+          |> List.filter_map (fun line ->
+            match String.split_on_char '\t' (String.trim line) with
+            | [ "bl"; ("_hot_path" | "_ocamlcc_set_exn") as symbol ] -> Some symbol
+            | _ -> None)
+        in
+        if call_order <> [ "_hot_path"; "_ocamlcc_set_exn" ] then
+          failwith "embedded QBE did not move the cold arm after the hot arm";
         if out1 <> out3 then
           failwith "embedded QBE output drifted across sequential invocations"))
