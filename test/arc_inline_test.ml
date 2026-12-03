@@ -227,3 +227,25 @@ let () =
   in
   check "call" "exn_err" "exn_ok";
   check "branch" "then" "else"
+
+let () =
+  let source = {|
+    external length : string -> int = "%string_length"
+    external first : 'a * 'b -> 'a = "%field0"
+    let capture keep discarded =
+      let pair = keep, discarded in
+      fun () -> length (first pair)
+  |} in
+  let request = Pipeline.Request.create ~filename:"capture_fields.ml" ~modname:"Capture_fields" in
+  let ssa = match Pipeline.compile_source { request with nostdlib = true; nopervasives = true } source with
+    | Ok output -> output.ssa
+    | Error error -> failwith error in
+  let find text start = Str.search_forward (Str.regexp_string text) ssa start in
+  let start = find "function l $ocamlcc_Capture_fields.capture(" 0 in
+  let finish = find "\n}" start in
+  let allocate start = find "call extern $arc_alloc(" start in
+  let closure = allocate start in
+  if closure >= finish then failwith "expected one closure allocation";
+  match allocate (closure + 1) with
+  | pos when pos < finish -> failwith "closure captures a wrapper around its only field"
+  | _ | exception Not_found -> ()

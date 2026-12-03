@@ -518,7 +518,7 @@ let replace_local_aggregates code =
    dispatcher closure. Its environment stays borrowed across transitions.
    First-class uses outside the group call it through wrappers of the original
    arities, each owning the dispatcher independently. *)
-let lift_recursive_calls program =
+let lift_recursive_calls ~separate_groups program =
   let open Lambda in
   let free_fun def = free_variables (Lfunction def) in
   let rec visit mutable_ids static = function
@@ -535,22 +535,23 @@ let lift_recursive_calls program =
         Lmutlet (kind, id, visit mutable_ids static rhs,
           visit (Ident.Set.add id mutable_ids) static body)
     | Lletrec (bindings, body) ->
+        let deps = Lambda_scc.dependencies bindings in
+        let members = if separate_groups then Lambda_scc.components bindings deps else [bindings] in
+        visit_groups mutable_ids static deps members body
+    | expr -> shallow_map (visit mutable_ids static) expr
+  and visit_groups mutable_ids static deps groups body =
+    match groups with
+    | [] -> visit mutable_ids static body
+    | bindings :: rest ->
         let ids = Ident.Set.of_list (List.map (fun rb -> rb.id) bindings) in
-        let free =
-          List.fold_left
-            (fun acc rb -> Ident.Set.union acc (free_fun rb.def))
-            Ident.Set.empty bindings
-        in
+        let free = List.fold_left (fun acc rb ->
+          Ident.Set.union acc (Ident.Map.find rb.id deps)) Ident.Set.empty bindings in
         let captures = Ident.Set.diff free (Ident.Set.union static ids) in
         let static = if Ident.Set.is_empty captures then Ident.Set.union ids static else static in
-        let bindings =
-          List.map
-            (fun rb -> { rb with def = map_lfunction (visit mutable_ids static) rb.def })
-            bindings
-        in
-        let body = visit mutable_ids static body in
+        let bindings = List.map (fun rb ->
+          { rb with def = map_lfunction (visit mutable_ids static) rb.def }) bindings in
+        let body = visit_groups mutable_ids static deps rest body in
         lift_group mutable_ids bindings captures body
-    | expr -> shallow_map (visit mutable_ids static) expr
   and lift_group mutable_ids bindings captures body =
     let original = Lletrec (bindings, body) in
     let arity =
@@ -586,11 +587,22 @@ let lift_recursive_calls program =
       in
       if List.exists (fun rb -> uses_values rb.def.body) bindings then original
       else
+        (* A private worker can take captures as owned arguments. ARC may
+           release them on a path that does not return to the dispatcher. *)
+        let arguments =
+          if separate_groups && not (uses_values body)
+             && arity + 1 + Ident.Set.cardinal captures <= min 32 (Lambda.max_arity ())
+          then List.map (fun id -> id, Ident.rename id) (Ident.Set.elements captures)
+          else [] in
+        let capture_args = List.map (fun (id, _) -> Lvar id) arguments in
+        let capture_params = List.map (fun (_, param) -> param, Pgenval) arguments in
+        let renamings = List.fold_left (fun map (id, param) -> Ident.Map.add id param map)
+            Ident.Map.empty arguments in
         let dispatcher = Ident.create_local "mutrec_dispatch" in
         let selector = Ident.create_local "member" in
         let tag_and_args tag args =
           Lconst (Const_int tag)
-          :: (args @ List.init (arity - List.length args) (fun _ -> lambda_unit))
+          :: (args @ List.init (arity - List.length args) (fun _ -> lambda_unit) @ capture_args)
         in
         let rec rewrite = function
           | Lapply ({ ap_func = Lvar id; ap_args; _ } as app) ->
@@ -618,7 +630,7 @@ let lift_recursive_calls program =
               let body =
                 List.fold_right2
                   (fun (param, kind) (slot, _) body -> Llet (Alias, kind, param, Lvar slot, body))
-                  params (List.take (List.length params) slots) (rewrite rb.def.body)
+                  params (List.take (List.length params) slots) (rename renamings (rewrite rb.def.body))
               in
               (tag, body))
             cases
@@ -631,7 +643,7 @@ let lift_recursive_calls program =
             loc)
         in
         let def =
-          lfunction' ~kind:Curried ~params:((selector, Pintval) :: slots)
+          lfunction' ~kind:Curried ~params:((selector, Pintval) :: (slots @ capture_params))
             ~return:Pgenval ~body:switch ~attr:default_function_attribute ~loc
         in
         let body = rewrite body in
@@ -1038,11 +1050,11 @@ let optimize ?(optimize = true) ?(int_bits = 63) ?(byte_access = fun _ -> None)
     let code = code |> flatten_let_rhs |> resolve_module_projections |> drop_unused_alias_lets in
     let code =
       if optimize then
-        code |> promote_local_refs |> replace_local_aggregates
+        code |> promote_local_refs |> Lambda_captures.project |> replace_local_aggregates
         |> Bounds.remove_redundant_checks ~int_bits ~is_array_initializer ~byte_access
       else code
     in
-    lift_recursive_calls code
+    lift_recursive_calls ~separate_groups:optimize code
   in
   let code, scalars = specialize_mutable_slots code in
   let exported = exported_functions code in

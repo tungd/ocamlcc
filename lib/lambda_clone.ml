@@ -95,26 +95,12 @@ module Group = struct
         Ident.Map.empty members in
     { members; defs; recursive; calls = lazy (calls defs members) }
 
-  let dependencies definitions =
-    List.fold_left (fun deps rb -> Ident.Map.add rb.id (free_variables (Lfunction rb.def)) deps)
-      Ident.Map.empty definitions
-
   let components definitions =
-    let deps = dependencies definitions in
-    let by_id = List.fold_left (fun defs rb -> Ident.Map.add rb.id rb defs)
-      Ident.Map.empty definitions in
-    let vertices = List.map (fun rb -> rb.id) definitions in
-    let iter_successors id visit =
-      Ident.Set.iter (fun dep -> if Ident.Map.mem dep by_id then visit dep) (Ident.Map.find id deps)
-    in
-    Digraph.strongly_connected_components ~iter_successors vertices
-    |> List.map (fun ids ->
-      let ids = Ident.Set.of_list ids in
-      let members = List.filter (fun rb -> Ident.Set.mem rb.id ids) definitions in
-      create ~recursive:true members)
+    Lambda_scc.components definitions (Lambda_scc.dependencies definitions)
+    |> List.map (create ~recursive:true)
 
   let drop_unused definitions body =
-    let deps = dependencies definitions in
+    let deps = Lambda_scc.dependencies definitions in
     let expand id queue =
       Option.fold ~none:queue ~some:(fun ids -> Ident.Set.fold List.cons ids queue)
         (Ident.Map.find_opt id deps) in

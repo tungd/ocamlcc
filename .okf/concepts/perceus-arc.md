@@ -164,6 +164,31 @@ terminal bytes paths still reach generic closure application.
 - **Local ref promotion.** After Lambda inlining and flattening of strict right-hand sides, the compiler can replace a one-field mutable block with a stack slot. All uses must be field-0 reads, writes, or integer updates, including through immutable aliases. A closure capture or other use of the block address keeps the heap representation. Immediate slots bypass ARC and shadow roots. Pointer-capable slots retain their normal ownership and unwind cleanup. `test/local_refs_test.ml` exercises both lowered representations.
 - **In-place reuse.** `DropReuse` pairs dead unique heap blocks with downstream `AllocReuse`. Independent tokens can reach different constructors in the same branch, and a claimed constructor can also accept a fallback token. The runtime selects a matching slab size class and frees the unused token. Each outstanding token is shadowed across suspending calls and freed on unmatched branches and exceptional exits. This allows the two-cell unroll in upstream `List.map` to reuse the complete unique spine. Shared spines remain readable and map builds new cells for them.
 
+## Closure capture and reuse audit
+
+ANF computes free variables with lexical binders removed. ARC retains
+only these captures at allocation, and code generation reads matching
+environment slots. For a statically known immutable block, a closure
+that reads one field captures that value instead of the block. Unused
+sibling fields can die before the closure does.
+
+Lambda splits recursive definitions into dependency-ordered components
+before deciding whether to share a dispatcher. Independent groups do
+not inherit each other's captured environments. Private dispatchers
+called only at full arity can use ordinary ARC-owned capture parameters
+when the arguments fit. ARC can release a capture once a path no longer
+uses or forwards it. A first-class wrapper keeps its callable
+environment for future invocations, including captures that a later
+member may read. A group that passes its own functions as values can
+still require cyclic ARC closures.
+
+For local loops whose callbacks do not escape, the known-callback
+cloner can remove the closure and expose local references to scalar
+promotion. Otherwise ARC borrows captured values from the live closure.
+Holding that owner across a rebuilding call can inhibit unique-cell
+reuse, so field fusion retains the consuming projection when it can
+free the parent before the call.
+
 ## Zero-Leak Exceptions, Cycle Collection & Weak Clearing
 - **Zero-leak exceptions & `in_tail` tracking**: The exception slot carries raised values and is swapped per fiber by `fiber_swap_to`; `CheckExn`/`Unwind` execute local frame cleanup before branching to enclosing `TryWith` handlers or returning `1` to callers. `Arc_pass` tracks `env.exn.in_tail` (`false` inside `LetJoin` rhs, `TryWith` body, and `While`/`For` loops) so `is_pure_tail` never suppresses `CheckExn` or shadow push/pop on a `Halt` that flows into a downstream join point or loop continuation (regression-tested in `test/arc_checkexn_join_test.ml`). The raising analysis treats unknown and over-applied calls, yielding `Ccall`s, `Weak` `Ccall`s, structural/total-order comparison `Ccall`s (`caml_equal`/`caml_notequal`/`caml_compare`/`caml_lessthan`/`caml_lessequal`/`caml_greaterthan`/`caml_greaterequal`, which raise `Invalid_argument` on cyclic structures or functional values), `Binop ((Div | Mod), _, _)`, safe indexing (`StringGet`/`BytesSet`/`ArrayGet`/`ArraySet` with `safe = true`), `CreateBytes`, and `MakeArrayInit` as potentially raising so enclosing `TryWith` handlers retain live values, `CheckExn` unwinds frame values/reuse tokens, and `arc_alloc_bytes`/`arc_alloc_array`/`ocamlcc_weak_*` raise `Invalid_argument` (releasing consumed `init` on invalid array length) instead of aborting. `TryWith` preserves `env.scope.frame_borrowed` alongside `catch_owned` in `try_owned` so raising inside joined expressions keeps borrowed references alive across handler and continuation execution.
 - **Exception checks on the slow path.** A failed inline bounds check raises and enters the same ARC cleanup as a checked call. Success continues directly after the access. A fixed-point analysis follows saturated local calls and imported raising facts. Unknown calls and automatic finalizer callbacks remain potentially raising.
