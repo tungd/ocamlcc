@@ -5,6 +5,7 @@ val can_borrow_arguments :
 val fuse_field_read :
   can_borrow:(Ident.Set.t -> bool list -> Anf.atom list -> bool) ->
   borrowed_flags:(Ident.t -> bool list option) -> yielding:Ident.Set.t ->
+  is_owned:(Ident.t -> bool) ->
   stable:bool -> Ident.t -> int -> Anf.atom -> Anf.aexpr -> Anf.aexpr option
 
 val field_is_read_only_in_loop : Ident.t -> Anf.aexpr -> bool

@@ -354,7 +354,8 @@ let rec transform_aexpr (env : state) (e : Anf.aexpr) : Anf.aexpr =
                      ((Var _ | BorrowedField _) as owner)) as ce), body) -> (
       let stable = kind = Immutable_field in
       match Arc_views.fuse_field_read ~can_borrow:(can_borrow_arguments env)
-        ~borrowed_flags:(borrowed_flags env) ~yielding:env.facts.yielding ~stable id index owner body with
+        ~borrowed_flags:(borrowed_flags env) ~yielding:env.facts.yielding
+        ~is_owned:(fun id -> Ident.Set.mem id env.scope.owned) ~stable id index owner body with
       | Some fused -> transform_aexpr env fused
       | None when stable && Arc_views.field_is_read_only_in_loop id body ->
           transform_view env id (Anf.BorrowedField (index, owner)) body

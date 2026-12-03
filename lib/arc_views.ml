@@ -16,7 +16,7 @@ let can_borrow_arguments ~is_immediate ~is_borrowed live flags args =
 (* Fuse a field into borrowed operands while keeping its receiver live.
    A mutable projection has a single consumer and can cross only read-only
    computations, such as the arithmetic and joins used to form an index. *)
-let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~stable id index owner body =
+let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~is_owned ~stable id index owner body =
   let open Anf in
   let uses atom = Ident.Set.mem id (atom_vars atom) in
   let live expr = Ident.Set.mem id (Anf.free_vars expr) in
@@ -34,18 +34,34 @@ let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~stable id index owner
       let args = List.map2 (fun borrow arg -> if borrow then substitute arg else arg) flags args in
       if can_borrow live flags args then Some (rebuild args) else None
   in
+  let rec allocates_on_continuation = function
+    | Let (_, MakeBlock (_, _, _ :: _), _) -> true
+    | Let (_, _, body) -> allocates_on_continuation body
+    | LetJoin (_, rhs, _) -> allocates_on_continuation rhs
+    | If (_, yes, no) ->
+        allocates_on_continuation yes || allocates_on_continuation no
+    | _ -> false
+  in
   let reader next ce =
     (* The callee can run finalizers or mutate through aliases. Across the
        call, only a projection from a stable, directly owned base can lend
        its owner. A nested receiver may itself come from a mutable field. *)
-    let stable_receiver = stable && match owner with Var _ -> true | _ -> false in
+    let stable_receiver () = stable && match owner with
+      | Var base ->
+          (* Take a field as an owned argument before a rebuilding call.
+             Keeping the otherwise-dead parent live would also keep its
+             children shared and prevent reuse down the copied spine. *)
+          not (is_owned base && not (Ident.Set.mem base (Anf.free_vars next))
+               && allocates_on_continuation next)
+      | _ -> false
+    in
     match ce with
     | App ((Var fn as callee), args)
-      when stable_receiver && not (Ident.Set.mem fn yielding) ->
+      when not (Ident.Set.mem fn yielding) && stable_receiver () ->
         Option.bind (borrowed_flags fn) (fun flags ->
           through_call (Anf.free_vars next) flags args (fun args -> App (callee, args)))
     | DirectApp (({ borrowed_entry = Some (_, flags); yields = false; _ } as target), args)
-      when stable_receiver ->
+      when stable_receiver () ->
         through_call (Anf.free_vars next) flags args (fun args -> DirectApp (target, args))
     | FloatBinop (op, a, b) -> Some (FloatBinop (op, scalar a, scalar b))
     | FloatCompare (op, a, b) -> Some (FloatCompare (op, scalar a, scalar b))
