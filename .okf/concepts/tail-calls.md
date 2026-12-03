@@ -62,6 +62,12 @@ value before dropping its closure. Self backedges transfer ownership of
 the same closure into the next iteration. Known static entries use
 immortal wrappers when a first-class closure is required.[^ownership]
 
+Private captured dispatchers may receive captures as owned arguments.
+Each backedge follows the ordinary ARC rules for arguments. Escaping
+wrappers own the dispatcher closure so a future invocation can use its
+captured environment.
+[Closure capture and reuse audit](/concepts/perceus-arc.md#closure-capture-and-reuse-audit)
+
 ARC uses consuming entries when a borrowed argument would leave an
 owner to release after an otherwise eligible tail call. An active
 exception handler, outstanding cleanup, or shadow-stack pop keeps the

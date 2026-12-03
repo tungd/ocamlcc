@@ -456,21 +456,21 @@ pointer when needed. The external entry and the closure wrappers still pass a
 selector and use the existing padded argument convention. The direct edges
 keep `even`/`odd` and `ocamllex` lexer DFAs in constant stack space.
 
-**Captured recursive calls** share one dispatcher closure when all uses of
-the recursive functions inside the group are saturated direct calls. The
-dispatcher takes a member selector and argument slots sized to the largest
-member arity. It loads the captured environment at entry and borrows those
-values across tail-call transitions. When the dispatcher switches on an
-immediate argument, a self-tail call with a known tag can jump to the
-matching arm. The arm keeps the original finalizer poll and exception
-cleanup, including the iteration counter for sampled polls. Runtime
-selectors use the shared entry switch. A first-class use in the enclosing body
-gets a wrapper of its original arity that owns the dispatcher. Dynamic sibling
-uses inside the group, tupled functions, and captures of mutable Lambda slots
-keep the general closure path. The `cycle_collect` executable checks constant
+**Captured recursive calls** share one dispatcher per strongly connected
+component when all internal calls are saturated. Its arguments include a
+member selector and slots sized to the largest member arity. A private
+dispatcher can receive captures as ordinary arguments when the combined
+arity fits. A first-class use in the enclosing body receives a wrapper of
+the original arity that owns the shared dispatcher closure. The closure
+dispatcher loads its environment at entry and borrows those values across
+tail-call transitions. A self-tail call with a known tag jumps to its arm,
+including its original finalizer poll and exception cleanup. Runtime
+selectors use the shared entry switch. Dynamic sibling uses inside the group,
+tupled functions, and captures of mutable Lambda slots use the general
+closure path. `mutrec_closure_tail_test.ml` checks the private worker and
+the escaping wrapper paths. The `cycle_collect` executable checks constant
 stack use, escaping wrappers, partial applications and immediate reclamation.
-`mutrec_closure_tail_test.ml` checks that the dispatcher signature is
-independent of the number of captures.
+[Closure capture and reuse audit](/concepts/perceus-arc.md#closure-capture-and-reuse-audit)
 
 On the frozen tterm engine, QBE emitted 4 and 51 constant-tag jumps for
 the two Parser dispatchers, 2 for State and 11 for State_sgr. Each kept

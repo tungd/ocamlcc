@@ -64,7 +64,8 @@ let () =
          let p = { x = 1.5; y = z } in\n\
          p.y <- p.x +. 0.5;\n\
          let arr = [| 1.5; 2.5; z |] in\n\
-         set arr 0 (get arr 1); (imm, arr)"
+         set arr 0 (get arr 1); (imm, arr)\n\
+       let checked_get arr index = get arr index"
       [ "h 254"; "l 254,"; "loadd"; "stored"; "ocamlcc_raise_invalid_arg_oob" ]
   in
   let r3 =
