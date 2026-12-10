@@ -186,6 +186,7 @@ void arc_mutator_leave(int entered)
 }
 
 _Atomic int64_t g_live_objects = 0;
+_Atomic int64_t g_live_bytes = 0;
 static _Atomic int64_t g_reuse_hits = 0;
 _Atomic uint64_t g_alloc_words = 0;
 static _Atomic int64_t g_gc_collections = 0;
@@ -614,7 +615,7 @@ static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
             arc_unlock(&g_cc_lock);
         }
 
-        account_objects(&g_live_objects, -1);
+        account_dead_object(cur);
         if (cur != root || free_root)
             slab_free(cur);
 
@@ -634,7 +635,7 @@ static inline void release_subtree(ArcHeader *root, int free_root)
           (arc_scan_count(root) == 0u || is_small_immediate_block(root)) &&
           (atomic_load_explicit(&root->reserved, memory_order_relaxed) & CC_BUFFERED) == 0u)) &&
         !might_be_weak_target(root)) {
-        account_objects(&g_live_objects, -1);
+        account_dead_object(root);
         if (free_root)
             slab_free(root);
     } else {
@@ -749,6 +750,16 @@ int64_t ocamlcc_arc_slab_count(int64_t unit)
 {
     (void)unit;
     return tag_int(atomic_load_explicit(&g_active_slabs, memory_order_relaxed));
+}
+
+ArcMemoryStats arc_memory_stats(void)
+{
+    return (ArcMemoryStats){
+        .live_bytes = atomic_load_explicit(&g_live_bytes, memory_order_relaxed),
+        .active_slabs = atomic_load_explicit(&g_active_slabs, memory_order_relaxed),
+        .local_magazine_slots = slab_local_magazine_slots(),
+        .cycle_roots = cc_root_count(),
+    };
 }
 
 Finalizer *finalizers; /* newest first, protected by g_cc_lock */

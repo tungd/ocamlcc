@@ -222,6 +222,21 @@ static inline SlabMagazine *slab_magazine(int cls)
 }
 #endif
 
+int64_t slab_local_magazine_slots(void)
+{
+#ifdef OCAMLCC_SINGLE_THREAD_RC
+    const SlabMagazine *magazines = single_magazines;
+#else
+    if (tls_slab_cache == NULL)
+        return 0;
+    const SlabMagazine *magazines = tls_slab_cache->magazines;
+#endif
+    int64_t count = 0;
+    for (int cls = 0; cls < NUM_SIZE_CLASSES; cls++)
+        count += magazines[cls].count;
+    return count;
+}
+
 #ifdef OCAMLCC_SINGLE_THREAD_RC
 void slab_spill_single(SlabMagazine *m)
 {

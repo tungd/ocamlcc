@@ -318,6 +318,7 @@ let build cfg =
   let ocaml_inputs, c_inputs, obj_inputs = input_groups cfg.inputs in
   let* parsed = Ppx.Prepared.load ~specs:cfg.ppx ~dump_source:cfg.dump_source ocaml_inputs in
   let* steps = Dep_graph.plan_build_order ~parsed ocaml_inputs in
+  Compile_profile.mark "<build>" "planned";
   let run work_dir =
     if kind = Kind_xcframework || String.lowercase_ascii target_name = "ios-xcframework"
     then build_xcframework cfg ~parsed ~steps ~c_inputs ~obj_inputs ~work_dir

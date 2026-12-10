@@ -159,6 +159,7 @@ let compile (request : Request.t) =
               let asm = Filename.concat work_target (base ^ ".s") in
               write_file ssa output.ssa;
               let* () = Linker.emit_assembly ~verbose ~trace_embedded:true ~qbe target ~ssa ~asm in
+              Compile_profile.mark step.modname "assembly";
               Pipeline.copy_interface ~prefix output;
               write_exports_bin (prefix ^ ".exports_bin") output.exports;
               Ok (Some output.exports)
@@ -194,7 +195,10 @@ let compile (request : Request.t) =
         let available =
           if not is_impl || Sys.file_exists cmi then Names.add step.modname cmi available else available
         in
-        if not hit then Gc.full_major ();
+        if not hit then begin
+          Gc.full_major ();
+          Compile_profile.mark step.modname "collection"
+        end;
         match exports with
         | None -> compile_steps available imports assemblies object_interface compiled hits rest
         | Some exports ->

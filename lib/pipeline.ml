@@ -32,6 +32,7 @@ let lower_source ?ast ?input ?resolve_imports ?(int_bits = 63) (request : Reques
       ~source_file:filename ~int_bits ~collect_exports:(export_policy <> Omit) lambda
     |> Result.map_error (Printf.sprintf "unsupported: %s")
   in
+  Compile_profile.mark modname "anf";
   Ok (implementation, anf, exported)
 
 let compile_source_with_input ?ast ?input (request : Request.t) source =
@@ -48,6 +49,7 @@ let compile_source_with_input ?ast ?input (request : Request.t) source =
     | _ -> (fun _ -> None)
   in
   let anf, effects, borrowed = Arc_pass.run_with_effects ~exported anf in
+  Compile_profile.mark modname "arc";
   let unicode_validation =
     if modname = "Stdlib__Uchar" && exported <> [] then
       Lambda_opt.unicode_validations lambda.code
@@ -58,12 +60,14 @@ let compile_source_with_input ?ast ?input (request : Request.t) source =
       ~optimize ~debug_info ~unicode_validation ~exported ~effects
       ~inline_leaf ~borrowed anf
   in
+  Compile_profile.mark modname "codegen";
   let dbgfile = if debug_info then Some filename else None in
   let ssa, exports =
     match export_policy with
     | Seal -> Export_summary.seal ?dbgfile il exports
     | Collect | Omit -> Qbe_il.to_string ?dbgfile il, exports
   in
+  Compile_profile.mark modname "ssa";
   Ok { Output.ssa; interface; exports }
 
 let compile_source ?ast request source = compile_source_with_input ?ast request source

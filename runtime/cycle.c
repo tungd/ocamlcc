@@ -6,6 +6,14 @@ static ArcSpinLock g_cc_collect_lock = { 0u };
 _Atomic int g_cc_active = 0;
 static CCVec g_cc_roots = { NULL, 0, 0, 0 };
 
+int64_t cc_root_count(void)
+{
+    arc_lock(&g_cc_lock);
+    int64_t count = (int64_t)g_cc_roots.len;
+    arc_unlock(&g_cc_lock);
+    return count;
+}
+
 void ccvec_push(CCVec *v, ArcHeader *h)
 {
     if (v->len == v->cap) {
@@ -432,7 +440,7 @@ int64_t collect_cycles(int discover_finalizers)
     for (size_t i = 0; i < scratch[LEAVES].len; i++)
         arc_release((void *)scratch[LEAVES].data[i]);
     for (size_t i = 0; i < scratch[DEAD].len; i++) {
-        account_objects(&g_live_objects, -1);
+        account_dead_object(scratch[DEAD].data[i]);
         slab_free(scratch[DEAD].data[i]);
     }
 

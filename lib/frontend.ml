@@ -141,16 +141,19 @@ let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?
     with_flags ~include_dirs ?hidden_include_dirs ~emit_cmi ~nopervasives ~nostdlib ~no_alias_deps
       ~nolabels ~open_modules
       (with_parsed_env Parse.implementation ~filename ~source ast (fun parsetree env ->
+        Compile_profile.mark modname "parsed";
         let prefix =
           Option.value ~default:(Filename.remove_extension filename)
             output_prefix
         in
         let unit_info = Unit_info.make ~source_file Impl prefix in
         let impl = Typemod.type_implementation unit_info env parsetree in
+        Compile_profile.mark modname "typed";
         let program =
           Translmod.transl_implementation modname
             (impl.Typedtree.structure, impl.Typedtree.coercion)
         in
+        Compile_profile.mark modname "lambda";
         let find_cmi name =
           match Load_path.find_normalized (name ^ ".cmi") with
           | path -> Some path

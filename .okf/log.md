@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-10 (codex/1) — Added the [compile-time memory benchmark](/concepts/compile-memory.md) for host and Stage 2 `occ` and `ocpkg`. The instrumented bootstrap checked 480 Stage 2 and Stage 3 SSA and assembly files with zero differences, built the Stage 2 package tool, and completed in 1,329.739856 seconds from the cold Ninja toolchain build.
+
 - 2026-12-03 (codex/1) — Verified all eight compiler optimization workstreams together on macOS ARM64. `ninja -j1 test_host test asan_test` exited 0 with 121 standard test actions, one standalone runner, and 16 sanitizer actions. The Linux freestanding check skipped on this host. `ninja -j1 bootstrap` exited 0 with all 478 Stage 2 and Stage 3 SSA and assembly files matching. Each stage built 79 stdlib modules, 104 compiler-libs implementations, and 55 compiler modules. Stage 2 examples, bindgen, and ASan/UBSan passed. Final command logs and exit receipts are in `build/handoff-final/`. [Self-hosting](/concepts/self-hosting.md#bootstrap-artifacts-and-verification)
 
 - 2026-12-03 (codex/1) — Keep a dynamic float-array access in the primitive IR fixture to exercise the out-of-range trap. The first final `ninja -j1 test_host test asan_test` exited 1 because both existing constant indexes were proven safe. `ninja -j1 test_host_primitives_ir_test` exited 0 with all three IR cases after adding the dynamic access. [Compiler pipeline](/concepts/compiler-pipeline.md#bounds-checks)

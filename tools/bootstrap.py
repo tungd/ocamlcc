@@ -270,11 +270,13 @@ def build_stage(
     unix_stubs_obj = unix_out / "unix_stubs.o"
     stubs_obj = stage_dir / "compiler_stubs.o"
     qbe_stub_obj = stage_dir / "qbe_embed_stub.o"
+    profile_stub_obj = stage_dir / "compile_profile_stub.o"
     stubs = (
         (ARC_UNIX / "unix_stubs.c", unix_stubs_obj, []),
         (ROOT / "bootstrap/stubs/compiler_stubs.c", stubs_obj, zstd_cflags),
         (ROOT / "lib/qbe_embed_stub.c", qbe_stub_obj,
          ["-DOCAMLCC_CAML_ALLOC", f"-I{ROOT / 'vendor' / 'qbe'}"]),
+        (ROOT / "lib/compile_profile_stub.c", profile_stub_obj, ["-DOCAMLCC_CAML_ALLOC"]),
     )
     for source, obj, flags in stubs:
         result = runner.run([
@@ -340,6 +342,7 @@ def build_stage(
         str(unix_stubs_obj),
         str(stubs_obj),
         str(qbe_stub_obj),
+        str(profile_stub_obj),
         str(ROOT / "build" / "qbe" / "libqbe.a"),
         str(comp_archive),
         str(stdlib_archive),

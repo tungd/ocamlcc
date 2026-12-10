@@ -112,6 +112,15 @@ int64_t ocamlcc_arc_collect(int64_t unit);
 int64_t ocamlcc_arc_slab_count(int64_t unit);
 int64_t ocamlcc_weak_table_cap(int64_t unit);
 
+typedef struct {
+    int64_t live_bytes;            /* Live object headers and payloads. */
+    int64_t active_slabs;
+    int64_t local_magazine_slots;  /* Calling thread only. */
+    int64_t cycle_roots;
+} ArcMemoryStats;
+
+ArcMemoryStats arc_memory_stats(void);
+
 /* Generated exception checks share the hint across both runtime profiles. */
 extern _Atomic uint32_t ocamlcc_exn_active;
 #ifdef OCAMLCC_SINGLE_THREAD_RC

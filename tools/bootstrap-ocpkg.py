@@ -33,6 +33,7 @@ def main(stage: Path, version_source: Path) -> None:
         ROOT / "bin/ocpkg_main.ml", ROOT / "bin/ocpkg_curl.c",
         ROOT / "lib/digest_stat.c", stage / "compiler-libs/libocamlcommon.a",
         stage / "compiler_stubs.o", stage / "qbe_embed_stub.o",
+        stage / "compile_profile_stub.o",
         ROOT / "build/qbe/libqbe.a",
     ])
     with tempfile.TemporaryDirectory(prefix="ocpkg-link-", dir=stage) as temporary:

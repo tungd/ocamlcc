@@ -96,7 +96,10 @@ static inline int arc_trylock(ArcSpinLock *l)
 /* Cross-file allocator and collector state. Mutator and registry access
  * follows the same lock order throughout the runtime. */
 extern ARC_PRIVATE _Atomic int64_t g_live_objects;
+extern ARC_PRIVATE _Atomic int64_t g_live_bytes;
 extern ARC_PRIVATE _Atomic int64_t g_active_slabs;
+ARC_PRIVATE int64_t slab_local_magazine_slots(void);
+ARC_PRIVATE int64_t cc_root_count(void);
 extern ARC_PRIVATE _Atomic uint64_t g_alloc_words;
 extern ARC_PRIVATE ArcSpinLock g_weak_lock;
 extern ARC_PRIVATE _Atomic uint64_t g_weak_count;
@@ -442,6 +445,13 @@ static inline void account_words(uint64_t words)
     atomic_fetch_add_explicit(&g_alloc_words, words, memory_order_relaxed);
 #endif
 }
+
+static inline void account_dead_object(const ArcHeader *hdr)
+{
+    account_objects(&g_live_objects, -1);
+    account_objects(&g_live_bytes, -(int64_t)(sizeof(*hdr) + hdr->byte_size));
+}
+
 static inline int64_t tag_int(int64_t n)
 {
     return (int64_t)(((uint64_t)n << 1) | 1ull);
@@ -510,6 +520,7 @@ static inline void init_live_header(ArcHeader *hdr, uint16_t tag,
     hdr->byte_size = byte_size;
     hdr->reserved = 0;
     account_objects(&g_live_objects, 1);
+    account_objects(&g_live_bytes, (int64_t)(sizeof(*hdr) + byte_size));
 }
 
 /* Keep the header ABI identical in both builds. On the single owner thread

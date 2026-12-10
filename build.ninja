@@ -355,7 +355,7 @@ rule verify_bootstrap
 arc_unix = packages/ports/arc-unix
 build bootstrap_inputs: phony tools/bootstrap.py tools/stdlib_compat.py tools/fetch-ocaml-compiler-libs.py $
   $builddir/bootstrap/compiler-sources $builddir/bin/occ $builddir/qbe/qbe $
-  $builddir/qbe/libqbe.a $builddir/rt/libocamlrt.a lib/qbe_embed_stub.c $
+  $builddir/qbe/libqbe.a $builddir/rt/libocamlrt.a lib/qbe_embed_stub.c lib/compile_profile_stub.c $
   $arc_unix/unix.ml $arc_unix/unix.mli $arc_unix/unix_stubs.c $
   bootstrap/stubs/compiler_stubs.c runtime/caml/alloc.h runtime/caml/memory.h
 
@@ -368,6 +368,7 @@ build $builddir/bootstrap/verified | $
     $builddir/bootstrap/stage2/stdlib/libocamlstdlib.a.opt $builddir/bootstrap/stage2/stdlib/stdlib.cmi $
     $builddir/bootstrap/stage2/compiler-libs/libocamlcommon.a $builddir/bootstrap/stage2/ocamlcc_objs/bigarray_header.ml $
     $builddir/bootstrap/stage2/compiler_stubs.o $builddir/bootstrap/stage2/qbe_embed_stub.o $
+    $builddir/bootstrap/stage2/compile_profile_stub.o $
     $builddir/bootstrap/stage3/occ $builddir/bootstrap/stage3/stdlib/libocamlstdlib.a: verify_bootstrap | bootstrap_inputs
 build bootstrap: phony $builddir/bootstrap/verified
 
@@ -380,6 +381,7 @@ build $builddir/bootstrap/stage2/ocpkg: build_bootstrap_ocpkg tools/bootstrap-oc
   $builddir/bootstrap/stage2/occ $builddir/bootstrap/stage2/stdlib/libocamlstdlib.a $
   $builddir/bootstrap/stage2/stdlib/libocamlstdlib.a.opt $builddir/bootstrap/stage2/compiler-libs/libocamlcommon.a $
   $builddir/bootstrap/stage2/compiler_stubs.o $builddir/bootstrap/stage2/qbe_embed_stub.o $
+  $builddir/bootstrap/stage2/compile_profile_stub.o $
   $builddir/bootstrap/stage2/ocamlcc_objs/bigarray_header.ml $builddir/qbe/libqbe.a $
   $host/generated/ocpkg_version.ml bootstrap_ocpkg_sources bin/ocpkg_main.ml bin/ocpkg_curl.c lib/digest_stat.c $
   $arc_unix/unix.mli $arc_unix/unix.ml $arc_unix/unix_stubs.c $
