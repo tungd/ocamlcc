@@ -127,6 +127,13 @@ native libcurl and file-stat adapters. `test_ppx_bootstrap` exercises
 binary AST exchange and package preprocessing with these two
 executables.[^bootstrap-ocpkg]
 
+The Ninja-owned package tool build passes `--no-cache`. Ninja tracks the
+input files and a newly built Stage 2 compiler changes all unit cache
+keys. This avoids recomputing the cache fingerprints during that rebuild.
+On December 10, the sequential `bootstrap_ocpkg test_ppx_bootstrap` run
+passed the merged PPX and native Jsont fixtures, including a warm package
+build and source diagnostics.
+
 Both targets reuse current Stage 2 outputs from Ninja. When Ninja needs to
 regenerate those outputs, it runs the full verified bootstrap. The December 3
 run passed both the self-hosted PPX and native Jsont checks. The next

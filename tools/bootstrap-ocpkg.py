@@ -14,8 +14,9 @@ def main(stage: Path, version_source: Path) -> None:
     runtime = ROOT / "runtime"
     curl = subprocess.check_output(["sh", ROOT / "tools/curl-link-flags.sh"], text=True).splitlines()[1::2]
     _, zstd = detect_zstd_flags()
+    # Ninja tracks the inputs. A new Stage 2 compiler invalidates every unit cache key.
     args = [
-        stage / "occ", "build",
+        stage / "occ", "build", "--no-cache",
         "--stdlib-dir", stage / "stdlib", "-I", stage / "compiler-libs",
         "--cflags", "-I" + str(runtime), "--cflags", "-DOCAMLCC_CAML_ALLOC",
     ]
