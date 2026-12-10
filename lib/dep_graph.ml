@@ -7,12 +7,15 @@ module Step = struct
 end
 
 let parse_deps ~parsed ~(kind : [ `Mli | `Ml ]) path =
+  let open Result.Syntax in
   let add parse prepared visit =
-    let ast = match prepared parsed path with
+    let* ast = prepared parsed path in
+    let ast = match ast with
       | Some ast -> ast
       | None -> Frontend.parse_file parse ~filename:path path
     in
-    visit Depend.String.Map.empty ast
+    visit Depend.String.Map.empty ast;
+    Ok ()
   in
   try
     let saved = !Depend.free_structure_names in
@@ -20,9 +23,10 @@ let parse_deps ~parsed ~(kind : [ `Mli | `Ml ]) path =
       ~finally:(fun () -> Depend.free_structure_names := saved)
       (fun () ->
         Depend.free_structure_names := Depend.String.Set.empty;
-        (match kind with
-        | `Mli -> add Parse.interface Ppx.Prepared.interface Depend.add_signature
-        | `Ml -> add Parse.implementation Ppx.Prepared.implementation Depend.add_implementation);
+        let* () = match kind with
+          | `Mli -> add Parse.interface Ppx.Prepared.interface Depend.add_signature
+          | `Ml -> add Parse.implementation Ppx.Prepared.implementation Depend.add_implementation
+        in
         Ok (Depend.String.Set.elements !Depend.free_structure_names))
   with exn ->
     Error (Printf.sprintf "dependency parse failed for %s:\n%s" path (Frontend.error_msg exn))

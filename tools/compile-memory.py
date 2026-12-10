@@ -45,13 +45,12 @@ def copy_files(sources, destination):
         shutil.copy2(source, destination / source.name)
 
 
-def make_package(project):
+def make_package(project, unit_count=24, functions=96):
     sources = project / "src"
     sources.mkdir(parents=True)
     (project / "ocpkg.mod").write_text(
         "module compile_memory\nkind exe\nentry src/main.ml\nsource src\nsnapshot fixture.snap\n")
     (project / "fixture.snap").write_text("schema 1\n")
-    unit_count, functions = 24, 96
     answers = [123] * functions
     for unit in range(unit_count):
         name = f"unit_{unit:02d}"
@@ -70,7 +69,7 @@ def make_package(project):
     (project / "expected.txt").write_text(f"{sum(answers)}\n")
 
 
-def prepare(fixture):
+def prepare(fixture, *, package_units, package_functions):
     manifest = BUILD / "bootstrap/compiler-sources"
     parser = BUILD / "bootstrap/src/compiler-libs/parser.ml"
     resources = (manifest, parser, STAGE2 / "occ", STAGE2 / "stdlib/libocamlstdlib.a.opt",
@@ -85,11 +84,11 @@ def prepare(fixture):
     with tempfile.TemporaryDirectory(prefix=".fixture-", dir=fixture.parent) as staging:
         staged = Path(staging) / "inputs"
         staged.mkdir()
-        freeze_inputs(staged, manifest, parser)
+        freeze_inputs(staged, manifest, parser, package_units, package_functions)
         staged.rename(fixture)
 
 
-def freeze_inputs(fixture, manifest, parser):
+def freeze_inputs(fixture, manifest, parser, package_units, package_functions):
     shutil.copy2(parser, fixture / "parser.ml")
     sources = [ROOT / name for name in manifest.read_text().splitlines()
                if Path(name).parent == Path("lib")]
@@ -101,9 +100,10 @@ def freeze_inputs(fixture, manifest, parser):
         source = STAGE2 / directory if directory == "stdlib" else BUILD / directory
         copy_files([path for pattern in patterns for path in sorted(source.glob(pattern))],
                    fixture / directory)
-    make_package(fixture / "package")
+    make_package(fixture / "package", package_units, package_functions)
     save_json(fixture / "manifest.json", {
         "revision": git("rev-parse", "HEAD"), "platform": platform.platform(),
+        "package_units": package_units, "functions_per_unit": package_functions,
         "files": {str(p.relative_to(fixture)): sha256(p) for p in sorted(fixture.rglob("*")) if p.is_file()},
     })
 
@@ -210,8 +210,9 @@ def measure(case, fixture, bin_dir, output, timeout, profile):
         run_logged([artifact], cwd=cwd, env=env, log=program_log, timeout=timeout)
         if program_log.read_bytes() != (cwd / "expected.txt").read_bytes():
             raise SystemExit(f"Unexpected program output in {program_log}")
+    checkpoint_peak = max((row["peak_rss_bytes"] for row in checkpoints), default=None)
     receipt.update({"peak_rss_bytes": peak, "artifact": str(artifact), "sha256": sha256(artifact),
-                    "checkpoints": checkpoints})
+                    "checkpoint_peak_rss_bytes": checkpoint_peak, "checkpoints": checkpoints})
     save_json(output / "result.json", receipt)
     return receipt
 
@@ -255,6 +256,8 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
     freeze = actions.add_parser("prepare", help="freeze the compiler and package workloads")
     freeze.add_argument("fixture", type=Path)
+    freeze.add_argument("--package-units", type=int, default=24)
+    freeze.add_argument("--package-functions", type=int, default=96)
     bench = actions.add_parser("run", help="run a cold matrix on an existing fixture")
     bench.add_argument("fixture", type=Path)
     bench.add_argument("output", type=Path)
@@ -268,7 +271,9 @@ def main():
     bench.add_argument("--profile", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
     if args.action == "prepare":
-        prepare(args.fixture.resolve())
+        if args.package_units < 1 or args.package_functions < 1:
+            parser.error("package units and functions must be positive")
+        prepare(args.fixture.resolve(), package_units=args.package_units, package_functions=args.package_functions)
     else:
         if args.repeat < 1 or args.timeout < 1:
             parser.error("--repeat and --timeout must be positive")

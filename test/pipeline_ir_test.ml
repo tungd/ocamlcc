@@ -76,9 +76,36 @@ let check_unicode_exports () =
         fn.unicode_validation) output.exports in
       assert (List.mem Anf.Unicode_test validations && List.mem Anf.Unicode_check validations)
 
+let check_prepared_tree_lifetime () =
+  Sys_util.with_temp_dir "pipeline-ppx-" (fun dir ->
+    let path = Filename.concat dir "prepared.ml" in
+    Sys_util.write_file path "let answer = 42\n";
+    let weak = Weak.create 1 in
+    let check prepared =
+      let snapshot () =
+        match Ppx.Prepared.implementation prepared path with
+        | Ok (Some ast) -> Weak.set weak 0 (Some ast)
+        | Ok None -> failwith "missing prepared implementation"
+        | Error message -> failwith message
+      in
+      snapshot ();
+      Gc.full_major ();
+      assert (Weak.get weak 0 = None);
+      Sys.remove path;
+      match Ppx.Prepared.implementation prepared path with
+      | Ok (Some _) -> Ok ()
+      | Ok None -> Error "missing staged implementation"
+      | Error _ as error -> error
+    in
+    let specs = [{ Ppx.prog = "cp"; args = [] }] in
+    match Ppx.Prepared.with_load ~specs ~dump_source:false [path] check with
+    | Ok () -> ()
+    | Error message -> failwith message)
+
 let () =
   check_streamed_ssa ();
   check_unicode_exports ();
+  check_prepared_tree_lifetime ();
   let ok1 =
     check_il "tail_loop_and_entry"
       "external ( + ) : int -> int -> int = \"%addint\"\n\

@@ -841,9 +841,10 @@ let generate_headers ?(parsed = Ppx.Prepared.empty) ~include_dirs ~nopervasives 
             in
             let out_c = Filename.concat work_dir (base ^ "_shim.c") in
             let header_include = Filename.basename out_h in
+            let* ast = Ppx.Prepared.interface parsed filename in
             let* generated =
               generate_file ~include_dirs ~nopervasives ~nostdlib ~header_include
-                ?ast:(Ppx.Prepared.interface parsed filename) ~filename ~modname ()
+                ?ast ~filename ~modname ()
             in
             Sys_util.write_file out_h generated.header;
             Sys_util.write_file out_c generated.shim_c;

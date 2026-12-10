@@ -496,7 +496,7 @@ build $host/test/phi_split_test.cmx | $host/test/phi_split_test.o $host/test/phi
 build $host/test/phi_split_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $host/compile_profile_stub.o $builddir/qbe/libqbe.a $host/test/phi_split_test.cmx | $host/ocamlcc.a
 build test_host_phi_split_test: host_test $host/test/phi_split_test.exe | $builddir/qbe/qbe
   args = $builddir/qbe/qbe
-build $host/test/pipeline_ir_test.cmx | $host/test/pipeline_ir_test.o $host/test/pipeline_ir_test.cmi: host_compile test/pipeline_ir_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
+build $host/test/pipeline_ir_test.cmx | $host/test/pipeline_ir_test.o $host/test/pipeline_ir_test.cmi: host_compile test/pipeline_ir_test.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/ppx.cmi $host/lib/ppx.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/test/pipeline_ir_test.exe: host_link $host/ocamlcc.cmxa $host/qbe_embed_stub.o $host/compile_profile_stub.o $builddir/qbe/libqbe.a $host/test/pipeline_ir_test.cmx | $host/ocamlcc.a
 build test_host_pipeline_ir_test: host_golden_test $host/test/pipeline_ir_test.exe | test/pipeline_ir_test.expected
   expected = test/pipeline_ir_test.expected

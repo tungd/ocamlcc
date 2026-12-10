@@ -316,16 +316,16 @@ let build cfg =
   let target_name = Option.value ~default:"host" cfg.target in
   let kind = infer_kind cfg in
   let ocaml_inputs, c_inputs, obj_inputs = input_groups cfg.inputs in
-  let* parsed = Ppx.Prepared.load ~specs:cfg.ppx ~dump_source:cfg.dump_source ocaml_inputs in
-  let* steps = Dep_graph.plan_build_order ~parsed ocaml_inputs in
-  Compile_profile.mark "<build>" "planned";
-  let run work_dir =
-    if kind = Kind_xcframework || String.lowercase_ascii target_name = "ios-xcframework"
-    then build_xcframework cfg ~parsed ~steps ~c_inputs ~obj_inputs ~work_dir
-    else
-      let* target = resolve_target target_name in
-      build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~target ~kind ~work_dir
-  in
-  match cfg.work_dir with
-  | Some work_dir -> run work_dir
-  | None -> with_temp_dir "ocamlcc_build_" run
+  Ppx.Prepared.with_load ~specs:cfg.ppx ~dump_source:cfg.dump_source ocaml_inputs (fun parsed ->
+    let* steps = Dep_graph.plan_build_order ~parsed ocaml_inputs in
+    Compile_profile.mark "<build>" "planned";
+    let run work_dir =
+      if kind = Kind_xcframework || String.lowercase_ascii target_name = "ios-xcframework"
+      then build_xcframework cfg ~parsed ~steps ~c_inputs ~obj_inputs ~work_dir
+      else
+        let* target = resolve_target target_name in
+        build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~target ~kind ~work_dir
+    in
+    match cfg.work_dir with
+    | Some work_dir -> run work_dir
+    | None -> with_temp_dir "ocamlcc_build_" run)

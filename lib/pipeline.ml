@@ -150,10 +150,12 @@ let compile_prepared_with ~parsed ~kind ?input sink (request : Request.t) =
   let path = Option.value ~default:request.filename input in
   match kind with
   | `Mli ->
-      let+ _ = compile_interface_file ?ast:(Ppx.Prepared.interface parsed path) ?input request in
+      let* ast = Ppx.Prepared.interface parsed path in
+      let+ _ = compile_interface_file ?ast ?input request in
       None
   | `Ml ->
-      let+ output = compile_file_with ?ast:(Ppx.Prepared.implementation parsed path) ?input sink request in
+      let* ast = Ppx.Prepared.implementation parsed path in
+      let+ output = compile_file_with ?ast ?input sink request in
       Some output
 
 let compile_prepared ~parsed ~kind ?input request =

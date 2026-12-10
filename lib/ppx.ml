@@ -135,17 +135,24 @@ let prepare_interface = prepare Syntax.interface
 module Prepared = struct
   module Files = Map.Make (String)
 
-  type t = Syntax.ast Files.t
+  type entry = { artifact : string; magic : string; fingerprint : string Lazy.t }
+  type t = entry Files.t
 
   let empty = Files.empty
 
   type cache = { store : string; hasher : Build_cache.hasher; recipe : (string * string) list }
+  type storage = Temporary of string | Cached of cache
 
-  let load_ast cache (syntax : 'a Syntax.t) ~specs ~filename ~path =
+  let store_ast storage (syntax : 'a Syntax.t) ~specs ~filename ~path =
       let rewrite () = parse_and_rewrite syntax ~specs ~filename ~path in
-      match cache with
-      | None -> rewrite ()
-      | Some { store; hasher; recipe } ->
+      match storage with
+      | Temporary directory ->
+          let* ast = rewrite () in
+          protect filename "PPX staging" (fun () ->
+            let artifact = Filename.temp_file ~temp_dir:directory "rewritten-" ".ast" in
+            write_ast syntax ~filename artifact ast;
+            Ok (artifact, ast))
+      | Cached { store; hasher; recipe } ->
           let* digest = Sha256.file path in
           let key = Build_cache.key
             (["ppx_ast", "1"; "kind", syntax.magic; "source_path", filename;
@@ -153,42 +160,47 @@ module Prepared = struct
           let* artifact = Build_cache.ensure_file ~hasher ~store ~key "rewritten.ast" (fun artifact ->
             let+ ast = rewrite () in
             write_ast syntax ~filename artifact ast) in
-          protect filename "PPX cache" (fun () -> Ok (read_ast syntax artifact))
+          protect filename "PPX cache" (fun () -> Ok (artifact, read_ast syntax artifact))
 
-  let load_files ?(source_path = Fun.id) ?cache ~specs ~dump_source files =
-    if specs = [] && not dump_source then Ok empty
+  let load_files ?(source_path = Fun.id) storage ~specs ~dump_source files =
+    Sys_util.Result_list.fold_left (fun trees filename ->
+      if Files.mem filename trees then Ok trees
+      else
+        let load (type a) (syntax : a Syntax.t) =
+          let+ artifact, ast = store_ast storage syntax ~specs ~filename:(source_path filename) ~path:filename in
+          dump syntax dump_source ast;
+          let fingerprint = lazy (
+            let ast = read_ast syntax artifact in
+            Sha256.(to_hex (string (Marshal.to_string (syntax.pack ast) [])))) in
+          Files.add filename { artifact; magic = syntax.magic; fingerprint } trees
+        in
+        if Filename.check_suffix filename ".mli" then load Syntax.interface
+        else load Syntax.implementation) empty files
+
+  let with_load ?source_path ~specs ~dump_source files use =
+    if specs = [] && not dump_source then use empty
     else
-      Sys_util.Result_list.fold_left (fun trees filename ->
-        if Files.mem filename trees then Ok trees
-        else
-          let load (type a) (syntax : a Syntax.t) =
-            let+ ast = load_ast cache syntax ~specs ~filename:(source_path filename) ~path:filename in
-            dump syntax dump_source ast;
-            Files.add filename (syntax.pack ast) trees
-          in
-          if Filename.check_suffix filename ".mli" then load Syntax.interface
-          else load Syntax.implementation) empty files
-
-  let load ?source_path ~specs ~dump_source files =
-    load_files ?source_path ~specs ~dump_source files
+      Sys_util.io_result (fun () ->
+        Sys_util.with_temp_dir "occ-prepared-" (fun directory ->
+          let* trees = load_files ?source_path (Temporary directory) ~specs ~dump_source files in
+          use trees))
 
   let load_cached ?source_path ~store ~hasher ~driver_digest spec files =
     let recipe = ["driver", Sha256.to_hex driver_digest; "cwd", Sys.getcwd ()]
       @ List.map (fun arg -> "arg", arg) spec.args in
-    load_files ?source_path ~cache:{ store; hasher; recipe } ~specs:[spec] ~dump_source:false files
+    load_files ?source_path (Cached { store; hasher; recipe }) ~specs:[spec] ~dump_source:false files
 
-  let implementation trees filename =
+  let find (syntax : 'a Syntax.t) trees filename =
     match Files.find_opt filename trees with
-    | Some (Syntax.Implementation ast) -> Some ast
-    | _ -> None
+    | Some { artifact; magic; _ } when magic = syntax.magic ->
+        protect filename "prepared PPX" (fun () -> Ok (Some (read_ast syntax artifact)))
+    | _ -> Ok None
 
-  let interface trees filename =
-    match Files.find_opt filename trees with
-    | Some (Syntax.Interface ast) -> Some ast
-    | _ -> None
+  let implementation = find Syntax.implementation
+  let interface = find Syntax.interface
 
   let cache_fields trees filename =
     match Files.find_opt filename trees with
     | None -> []
-    | Some ast -> ["rewritten_ast", Sha256.(to_hex (string (Marshal.to_string ast [])))]
+    | Some { fingerprint; _ } -> ["rewritten_ast", Lazy.force fingerprint]
 end

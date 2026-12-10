@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-10 (codex/1) — Scoped prepared PPX snapshots to disk and decoded them on demand. [Paired runs](/concepts/compile-memory.md#prepared-ppx-snapshots) showed peak RSS reductions of 14,303,232 bytes on host and 79,675,392 bytes on Stage 2 for the identity-PPX compiler build. The retained-tree regression and host PPX integration tests passed.
+
 - 2026-12-10 (codex/1) — Shortened frontend and IR lifetimes before code generation. The Stage 2 parser peak fell by 39,567,360 bytes. The same paired run recorded a 32,440,320-byte increase for Stage 2 `multi-occ`, with identical SSA and assembly. The [lifetime measurements](/concepts/compile-memory.md#frontend-and-ir-lifetimes) contain all eight comparisons.
 
 - 2026-12-10 (codex/1) — Grouped QBE function allocations in arenas and released parser and interning storage between embedded calls. [Paired measurements](/concepts/compile-memory.md#qbe-function-arenas) showed compiler-library peak RSS reductions of 125,763,584 bytes on host and 135,528,448 bytes on Stage 2. Assembly output and embedded error recovery passed targeted verification.

@@ -33,6 +33,10 @@ fixture manifest fingerprint, commands, logs, and individual measurements.[^runn
 identity PPX to measure prepared AST retention. `--host-bin`, `--stage2-bin`,
 and `--qbe` select saved executable copies for repeat comparisons.[^runner]
 
+`prepare --package-units N --package-functions M FIXTURE` freezes a package
+with a different number of units or exports. Use one fixture for the entire
+comparison so the input bytes stay fixed.[^runner]
+
 # Reproduce a comparison
 
 Build and measure each candidate sequentially on the same machine. Keep the
@@ -50,6 +54,10 @@ python3 tools/compile-memory.py run build/compile-memory/fixture build/compile-m
 cold runs by default. `result.json` holds individual data. The peak comes
 from `/usr/bin/time -l` on macOS and `/usr/bin/time -v` on Linux. Use the same
 profiling setting on both sides of a comparison.[^runner]
+
+`checkpoint_peak_rss_bytes` is the largest `ru_maxrss` from the compiler's
+own checkpoints. It can differ from the timed command's RSS when a build
+runs QBE, an assembler, or a linker in a child process.[^runner]
 
 `OCC_MEMORY_PROFILE=1` adds checkpoints to standard error with current RSS,
 process `ru_maxrss`, and monotonic time at parse, typing, Lambda, ANF, ARC,
@@ -182,6 +190,30 @@ The Stage 2 parser ARC checkpoint held 151,317,353 live ARC bytes versus
 158,715,084 before. Its code generation checkpoint held 3,455 active
 slabs versus 3,567 before. Paired parser SSA and the multi-unit SSA and
 assembly matched, as did the package export facts and executable output.
+
+# Prepared PPX snapshots
+
+The driver now keeps artifact paths and lazy fingerprints. Dependency
+scanning, typechecking, and header generation each decode the prepared
+snapshot when needed. The paired records are in `build/compile-memory/ppx/`,
+against the lifetime run above.
+
+| Toolchain | Workload | Before RSS (bytes) | After RSS (bytes) | RSS change (bytes) | Before (s) | After (s) |
+|---|---|---:|---:|---:|---:|---:|
+| Host | `single-occ` | 209,043,456 | 208,683,008 | −360,448 | 2.447982 | 5.501312 |
+| Host | `multi-occ` | 205,111,296 | 220,364,800 | +15,253,504 | 39.397656 | 47.384008 |
+| Host | `multi-ocpkg` | 68,747,264 | 68,993,024 | +245,760 | 5.909147 | 6.586419 |
+| Host | `multi-occ-ppx` | 243,843,072 | 229,539,840 | −14,303,232 | 42.199323 | 40.431108 |
+| Stage 2 | `single-occ` | 283,951,104 | 283,934,720 | −16,384 | 14.756836 | 11.933017 |
+| Stage 2 | `multi-occ` | 253,427,712 | 220,020,736 | −33,406,976 | 54.241023 | 41.720139 |
+| Stage 2 | `multi-ocpkg` | 67,616,768 | 69,091,328 | +1,474,560 | 103.888097 | 64.840822 |
+| Stage 2 | `multi-occ-ppx` | 385,564,672 | 305,889,280 | −79,675,392 | 59.162556 | 42.306026 |
+
+Stage 2 live ARC bytes at the identity-PPX planning checkpoint fell from
+30,902,747 to 408,292. The host lifetime test confirms a decoded tree can
+be collected and the same snapshot reopened. Compiler-library SSA and
+assembly matched in all four comparisons. The native PPX and package PPX
+tests passed.
 
 [^runner]: The runner freezes inputs, captures tool identities, and saves cold build receipts.
 [^checkpoints]: The compiler stub reads monotonic time and OS and runtime counters without collecting.

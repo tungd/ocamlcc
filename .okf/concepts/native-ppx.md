@@ -6,7 +6,7 @@ tags: [ppx, compiler, ocpkg, jsont]
 status: stable
 generated:
   by: codex/1
-  at: 2026-11-30T04:12:26Z
+  at: 2026-12-10T09:43:43Z
 sources:
   - id: protocol
     resource: ../lib/ppx.ml
@@ -36,8 +36,11 @@ the marshalled source filename and tree. Each source kind owns its parser,
 printer, and PPX context functions. The compiler runs the commands
 in order in a private temporary directory and preserves the source
 positions in the tree. Dependency scanning, typechecking, and header
-generation share the prepared tree, so newly introduced module references
-enter the build graph and each source is rewritten once.[^protocol]
+generation open the same prepared snapshot on demand, so newly introduced
+module references enter the build graph and each source is rewritten once.
+The driver holds temporary snapshots for the build's scope. The in-memory
+index keeps artifact paths and lazy fingerprints, allowing each decoded
+tree to be released after its consumer finishes.[^protocol]
 
 # Package manifests
 
