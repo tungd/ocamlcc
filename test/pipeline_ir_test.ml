@@ -61,8 +61,24 @@ let check_streamed_ssa () =
     assert (Result.is_error (Pipeline.compile_file_to ~output request));
     assert (Sys_util.read_file ssa = "existing output"))
 
+let check_unicode_exports () =
+  let request =
+    { (Pipeline.Request.create ~filename:"uchar.ml" ~modname:"Stdlib__Uchar") with
+      export_policy = Collect }
+  in
+  match Pipeline.compile_source request {|
+    let is_valid i = (0 <= i && i <= 0xD7FF) || (0xE000 <= i && i <= 0x10FFFF)
+    let of_int i = if is_valid i then i else invalid_arg "not a Unicode scalar value"
+  |} with
+  | Error message -> failwith message
+  | Ok output ->
+      let validations = List.filter_map (fun (_, (fn : Anf.imported_function)) ->
+        fn.unicode_validation) output.exports in
+      assert (List.mem Anf.Unicode_test validations && List.mem Anf.Unicode_check validations)
+
 let () =
   check_streamed_ssa ();
+  check_unicode_exports ();
   let ok1 =
     check_il "tail_loop_and_entry"
       "external ( + ) : int -> int -> int = \"%addint\"\n\

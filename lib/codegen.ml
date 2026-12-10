@@ -46,11 +46,13 @@ let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry =
     ?(optimize = true) ?(debug_info = false)
     ?(unicode_validation = fun _ -> None) ~exported ~effects ~inline_leaf ~borrowed
     (program : Anf.program) =
-  let mod_sym = sanitize (Ident.name program.Anf.module_ident) in
+  let { Anf.module_ident; code; locs; inline_initializers; inline_bodies; _ } = program in
+  let unit_name = Ident.name module_ident in
+  let mod_sym = sanitize unit_name in
   let may_suspend id = let yields, _, _ = effects id in yields in
-  let locs = if debug_info then program.Anf.locs else Ident.Map.empty in
+  let locs = if debug_info then locs else Ident.Map.empty in
   let b = create ~target ~inline_single_thread_rc ~may_suspend ~optimize ~locs mod_sym in
-  let defs = Codegen_analysis.collect_pure_defs program.code in
+  let defs = Codegen_analysis.collect_pure_defs code in
   List.iter (fun (id, (lf : Anf.lfunction)) ->
     ignore (declare_local b id ~arity:(List.length lf.params) ~has_closure:false)) defs;
   let def_idents = List.map fst defs in
@@ -83,7 +85,7 @@ let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry =
     sccs;
   let global_sym = "ocamlcc_global_" ^ mod_sym in
   let init_sym = "ocamlcc_init_" ^ mod_sym in
-  let deps = Codegen_analysis.collect_globals mod_sym program.code in
+  let deps = Codegen_analysis.collect_globals mod_sym code in
   add_data b { name = global_sym;
       export = true;
       align = Some 8;
@@ -101,7 +103,7 @@ let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry =
   List.iter
     (fun dep ->
       let init = Option.value ~default:("ocamlcc_init_" ^ dep)
-        (List.assoc_opt dep program.inline_initializers) in
+        (List.assoc_opt dep inline_initializers) in
       emit b (Call_void { fn = Global init; args = [] });
       let ex = emit_call b "depex" Long { fn = Global "ocamlcc_get_exn"; args = [] } in
       let has_ex = emit_cmp b "dephasex" Ne Long ex (Int 0L) in
@@ -116,8 +118,7 @@ let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry =
       close_ret b None;
       start_block b ldep_ok)
     deps;
-  let mod_val = Codegen_expr.compile_aexpr Codegen_fn.hooks b false program.code in
-  let unit_name = Ident.name program.module_ident in
+  let mod_val = Codegen_expr.compile_aexpr Codegen_fn.hooks b false code in
   let exports = List.filter_map (fun (path, id) ->
     match emitted_function b id with
     | None -> None
@@ -128,7 +129,7 @@ let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry =
         in
         let yields, returns_immediate, raises = effects id in
         let inline_leaf = inline_leaf id in
-        let inline_lambda = Ident.Map.find_opt id program.inline_bodies in
+        let inline_lambda = Ident.Map.find_opt id inline_bodies in
         let borrowed_entry = Option.bind (borrowed id) (fun (worker, flags) ->
           match emitted_function b worker with
           | Some (symbol, false, worker_arity) when arity = worker_arity -> Some (symbol, flags)

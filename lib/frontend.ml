@@ -147,11 +147,14 @@ let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?
             output_prefix
         in
         let unit_info = Unit_info.make ~source_file Impl prefix in
-        let impl = Typemod.type_implementation unit_info env parsetree in
-        Compile_profile.mark modname "typed";
-        let program =
-          Translmod.transl_implementation modname
-            (impl.Typedtree.structure, impl.Typedtree.coercion)
+        let program, nonsuspending_externals =
+          let impl = Typemod.type_implementation unit_info env parsetree in
+          Compile_profile.mark modname "typed";
+          let program =
+            Translmod.transl_implementation modname
+              (impl.Typedtree.structure, impl.Typedtree.coercion)
+          in
+          program, nonsuspending_externals impl.structure
         in
         Compile_profile.mark modname "lambda";
         let find_cmi name =
@@ -174,8 +177,7 @@ let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?
                    Option.map (fun path -> name, path) (find_cmi name))
           else []
         in
-        Ok { Implementation.lambda = program; cmis; interface;
-             nonsuspending_externals = nonsuspending_externals impl.structure }))
+        Ok { Implementation.lambda = program; cmis; interface; nonsuspending_externals }))
   with exn -> Error { msg = error_msg exn }
 
 let compile_implementation ?ast ?include_dirs ?hidden_include_dirs ?output_prefix ?emit_cmi ?nopervasives

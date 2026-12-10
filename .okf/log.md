@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-10 (codex/1) — Shortened frontend and IR lifetimes before code generation. The Stage 2 parser peak fell by 39,567,360 bytes. The same paired run recorded a 32,440,320-byte increase for Stage 2 `multi-occ`, with identical SSA and assembly. The [lifetime measurements](/concepts/compile-memory.md#frontend-and-ir-lifetimes) contain all eight comparisons.
+
 - 2026-12-10 (codex/1) — Grouped QBE function allocations in arenas and released parser and interning storage between embedded calls. [Paired measurements](/concepts/compile-memory.md#qbe-function-arenas) showed compiler-library peak RSS reductions of 125,763,584 bytes on host and 135,528,448 bytes on Stage 2. Assembly output and embedded error recovery passed targeted verification.
 
 - 2026-12-10 (codex/1) — Streamed production QBE SSA and recorded the paired [emission measurements](/concepts/compile-memory.md#streaming-ssa-emission). Host parser peak RSS fell by 85,999,616 bytes, and Stage 2 compiler-library peak RSS fell by 6,012,928 bytes. All measured parser SSA and compiler-library SSA and assembly outputs matched byte for byte.

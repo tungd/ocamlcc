@@ -104,7 +104,10 @@ symbols use the MD5 of the unstamped SSA stream followed by its export
 rows, computed through a temporary file before writing the final SSA.[^lib-pipeline]
 The pipeline re-exports both declarations from `Pipeline_types`.
 The export policy chooses ordinary code generation, in-process export
-collection, or sealed link symbols for separately built objects. When
+collection, or sealed link symbols for separately built objects. Export
+leaf and Unicode validation facts are computed before ARC transformation.
+Code generation receives the post-ARC program and extracts the fields
+needed for emission. When
 `debug_info` is enabled, `Anf.lower` records module-local `Location.t`
 `(line, col)` pairs in `Anf_ir.program.locs` and codegen emits QBE `dbgfile`
 and `dbgloc` instructions (lowered by vendored QBE to DWARF `.file`/`.loc`

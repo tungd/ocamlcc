@@ -160,5 +160,28 @@ QBE recovery test reproduced a crash after a malformed function before
 the reset change and passed after it. Targeted long-branch, cold-layout,
 and signed-division tests passed.
 
+# Frontend and IR lifetimes
+
+The frontend extracts the typed metadata inside the translation scope.
+The pipeline prepares export facts before ARC transformation, and the
+code generator takes only the ANF fields it consumes. The paired records
+are in `build/compile-memory/lifetime/`, against the QBE-arena run above.
+
+| Toolchain | Workload | Before RSS (bytes) | After RSS (bytes) | RSS change (bytes) | Before (s) | After (s) |
+|---|---|---:|---:|---:|---:|---:|
+| Host | `single-occ` | 212,271,104 | 209,043,456 | −3,227,648 | 2.449398 | 2.447982 |
+| Host | `multi-occ` | 204,242,944 | 205,111,296 | +868,352 | 36.764804 | 39.397656 |
+| Host | `multi-ocpkg` | 69,173,248 | 68,747,264 | −425,984 | 5.372153 | 5.909147 |
+| Host | `multi-occ-ppx` | 219,496,448 | 243,843,072 | +24,346,624 | 39.409160 | 42.199323 |
+| Stage 2 | `single-occ` | 323,518,464 | 283,951,104 | −39,567,360 | 11.757263 | 14.756836 |
+| Stage 2 | `multi-occ` | 220,987,392 | 253,427,712 | +32,440,320 | 43.595864 | 54.241023 |
+| Stage 2 | `multi-ocpkg` | 69,320,704 | 67,616,768 | −1,703,936 | 79.884883 | 103.888097 |
+| Stage 2 | `multi-occ-ppx` | 359,972,864 | 385,564,672 | +25,591,808 | 51.839478 | 59.162556 |
+
+The Stage 2 parser ARC checkpoint held 151,317,353 live ARC bytes versus
+158,715,084 before. Its code generation checkpoint held 3,455 active
+slabs versus 3,567 before. Paired parser SSA and the multi-unit SSA and
+assembly matched, as did the package export facts and executable output.
+
 [^runner]: The runner freezes inputs, captures tool identities, and saves cold build receipts.
 [^checkpoints]: The compiler stub reads monotonic time and OS and runtime counters without collecting.
