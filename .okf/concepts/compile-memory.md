@@ -28,6 +28,9 @@ Each workload runs with both host OCaml and Stage 2 ARC binaries. The fixture
 captures source files, compiler-libs interfaces, and common link inputs once.
 Each run directory contains the exact executable copies and fingerprints, the
 fixture manifest fingerprint, commands, logs, and individual measurements.[^runner]
+The benchmark checks the full fixture inventory and its file hashes before
+building. It selects the staged runtime, stdlib, and QBE and gives each
+package run a fresh cache.[^runner]
 
 `--workload multi-occ-ppx` runs the compiler-library workload through an
 identity PPX to measure prepared AST retention. `--host-bin`, `--stage2-bin`,
@@ -297,6 +300,86 @@ arena would require tracking and promoting these escapes while preserving
 addresses used by ARC and C callers. The implemented lifetime boundaries
 use prepared snapshots, decoded summaries scoped to one unit, and explicit
 collection, which preserve those addresses.
+
+The 57-unit package fixture has 56 dependent units with 160 functions each,
+plus an executable entry point. It makes the compiler's own memory growth
+visible alongside the timed command, which also invokes native tools. This
+comparison includes all changes through the ARC slice.
+
+| Toolchain | Baseline command peak (bytes) | ARC slice command peak (bytes) | Baseline process peak (bytes) | ARC slice process peak (bytes) | Baseline (s) | ARC slice (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| Host | 91,914,240 | 92,487,680 | 43,925,504 | 38,289,408 | 18.709798 | 18.524054 |
+| Stage 2 | 152,240,128 | 92,061,696 | 152,240,128 | 48,529,408 | 101.679118 | 96.238466 |
+
+The last Stage 2 checkpoint recorded 4,144,556 live ARC bytes, 172 slabs,
+and 43 cycle roots. The baseline's last checkpoint had 91,985,347 live
+bytes, 1,568 slabs, and 2,200,245 roots. Both package executables produced
+the expected output. All 57 summaries per toolchain matched after checking
+each summary's CMI digest against its own interface. The records are in
+`build/compile-memory/before-large-package/` and `build/compile-memory/arc-large-package/`.
+
+# Final measurements
+
+One cold run per case on macOS ARM64. The final run used the host binaries
+from the test build and the verified Stage 2 binaries from Ninja. The ARC
+slice is included to show the change from the final QBE page-backed arenas
+in the full compiler. All columns use the same fixture and profiling setting.
+
+| Toolchain | Workload | Baseline RSS (bytes) | ARC slice RSS (bytes) | Final RSS (bytes) | Baseline (s) | ARC slice (s) | Final (s) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Host | `single-occ` | 298,418,176 | 208,502,784 | 208,388,096 | 2.636416 | 2.082678 | 2.433014 |
+| Host | `multi-occ` | 356,909,056 | 191,873,024 | 173,195,264 | 39.470178 | 35.218426 | 37.838867 |
+| Host | `multi-ocpkg` | 68,304,896 | 68,812,800 | 67,846,144 | 6.028218 | 5.706062 | 6.014181 |
+| Host | `multi-occ-ppx` | 390,037,504 | 252,116,992 | 186,302,464 | 43.067331 | 36.220774 | 36.187104 |
+| Stage 2 | `single-occ` | 323,321,856 | 284,016,640 | 283,967,488 | 14.116014 | 10.984971 | 11.295168 |
+| Stage 2 | `multi-occ` | 362,528,768 | 305,070,080 | 184,565,760 | 47.000606 | 42.135921 | 43.845603 |
+| Stage 2 | `multi-ocpkg` | 69,304,320 | 68,878,336 | 68,845,568 | 92.913745 | 65.599716 | 65.521359 |
+| Stage 2 | `multi-occ-ppx` | 460,554,240 | 283,115,520 | 184,565,760 | 58.840618 | 42.883744 | 43.148443 |
+
+The final Stage 2 compiler-library runs peaked during embedded QBE assembly
+of `Embedded_c`. Their collection checkpoints recorded zero local magazine
+slots. The last Stage 2 small-package checkpoint recorded 1,703,732 live ARC
+bytes, 93 active slabs, and 43 cycle roots. The small-package process peaks
+fell from 34,291,712 to 28,147,712 bytes on host and from 60,178,432 to
+36,175,872 bytes on Stage 2. The timed commands, which also run native
+tools, measured the peaks listed in the table.
+
+## Final 57-unit package measurements
+
+| Toolchain | Baseline command peak (bytes) | Final command peak (bytes) | Baseline process peak (bytes) | Final process peak (bytes) | Baseline (s) | Final (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| Host | 91,914,240 | 92,487,680 | 43,925,504 | 38,305,792 | 18.709798 | 17.868228 |
+| Stage 2 | 152,240,128 | 92,864,512 | 152,240,128 | 47,415,296 | 101.679118 | 96.629491 |
+
+The final Stage 2 package's last checkpoint recorded 4,144,560 live ARC
+bytes, 172 active slabs, 132 locally cached slots, and 43 cycle roots.
+The full command measurement includes native assembly and linking.
+The raw results and fixture and executable identities are in
+`build/compile-memory/{before,final,before-large-package,final-large-package}/`.
+
+# Verification
+
+`ninja -j1 test_host test asan_test` exited 0 in 504.440532 seconds.
+The Linux-only freestanding check skipped on macOS.
+
+`ninja -j1 bootstrap` exited 0 in 523.902199 seconds. Stage 2 and Stage 3
+matched across all 480 SSA and assembly files. The Stage 2 examples,
+bindgen, and ASan/UBSan checks passed. The packaged Mach-O executables
+differed only in the UUID, ad hoc code signature, and four debug-map
+object paths and their timestamps.
+
+`ninja -j1 bootstrap_ocpkg test_ppx_bootstrap` exited 0 in 558.016585 seconds.
+The rebuilt package tool passed merged PPX argument and source invalidation,
+Jsont deriving, warm-cache reuse, and source diagnostics. Command logs and
+exit receipts are in `build/compile-memory/final-checks/`.
+
+The four compiler-library runs produced byte-identical SSA and assembly
+between the ARC slice and the final run. Against the original baseline,
+parser SSA still matched byte for byte, and the compiler-library SSA
+changes consisted of adjacent ARC retains moving within their group. The
+same values and heap guards appeared in each group. Both final package
+fixtures returned the baseline output and matched the baseline export
+facts after checking each summary's CMI digest against its own interface.
 
 [^runner]: The runner freezes inputs, captures tool identities, and saves cold build receipts.
 [^checkpoints]: The compiler stub reads monotonic time and OS and runtime counters without collecting.

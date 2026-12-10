@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-10 (codex/1) — Recorded the [final compile-memory comparison](/concepts/compile-memory.md#final-measurements). Compiler-library peak RSS fell from 356,909,056 to 173,195,264 bytes on host and from 362,528,768 to 184,565,760 bytes on Stage 2. The 57-unit Stage 2 package command fell from 152,240,128 to 92,864,512 bytes, and its compiler process peaked at 47,415,296 bytes. The serial host, runtime and sanitizer suites passed. Bootstrap matched all 480 Stage 2 and Stage 3 SSA and assembly files. The rebuilt Stage 2 `ocpkg` passed both PPX suites after the Ninja-owned rebuild was changed to skip redundant cache hashing.
+
 - 2026-12-10 (codex/1) — Backed QBE function arenas with anonymous mappings on macOS and Linux. The [standalone QBE comparison](/concepts/compile-memory.md#returning-arena-pages-to-the-os) reduced peak RSS by 55,443,456 bytes and reduced resident memory after the final call to 3,735,552 bytes. The parser assembly matched byte for byte.
 
 - 2026-12-10 (codex/1) — Drained magazines during explicit ARC collection, released oversized root buffers, and collected between serial package units. The [runtime comparison](/concepts/compile-memory.md#arc-collection-at-unit-boundaries) recorded zero magazine slots at every Stage 2 `multi-occ` collection checkpoint and a 22,151,168-byte reduction in the package compiler's own checkpoint peak. Runtime, cycle, and FFI tests passed.
