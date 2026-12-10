@@ -1,7 +1,8 @@
 (** Direct-call facts for separately linked units. *)
 
-(** Give externally consumed entries implementation-specific link symbols. *)
-val seal : ?dbgfile:string -> Qbe_il.module_ -> Anf.exports -> string * Anf.exports
+val seal : ?dbgfile:string -> Qbe_il.module_ -> Anf.exports ->
+  Qbe_il.module_ * (string -> string) * Anf.exports
+(** Compute the SSA aliases, renaming, and metadata for implementation-specific link symbols. *)
 
 val write_unit : prefix:string -> Anf.exports -> unit
 val write_archive : archive:string -> units:string list -> unit

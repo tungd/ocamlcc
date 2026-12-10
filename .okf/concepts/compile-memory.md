@@ -6,7 +6,7 @@ tags: [compiler, performance, memory, bootstrap]
 status: draft
 generated:
   by: codex/1
-  at: 2026-12-10T08:22:00Z
+  at: 2026-12-10T09:08:30Z
 sources:
   - id: runner
     resource: ../tools/compile-memory.py
@@ -96,6 +96,37 @@ For `Embedded_c` in `multi-occ`, RSS increased by 139,935,744 bytes on
 host and 143,343,616 bytes on Stage 2 between the SSA and embedded QBE
 assembly checkpoints. Stage 2's active slab count stayed constant
 through that interval.
+
+# Streaming SSA emission
+
+The production pipeline writes QBE data and function text directly to its
+output channel. Sealed summaries compute the implementation digest through
+a temporary file so both the digest input and final SSA can be streamed.
+`build/compile-memory/stream-final/` records the paired runs on the same
+fixture, with one cold run per row. The Stage 2 tools were rebuilt with
+the same Stage 1 compiler and the baseline's stdlib and compiler-libs.
+
+| Toolchain | Workload | Before RSS (bytes) | After RSS (bytes) | RSS change (bytes) | Before (s) | After (s) |
+|---|---|---:|---:|---:|---:|---:|
+| Host | `single-occ` | 298,418,176 | 212,418,560 | −85,999,616 | 2.636416 | 2.583112 |
+| Host | `multi-occ` | 356,909,056 | 330,006,528 | −26,902,528 | 39.470178 | 38.703954 |
+| Host | `multi-ocpkg` | 68,304,896 | 68,567,040 | +262,144 | 6.028218 | 5.874464 |
+| Host | `multi-occ-ppx` | 390,037,504 | 364,150,784 | −25,886,720 | 43.067331 | 42.384274 |
+| Stage 2 | `single-occ` | 323,321,856 | 323,387,392 | +65,536 | 14.116014 | 15.028996 |
+| Stage 2 | `multi-occ` | 362,528,768 | 356,515,840 | −6,012,928 | 47.000606 | 54.728010 |
+| Stage 2 | `multi-ocpkg` | 69,304,320 | 68,632,576 | −671,744 | 92.913745 | 89.571412 |
+| Stage 2 | `multi-occ-ppx` | 460,554,240 | 456,572,928 | −3,981,312 | 58.840618 | 68.386583 |
+
+The parser SSA matched byte for byte on both toolchains. The four
+compiler-library comparisons each matched all 110 SSA and assembly files.
+Both package executables printed the fixture's expected result. All 25
+export summaries per toolchain matched in symbol stamps and export facts,
+and each summary's CMI digest matched its own interface file.
+
+Stage 2 parser RSS at the SSA checkpoint fell from 255,950,848 to
+237,469,696 bytes, with the process high-water mark occurring earlier in
+code generation. The focused host tests also passed for sealed output and
+errors before emission.
 
 [^runner]: The runner freezes inputs, captures tool identities, and saves cold build receipts.
 [^checkpoints]: The compiler stub reads monotonic time and OS and runtime counters without collecting.

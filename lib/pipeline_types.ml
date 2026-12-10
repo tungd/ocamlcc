@@ -34,9 +34,15 @@ module Request = struct
 end
 
 module Output = struct
-  type t = {
-    ssa : string;
+  type 'ssa artifact = {
+    ssa : 'ssa;
     interface : string option;
     exports : Anf.exports;
   }
+
+  type t = string artifact
+end
+
+module Destination = struct
+  type t = File of string | Stdout
 end

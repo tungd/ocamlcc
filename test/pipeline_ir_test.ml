@@ -35,7 +35,34 @@ let check_il name ?emit_entry src needles =
         false
       end
 
+let check_streamed_ssa () =
+  let expect = function Ok value -> value | Error message -> failwith message in
+  Sys_util.with_temp_dir "pipeline-ssa-" (fun dir ->
+    let filename = Filename.concat dir "streamed.ml" in
+    let ssa = Filename.concat dir "streamed.ssa" in
+    let output = Pipeline.Destination.File ssa in
+    let request =
+      { (Pipeline.Request.create ~filename ~modname:"Streamed") with
+        debug_info = true; export_policy = Seal }
+    in
+    Sys_util.write_file filename "let f (n : int) = n + 4\nlet s = \"hello\"\n";
+    let expected = expect (Pipeline.compile_file request) in
+    let written = expect (Pipeline.compile_file_to ~output request) in
+    assert (written.exports = expected.exports);
+    assert (expected.exports <> []);
+    List.iter (fun (_, (exported : Anf.imported_function)) ->
+      assert (has_substr ~sub:("$" ^ exported.symbol ^ "(") expected.ssa)) expected.exports;
+    assert (Sys_util.read_file ssa = expected.ssa);
+    Sys_util.write_file ssa "existing output";
+    let before_emit _ = raise (Sys_error "cannot publish exports") in
+    assert (Pipeline.compile_file_to ~before_emit ~output request = Error "cannot publish exports");
+    assert (Sys_util.read_file ssa = "existing output");
+    Sys_util.write_file filename "let f =";
+    assert (Result.is_error (Pipeline.compile_file_to ~output request));
+    assert (Sys_util.read_file ssa = "existing output"))
+
 let () =
+  check_streamed_ssa ();
   let ok1 =
     check_il "tail_loop_and_entry"
       "external ( + ) : int -> int -> int = \"%addint\"\n\

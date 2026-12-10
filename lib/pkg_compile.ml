@@ -191,13 +191,13 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
           export_policy = Seal; summaries; imports }
       in
       if tools.verbose then Printf.eprintf "compile %s\n%!" request.filename;
-      let* output = Pipeline.compile_prepared ~parsed ~kind:step.kind ~input:step.path request in
+      let ssa = prefix ^ ".ssa" in
+      let* output = Pipeline.compile_prepared_to ~parsed ~kind:step.kind ~input:step.path
+          ~output:(File ssa) request in
       match output with
       | None -> Ok ()
       | Some output ->
-          let ssa = prefix ^ ".ssa" in
           let obj = prefix ^ ".o" in
-          write_file ssa output.ssa;
           let* () = Pkg_toolchain.assemble tools ssa obj in
           Sys.remove ssa;
           Pipeline.copy_interface ~prefix output;

@@ -138,10 +138,10 @@ let parse_opts args =
 
 let resolve_debug_info opts = Build_mode.debug_info opts.driver.mode opts.debug_info
 
-let write_out out ssa =
+let write_out out text =
   match out with
-  | Some path -> Sys_util.write_file path ssa
-  | None -> print_string ssa
+  | Some path -> Sys_util.write_file path text
+  | None -> print_string text
 
 let single_input opts =
   match opts.driver.inputs with
@@ -209,13 +209,16 @@ let compile opts =
         emit_entry = not opts.is_mod }
     in
     let* ast = prepare_impl opts file in
-    let* { Pipeline.Output.ssa; exports; _ } = Pipeline.compile_file ?ast request in
-    with_output_error (fun () ->
-      if opts.emit_opt then begin
+    let output : Pipeline.Destination.t = match opts.driver.output with
+      | Some path -> File path
+      | None -> Stdout
+    in
+    let before_emit exports =
+      if opts.emit_opt then
         let prefix = Option.value ~default:(Filename.remove_extension file) output_prefix in
         Export_summary.write_unit ~prefix exports
-      end;
-      write_out opts.driver.output ssa))
+    in
+    let+ _ = Pipeline.compile_file_to ?ast ~before_emit ~output request in ())
 
 let compile_embedded opts =
   let run () =

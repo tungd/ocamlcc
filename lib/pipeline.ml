@@ -5,6 +5,37 @@ let module_name_of_file filename =
 
 include Pipeline_types
 
+type _ sink =
+  | Memory : string sink
+  | Stream : Destination.t * (Anf.exports -> unit) -> unit sink
+
+let render : type ssa. ssa sink -> ?dbgfile:string -> Request.export_policy ->
+    Qbe_il.module_ -> Anf.exports -> ssa * Anf.exports =
+  fun sink ?dbgfile policy il exports ->
+    let il, name, exports = match policy with
+      | Request.Seal -> Export_summary.seal ?dbgfile il exports
+      | Collect | Omit -> il, Fun.id, exports
+    in
+    let emit write il = Qbe_il.emit_module ?dbgfile ~name write il in
+    match sink with
+    | Memory ->
+        let buffer = Buffer.create 4096 in
+        emit (Buffer.add_string buffer) il;
+        Buffer.contents buffer, exports
+    | Stream (destination, before_emit) ->
+        before_emit exports;
+        (match destination with
+        | Stdout -> emit (output_string stdout) il
+        | File path ->
+            let channel = open_out_bin path in
+            try
+              emit (output_string channel) il;
+              close_out channel
+            with exn ->
+              close_out_noerr channel;
+              raise exn);
+        (), exports
+
 let lower_source ?ast ?input ?resolve_imports ?(int_bits = 63) (request : Request.t) source =
   let open Sys_util.Result_syntax in
   let { Request.filename; modname; include_dirs; hidden_include_dirs; stdlib_dir; output_prefix;
@@ -35,7 +66,7 @@ let lower_source ?ast ?input ?resolve_imports ?(int_bits = 63) (request : Reques
   Compile_profile.mark modname "anf";
   Ok (implementation, anf, exported)
 
-let compile_source_with_input ?ast ?input (request : Request.t) source =
+let compile_source_with_input ?ast ?input sink (request : Request.t) source =
   let open Sys_util.Result_syntax in
   let { Request.filename; modname; emit_entry; inline_single_thread_rc; target;
         mode; debug_info; export_policy; _ } = request in
@@ -62,15 +93,11 @@ let compile_source_with_input ?ast ?input (request : Request.t) source =
   in
   Compile_profile.mark modname "codegen";
   let dbgfile = if debug_info then Some filename else None in
-  let ssa, exports =
-    match export_policy with
-    | Seal -> Export_summary.seal ?dbgfile il exports
-    | Collect | Omit -> Qbe_il.to_string ?dbgfile il, exports
-  in
+  let ssa, exports = render sink ?dbgfile export_policy il exports in
   Compile_profile.mark modname "ssa";
   Ok { Output.ssa; interface; exports }
 
-let compile_source ?ast request source = compile_source_with_input ?ast request source
+let compile_source ?ast request source = compile_source_with_input ?ast Memory request source
 
 let read_source ~ast ?input filename =
   if Option.is_some ast then Ok ""
@@ -78,10 +105,15 @@ let read_source ~ast ?input filename =
     try Ok (Sys_util.read_file (Option.value ~default:filename input))
     with Sys_error msg -> Error msg
 
-let compile_file ?ast ?input (request : Request.t) =
+let compile_file_with ?ast ?input sink (request : Request.t) =
   let open Sys_util.Result_syntax in
   let* source = read_source ~ast ?input request.filename in
-  compile_source_with_input ?ast ?input request source
+  compile_source_with_input ?ast ?input sink request source
+
+let compile_file ?ast ?input request = compile_file_with ?ast ?input Memory request
+
+let compile_file_to ?ast ?input ?(before_emit = ignore) ~output request =
+  Sys_util.io_result (fun () -> compile_file_with ?ast ?input (Stream (output, before_emit)) request)
 
 let compile_embedded_file ?ast (request : Request.t) =
   let open Sys_util.Result_syntax in
@@ -103,7 +135,7 @@ let compile_interface_file ?ast ?input (request : Request.t) =
     ~nostdlib ~no_alias_deps ~nolabels ~open_modules ~filename ~modname source
   |> Result.map_error (fun { Frontend.msg } -> msg)
 
-let compile_prepared ~parsed ~kind ?input (request : Request.t) =
+let compile_prepared_with ~parsed ~kind ?input sink (request : Request.t) =
   let open Sys_util.Result_syntax in
   let path = Option.value ~default:request.filename input in
   match kind with
@@ -111,10 +143,16 @@ let compile_prepared ~parsed ~kind ?input (request : Request.t) =
       let+ _ = compile_interface_file ?ast:(Ppx.Prepared.interface parsed path) ?input request in
       None
   | `Ml ->
-      let+ output = compile_file ?ast:(Ppx.Prepared.implementation parsed path) ?input request in
+      let+ output = compile_file_with ?ast:(Ppx.Prepared.implementation parsed path) ?input sink request in
       Some output
 
-let copy_interface ~prefix (output : Output.t) =
+let compile_prepared ~parsed ~kind ?input request =
+  compile_prepared_with ~parsed ~kind ?input Memory request
+
+let compile_prepared_to ~parsed ~kind ?input ~output request =
+  Sys_util.io_result (fun () -> compile_prepared_with ~parsed ~kind ?input (Stream (output, ignore)) request)
+
+let copy_interface ~prefix (output : _ Output.artifact) =
   let destination = prefix ^ ".cmi" in
   Option.iter (fun source ->
     if source <> destination then Sys_util.write_if_changed destination (Sys_util.read_file source))

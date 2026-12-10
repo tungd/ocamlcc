@@ -10,6 +10,12 @@ val compile_file : ?ast:Parsetree.structure -> ?input:string -> Request.t -> (Ou
 (** Read and compile an implementation. [input] overrides the disk path while
     the request filename remains its source location. *)
 
+val compile_file_to : ?ast:Parsetree.structure -> ?input:string -> ?before_emit:(Anf.exports -> unit) ->
+  output:Destination.t -> Request.t ->
+  (unit Output.artifact, string) result
+(** Compile an implementation, call [before_emit] with its final exports,
+    and stream its SSA to the destination. *)
+
 val compile_embedded_file :
   ?ast:Parsetree.structure -> Request.t -> (Embedded_c.output, string) result
 (** Emit C for the single-unit embedded subset with the core front end and ARC pass. *)
@@ -23,4 +29,9 @@ val compile_prepared :
 (** Use the prepared tree for the input path. An interface step writes its CMI
     and has no assembly to return. *)
 
-val copy_interface : prefix:string -> Output.t -> unit
+val compile_prepared_to :
+  parsed:Ppx.Prepared.t -> kind:[ `Mli | `Ml ] -> ?input:string -> output:Destination.t -> Request.t ->
+  (unit Output.artifact option, string) result
+(** Like [compile_prepared], with streamed SSA for implementation steps. *)
+
+val copy_interface : prefix:string -> 'ssa Output.artifact -> unit

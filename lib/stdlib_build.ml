@@ -99,8 +99,7 @@ let compile ?on_step ?(target = Target.detect_host_target ()) ?(mode = Build_mod
               emit_entry = false; stdlib_dir = Some directory; imports;
               export_policy = Seal }
           in
-          let* output = Pipeline.compile_file request in
-          write_file (prefix ^ ".ssa") output.ssa;
+          let* output = Pipeline.compile_file_to ~output:(File (prefix ^ ".ssa")) request in
           let exports = output.exports in
           units (index + 1) ({ prefix; exports; modname } :: compiled)
             ((modname, exports) :: imports) rest

@@ -148,11 +148,17 @@ end
 (* A CMI describes layout, not callee behavior. An older caller that imported
    direct-call facts must fail to link against a different implementation. *)
 let seal ?dbgfile il exports =
-  let ssa = Qbe_il.to_string ?dbgfile il in
   match exports with
-  | [] -> ssa, []
+  | [] -> il, Fun.id, []
   | _ ->
-      let stamp = Digest.to_hex (Digest.string (ssa ^ Rows.encode ~cmi_digest:"-" exports)) in
+      (* Keep the stamp of the unstamped SSA followed by its export rows.
+         Digest.file reads this stream without materializing the module text. *)
+      let stamp_file = Filename.temp_file "occ-seal-" ".ssa" in
+      let stamp = Fun.protect ~finally:(fun () -> Sys.remove stamp_file) (fun () ->
+        Out_channel.with_open_bin stamp_file (fun channel ->
+          Qbe_il.emit_module ?dbgfile (output_string channel) il;
+          output_string channel (Rows.encode ~cmi_digest:"-" exports));
+        Digest.to_hex (Digest.file stamp_file)) in
       let names = Hashtbl.create (List.length exports) in
       let rename symbol =
         let stamped = symbol ^ "__" ^ stamp in
@@ -175,7 +181,7 @@ let seal ?dbgfile il exports =
             blocks = [{ label = "start"; term = Ret None;
                         insts = [Call_void { fn = Global init; args = [] }] }] }) in
       let name symbol = Option.value ~default:symbol (Hashtbl.find_opt names symbol) in
-      Qbe_il.to_string ?dbgfile ~name { il with funcs = il.funcs @ aliases }, exports
+      { il with funcs = il.funcs @ aliases }, name, exports
 
 let write_unit ~prefix exports =
   write (prefix ^ ".opt") (Rows.encode ~cmi_digest:(digest (prefix ^ ".cmi")) exports)

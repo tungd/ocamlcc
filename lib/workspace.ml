@@ -483,7 +483,8 @@ let entry_point tools store modules =
   Build_cache.ensure_file ~hasher:(Digest_index.hasher tools.Pkg_toolchain.index) ~store ~key "entry.o" (fun obj ->
     let ssa = Filename.remove_extension obj ^ ".ssa" in
     let entry = Codegen.entry_point modules in
-    write_file ssa (Qbe_il.to_string {funcs = [entry]; datas = []});
+    Out_channel.with_open_bin ssa (fun channel ->
+      Qbe_il.emit_module (output_string channel) { funcs = [entry]; datas = [] });
     let+ () = Pkg_toolchain.assemble tools ssa obj in
     Sys.remove ssa)
 

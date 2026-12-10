@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-03T13:46:00Z
+  at: 2026-12-10T08:53:12Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -97,6 +97,11 @@ to scope compiler flags and restore the load path after each request.
 (`Release` default or `Debug`), `debug_info` toggle (`-g`), and import inputs.
 `compile_source` and `compile_file` return `Pipeline.Output.t` with QBE SSA,
 the selected or emitted CMI path when available, and cross-unit export facts.[^lib-pipeline]
+The CLI, build driver, source-built stdlib, and package planner use the
+streaming entry points. They write SSA as the renderer visits data and
+functions and receive the CMI path and export facts as metadata. Sealed
+symbols use the MD5 of the unstamped SSA stream followed by its export
+rows, computed through a temporary file before writing the final SSA.[^lib-pipeline]
 The pipeline re-exports both declarations from `Pipeline_types`.
 The export policy chooses ordinary code generation, in-process export
 collection, or sealed link symbols for separately built objects. When

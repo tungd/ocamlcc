@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-10 (codex/1) — Streamed production QBE SSA and recorded the paired [emission measurements](/concepts/compile-memory.md#streaming-ssa-emission). Host parser peak RSS fell by 85,999,616 bytes, and Stage 2 compiler-library peak RSS fell by 6,012,928 bytes. All measured parser SSA and compiler-library SSA and assembly outputs matched byte for byte.
+
 - 2026-12-10 (codex/1) — Recorded all eight cold compile-memory [baseline measurements](/concepts/compile-memory.md#instrumented-baseline). The host parser peaked during SSA formatting, the Stage 2 parser during code generation, and both compiler-library builds recorded their largest checkpoint increase during embedded QBE assembly of `Embedded_c`.
 
 - 2026-12-10 (codex/1) — Added the [compile-time memory benchmark](/concepts/compile-memory.md) for host and Stage 2 `occ` and `ocpkg`. The instrumented bootstrap checked 480 Stage 2 and Stage 3 SSA and assembly files with zero differences, built the Stage 2 package tool, and completed in 1,329.739856 seconds from the cold Ninja toolchain build.

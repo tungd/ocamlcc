@@ -79,7 +79,8 @@ let compile_entry_unit ~cache_dir ~toolchain_key ~work_dir ~qbe ~(target : Targe
   let build_into dir =
     let ssa = Filename.concat dir "ocamlcc_entry.ssa" in
     let asm = Filename.concat dir "ocamlcc_entry.s" in
-    write_file ssa (Qbe_il.to_string { funcs = [Codegen.entry_point local_units]; datas = [] });
+    Out_channel.with_open_bin ssa (fun channel ->
+      Qbe_il.emit_module (output_string channel) { funcs = [Codegen.entry_point local_units]; datas = [] });
     Linker.emit_assembly ~verbose ~trace_embedded:true ~qbe target ~ssa ~asm
   in
   match cache_dir with
@@ -151,13 +152,12 @@ let compile (request : Request.t) =
               export_policy = (if publish_object then Seal else Collect);
               inline_single_thread_rc = single_thread }
           in
-          let* output = Pipeline.compile_prepared ~parsed ~kind:step.kind req in
+          let ssa = Filename.concat work_target (base ^ ".ssa") in
+          let* output = Pipeline.compile_prepared_to ~parsed ~kind:step.kind ~output:(File ssa) req in
           match output with
           | None -> Ok None
           | Some output ->
-              let ssa = Filename.concat work_target (base ^ ".ssa") in
               let asm = Filename.concat work_target (base ^ ".s") in
-              write_file ssa output.ssa;
               let* () = Linker.emit_assembly ~verbose ~trace_embedded:true ~qbe target ~ssa ~asm in
               Compile_profile.mark step.modname "assembly";
               Pipeline.copy_interface ~prefix output;

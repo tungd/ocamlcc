@@ -93,39 +93,31 @@ let string_of_term st term =
   | Br (c, t, f) -> Printf.sprintf "jnz %s, @%s, @%s" (st c) t f
   | Hlt -> "hlt"
 
-let string_of_block st (b : block) =
-  let buf = Buffer.create 256 in
-  Buffer.add_string buf (Printf.sprintf "@%s\n" b.label);
+let emit_block write st (b : block) =
+  write (Printf.sprintf "@%s\n" b.label);
   List.iter
-    (fun inst -> Buffer.add_string buf (string_of_inst st inst ^ "\n"))
+    (fun inst -> write (string_of_inst st inst ^ "\n"))
     b.insts;
-  Buffer.add_string buf (string_of_term st b.term ^ "\n");
-  Buffer.contents buf
+  write (string_of_term st b.term ^ "\n")
 
-let string_of_func ~name st f =
+let emit_func write ~name st f =
   let params = string_of_binders f.params in
   let export = if f.export then "export " else "" in
   let retty =
     match f.retty with Some ty -> string_of_ty ty ^ " " | None -> ""
   in
-  let buf = Buffer.create 1024 in
-  Buffer.add_string buf
-    (Printf.sprintf "%sfunction %s$%s(%s) {\n" export retty (name f.name) params);
-  List.iter
-    (fun b -> Buffer.add_string buf (string_of_block st b))
-    f.blocks;
-  Buffer.add_string buf "}\n\n";
-  Buffer.contents buf
+  write (Printf.sprintf "%sfunction %s$%s(%s) {\n" export retty (name f.name) params);
+  List.iter (emit_block write st) f.blocks;
+  write "}\n\n"
 
-let string_of_data ~name d =
-  let buf = Buffer.create 128 in
+let emit_data write ~name d =
   let export = if d.export then "export " else "" in
   let align =
     match d.align with
     | Some a -> Printf.sprintf "align %d " a
     | None -> ""
   in
-  Buffer.add_string buf (Printf.sprintf "%sdata $%s = %s{ " export (name d.name) align);
+  write (Printf.sprintf "%sdata $%s = %s{ " export (name d.name) align);
   let emit_item item =
     match item with
     | D_str s -> Printf.sprintf "b \"%s\"" s
@@ -137,29 +129,31 @@ let string_of_data ~name d =
         if off = 0L then Printf.sprintf "l $%s" (name sym)
         else Printf.sprintf "l $%s + %Ld" (name sym) off
   in
-  Buffer.add_string buf (String.concat ", " (List.map emit_item d.items));
-  Buffer.add_string buf " }\n\n";
-  Buffer.contents buf
+  (match d.items with
+  | [] -> ()
+  | first :: rest ->
+      write (emit_item first);
+      List.iter (fun item -> write ", "; write (emit_item item)) rest);
+  write " }\n\n"
 
-let to_string ?(pic = true) ?dbgfile ?(name = Fun.id) m =
+let emit_module ?(pic = true) ?dbgfile ?(name = Fun.id) write { datas; funcs } =
   let locals = Hashtbl.create 32 in
   List.iter
     (fun (d : data) -> if not d.export then Hashtbl.replace locals d.name ())
-    m.datas;
+    datas;
   List.iter
     (fun (f : func) -> if not f.export then Hashtbl.replace locals f.name ())
-    m.funcs;
+    funcs;
   let is_local s = Hashtbl.mem locals s in
   let st = string_of_t ~is_local ~pic ~name in
-  let header =
-    match dbgfile with
-    | Some path -> [Printf.sprintf "dbgfile \"%s\"\n\n" (String.escaped path)]
-    | None -> []
-  in
-  String.concat ""
-    (header
-    @ List.map (string_of_data ~name) m.datas
-    @ List.map (string_of_func ~name st) m.funcs)
+  Option.iter (fun path -> write (Printf.sprintf "dbgfile \"%s\"\n\n" (String.escaped path))) dbgfile;
+  List.iter (emit_data write ~name) datas;
+  List.iter (emit_func write ~name st) funcs
+
+let to_string ?pic ?dbgfile ?name m =
+  let buffer = Buffer.create 4096 in
+  emit_module ?pic ?dbgfile ?name (Buffer.add_string buffer) m;
+  Buffer.contents buffer
 
 module Names = struct
   type t = { temp_counter : int; label_counter : int }
