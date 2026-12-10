@@ -6,7 +6,7 @@ tags: [build, ninja, ocamlopt, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-03T11:52:42Z
+  at: 2026-12-10T09:50:00Z
 sources:
   - id: build-ninja
     resource: ../build.ninja
@@ -144,9 +144,9 @@ Each unit's generated `ocamlcc_init_<Mod>` first calls `ocamlcc_init_try_enter` 
 
 The unit compiler uses one cache lookup and copy path for interfaces and
 implementations. Its implementation steps also publish assembly and the
-compiled export summary. Package group compilation and in-process package
-cache hits publish their interface paths and loaded export facts through the
-same update.
+compiled export summary. Later units use the recorded paths to load only
+the summaries they actually reference. Package group compilation and
+package cache hits publish their interface paths through the same update.
 Both build entry points select the prepared PPX tree by the input path and
 use the same helper to publish the resulting CMI under the output prefix.
 The driver and package manager share source-built stdlib archive assembly

@@ -10,6 +10,12 @@ val write_unit_object : string -> unit
 val publish_object : unit_name:string -> cmi:string -> obj:string -> Anf.exports -> unit
 val find_archive : string -> string option
 
+module Intermediate : sig
+  val write : prefix:string -> Anf.exports -> unit
+  val read : prefix:string -> (Anf.exports, string) result
+  (** Private build metadata that preserves in-process export facts. *)
+end
+
 module Loader : sig
   type t
 

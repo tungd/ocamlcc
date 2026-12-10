@@ -74,7 +74,14 @@ let with_flags ~include_dirs ~emit_cmi ~nopervasives ~nostdlib
     (* Later -open flags shadow earlier ones. *)
     R (Clflags.open_modules, List.rev open_modules);
   ] in
-  Fun.protect ~finally:(fun () -> Compmisc.init_path ()) (fun () ->
+  let restore () =
+    Typecore.reset_delayed_checks ();
+    Btype.cleanup_abbrev ();
+    Translmod.reset ();
+    (* init_path also clears Env's persistent interface cache. *)
+    Compmisc.init_path ()
+  in
+  Fun.protect ~finally:restore (fun () ->
     Misc.protect_refs flags (fun () ->
       ignore (Warnings.parse_options false "-a");
       Compmisc.init_path ();

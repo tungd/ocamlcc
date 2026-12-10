@@ -157,7 +157,7 @@ let () =
   let il = compile (Pipeline.compile_source
     { (Pipeline.Request.create ~filename:"lambda_inline.ml" ~modname:"Lambda_inline") with
       nopervasives = true; nostdlib = true; include_dirs = [dir];
-      imports = ["Inline_provider", exports] } {|
+      imports = (function "Inline_provider" -> Some exports | _ -> None) } {|
     let first choose x carry =
       let n, _ = Inline_provider.pair choose x carry in n
     let opaque choose x carry =
@@ -172,7 +172,7 @@ let () =
   let forwarded = compile (Pipeline.compile_source
     { (Pipeline.Request.create ~filename:"lambda_inline.ml" ~modname:"Lambda_inline") with
       nopervasives = true; nostdlib = true; include_dirs = [dir];
-      imports = ["Inline_provider", exports] } ({|
+      imports = (function "Inline_provider" -> Some exports | _ -> None) } ({|
     type row = { cells : int array }
     let write row i v =
       let forward row i v = Inline_provider.write row.cells i v in

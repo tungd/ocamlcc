@@ -215,5 +215,31 @@ be collected and the same snapshot reopened. Compiler-library SSA and
 assembly matched in all four comparisons. The native PPX and package PPX
 tests passed.
 
+# Unit-scoped export facts
+
+Builds retain paths to completed unit summaries, and lowering decodes
+and memoizes only the exports it needs for the current unit. Archives
+retain encoded rows by unit. Frontend cleanup clears delayed checks,
+type abbreviation expansions, translation state and persistent interfaces.
+The records in `build/compile-memory/imports/` pair with the PPX snapshot run.
+
+| Toolchain | Workload | Before RSS (bytes) | After RSS (bytes) | RSS change (bytes) | Before (s) | After (s) |
+|---|---|---:|---:|---:|---:|---:|
+| Host | `single-occ` | 208,683,008 | 208,748,544 | +65,536 | 5.501312 | 2.207740 |
+| Host | `multi-occ` | 220,364,800 | 188,121,088 | −32,243,712 | 47.384008 | 35.437465 |
+| Host | `multi-ocpkg` | 68,993,024 | 68,435,968 | −557,056 | 6.586419 | 5.515069 |
+| Host | `multi-occ-ppx` | 229,539,840 | 197,935,104 | −31,604,736 | 40.431108 | 35.678226 |
+| Stage 2 | `single-occ` | 283,934,720 | 283,983,872 | +49,152 | 11.933017 | 11.072081 |
+| Stage 2 | `multi-occ` | 220,020,736 | 256,557,056 | +36,536,320 | 41.720139 | 42.366328 |
+| Stage 2 | `multi-ocpkg` | 69,091,328 | 68,386,816 | −704,512 | 64.840822 | 67.895506 |
+| Stage 2 | `multi-occ-ppx` | 305,889,280 | 245,727,232 | −60,162,048 | 42.306026 | 50.096806 |
+
+In Stage 2 `multi-occ`, the maximum live ARC bytes sampled after collection
+fell from 3,804,846 to 3,307,088. The parser SSA matched on both toolchains.
+The multi-unit SSA changes only reordered consecutive ARC retains, with the
+same operands and heap checks in each group. Package summaries and executable
+output matched. The host tests passed for reusable archive summaries, inline
+facts, separate providers, a source-built stdlib, and incremental packages.
+
 [^runner]: The runner freezes inputs, captures tool identities, and saves cold build receipts.
 [^checkpoints]: The compiler stub reads monotonic time and OS and runtime counters without collecting.

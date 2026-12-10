@@ -117,8 +117,26 @@ def preflight():
             raise SystemExit(f"Active build or benchmark process {pid} ({command})")
 
 
+def wait_for_idle(timeout):
+    deadline = time.monotonic() + timeout
+    observed = None
+    while True:
+        try:
+            preflight()
+        except SystemExit as error:
+            if observed != str(error):
+                observed = str(error)
+                print(observed, flush=True)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SystemExit(f"Preflight timed out waiting for {observed.lower()}")
+            time.sleep(min(2, remaining))
+        else:
+            return
+
+
 def run_logged(command, *, cwd, env, log, timeout):
-    preflight()
+    wait_for_idle(timeout)
     start = time.monotonic()
     with log.open("wb") as output:
         child = subprocess.Popen(command, cwd=cwd, env=env, stdout=output, stderr=output,

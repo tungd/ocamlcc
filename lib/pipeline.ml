@@ -51,15 +51,22 @@ let lower_source ?ast ?input ?resolve_imports ?(int_bits = 63) (request : Reques
       ~resolve_imports ?source_file:input ~filename ~modname source
     |> Result.map_error (fun { Frontend.msg } -> msg)
   in
+  Compile_profile.mark modname "frontend";
   let { Frontend.Implementation.lambda; cmis; nonsuspending_externals; _ } = implementation in
-  let load_exports = Option.map (fun loader unit_name ->
-      let open Sys_util.Option_syntax in
-      let* cmi = List.assoc_opt unit_name cmis in
-      Export_summary.Loader.lookup loader ~unit_name ~cmi) summaries
+  let cache = Hashtbl.create 16 in
+  let load_exports unit_name =
+    Sys_util.memoized cache unit_name (fun () ->
+      match imports unit_name with
+      | Some _ as exports -> exports
+      | None ->
+          let open Sys_util.Option_syntax in
+          let* loader = summaries in
+          let* cmi = List.assoc_opt unit_name cmis in
+          Export_summary.Loader.lookup loader ~unit_name ~cmi)
   in
   let* anf, exported =
-    Anf.lower ~use_builtins:(not nostdlib) ~include_dirs ?stdlib_dir ~imports
-      ?load_exports ~nonsuspending_externals ~optimize ~debug_info
+    Anf.lower ~use_builtins:(not nostdlib) ~include_dirs ?stdlib_dir
+      ~load_exports ~nonsuspending_externals ~optimize ~debug_info
       ~source_file:filename ~int_bits ~collect_exports:(export_policy <> Omit) lambda
     |> Result.map_error (Printf.sprintf "unsupported: %s")
   in

@@ -172,11 +172,16 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
       prefix = Filename.concat output_dir file_prefix;
       object_file = Filename.concat artifact_directory (file_prefix ^ ".o"); hit }
   in
-  let compile_unit available imports ?precomputed_key (step : Dep_graph.Step.t) =
+  let local_summaries = Export_summary.Loader.create () in
+  let compile_unit available local_cmis ?precomputed_key (step : Dep_graph.Step.t) =
     let modname = effective_name step in
     let output_dir = output_dir step in
     let file_prefix = String.uncapitalize_ascii modname in
     let has_interface = Name_set.mem step.modname implementation_interfaces in
+    let imports unit_name =
+      Option.bind (Names.find_opt unit_name local_cmis) (fun cmi ->
+        Export_summary.Loader.lookup local_summaries ~unit_name ~cmi)
+    in
     let write target_dir =
       let prefix = Filename.concat target_dir file_prefix in
       let generated_alias = List.mem step.modname layout.closed_aliases in
@@ -237,20 +242,16 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
   let nodes = Array.of_list (prelude_nodes @ dag_nodes @ ending_nodes @ c_nodes) in
   let total_units = List.length all_ocaml_steps + List.length c_sources in
   let emit = match on_event with Some f -> f total_units | None -> fun _ -> () in
-  let observe_step summaries (available, imports) out =
+  let observe_step (available, imports) out =
     let cmi = out.prefix ^ ".cmi" in
     let available = Names.add out.modname cmi available in
     let imports = match out.kind with
       | `Mli -> imports
-      | `Ml ->
-          match Export_summary.Loader.lookup summaries ~unit_name:out.modname ~cmi with
-          | Some facts -> (out.modname, facts) :: imports
-          | None -> imports
+      | `Ml -> Names.add out.modname cmi imports
     in
     available, imports
   in
-  let local_summaries = Export_summary.Loader.create () in
-  let snapshot = ref (Names.empty, []) in
+  let snapshot = ref (Names.empty, Names.empty) in
   let node_label = function
     | Ocaml_group (step :: _, _) -> step.path
     | Ocaml_group ([], _) -> ""
@@ -285,12 +286,11 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
               Ocaml_steps [out])))
     | Ocaml_group (steps, _) ->
         Ok (`Run (fun _report ->
-          let group_summaries = Export_summary.Loader.create () in
           let rec run_group ((avail, imps) as state) acc = function
             | [] -> Ok (Ocaml_steps (List.rev acc))
             | step :: rest ->
                 let* out = compile_unit avail imps step in
-                run_group (observe_step group_summaries state out) (out :: acc) rest
+                run_group (observe_step state out) (out :: acc) rest
           in
           run_group (available, imports) [] steps))
   in
@@ -298,7 +298,7 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
   let on_done i = function
     | Ocaml_steps outs ->
         List.iter (fun out ->
-          snapshot := observe_step local_summaries !snapshot out;
+          snapshot := observe_step !snapshot out;
           emit (Finish (i, out.path, out.hit))) outs
     | C_object _ ->
         emit (Finish (i, node_label nodes.(i), false))

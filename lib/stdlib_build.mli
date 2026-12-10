@@ -28,7 +28,7 @@ val prepare_cached :
 
 val interface_dir : t -> string option
 val archive : t -> string option
-val imports : t -> (string * Anf.exports) list
+val imports : t -> string -> Anf.exports option
 
 val link_inputs :
   ?parallel:((string * (unit -> (string, string) result)) list -> (string list, string) result) ->

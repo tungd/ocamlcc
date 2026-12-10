@@ -63,17 +63,6 @@ let copy_cached ~source ~destination base extensions =
       write_if_changed (Filename.concat destination (base ^ ext)) (read_file src))
     extensions
 
-let write_exports_bin path (exports : Anf.exports) =
-  write_atomic path (Marshal.to_string exports [])
-
-let read_exports_bin path : (Anf.exports, string) result =
-  try
-    let data = read_file path in
-    Ok (Marshal.from_string data 0)
-  with
-  | Sys_error msg -> Error msg
-  | Invalid_argument msg | Failure msg -> Error ("corrupt cached export summary: " ^ msg)
-
 let compile_entry_unit ~cache_dir ~toolchain_key ~work_dir ~qbe ~(target : Target.t)
     ~verbose local_units =
   let build_into dir =
@@ -119,7 +108,7 @@ let compile (request : Request.t) =
     Some (Export_summary.Loader.create ?archive ~exclude_units:local_units ())
   in
   let unit_store = Option.map (fun c -> Filename.concat c "occ-unit") cache_dir in
-  let rec compile_steps available imports assemblies object_interface compiled hits = function
+  let rec compile_steps available prefixes assemblies object_interface compiled hits = function
     | [] ->
         let+ assemblies, entry_hit =
           if include_main && implementations <> [] then
@@ -139,6 +128,12 @@ let compile (request : Request.t) =
         let is_impl = step.kind = `Ml in
         let has_mli = is_impl && List.exists (fun (interface : Dep_graph.Step.t) ->
           interface.modname = step.modname) interfaces in
+        let imports name =
+          match Names.find_opt name prefixes with
+          | Some prefix -> Result.to_option (Export_summary.Intermediate.read ~prefix)
+          | None when List.mem name local_units -> None
+          | None -> Stdlib_build.imports stdlib name
+        in
         let request prefix =
           { (Pipeline.Request.create ~filename:step.path ~modname:step.modname) with
             include_dirs; output_prefix = Some prefix; nopervasives; nostdlib;
@@ -161,8 +156,8 @@ let compile (request : Request.t) =
               let* () = Linker.emit_assembly ~verbose ~trace_embedded:true ~qbe target ~ssa ~asm in
               Compile_profile.mark step.modname "assembly";
               Pipeline.copy_interface ~prefix output;
-              write_exports_bin (prefix ^ ".exports_bin") output.exports;
-              Ok (Some output.exports)
+              Export_summary.Intermediate.write ~prefix output.exports;
+              Ok (if publish_object then Some output.exports else None)
         in
         let* exports, hit =
           match unit_store with
@@ -183,8 +178,8 @@ let compile (request : Request.t) =
               copy ~destination:cmi_dir base (if is_impl then [".cmi"; ".exports_bin"] else [".cmi"]);
               if is_impl then copy ~destination:work_dir base [".ssa"; ".s"];
               let+ exports = match step.kind, !fresh_exports with
-                | `Ml, None ->
-                    let+ value = read_exports_bin (Filename.concat entry.directory (base ^ ".exports_bin")) in
+                | `Ml, None when publish_object ->
+                    let+ value = Export_summary.Intermediate.read ~prefix:work_prefix in
                     Some value
                 | _, value -> Ok value
               in
@@ -199,18 +194,14 @@ let compile (request : Request.t) =
           Gc.full_major ();
           Compile_profile.mark step.modname "collection"
         end;
-        match exports with
-        | None -> compile_steps available imports assemblies object_interface compiled hits rest
-        | Some exports ->
-            let asm = Filename.concat work_dir (base ^ ".s") in
-            let object_interface =
-              if publish_object && Sys.file_exists cmi then Some (step.modname, cmi, exports)
-              else object_interface
-            in
-            compile_steps available ((step.modname, exports) :: imports) (asm :: assemblies)
-              object_interface compiled hits rest
+        if not is_impl then compile_steps available prefixes assemblies object_interface compiled hits rest
+        else
+          let asm = Filename.concat work_dir (base ^ ".s") in
+          let object_interface = match exports with
+            | Some exports when Sys.file_exists cmi -> Some (step.modname, cmi, exports)
+            | _ -> object_interface
+          in
+          compile_steps available (Names.add step.modname work_prefix prefixes) (asm :: assemblies)
+            object_interface compiled hits rest
   in
-  let imports =
-    Stdlib_build.imports stdlib |> List.filter (fun (name, _) -> not (List.mem name local_units))
-  in
-  compile_steps Names.empty imports [] None 0 0 steps
+  compile_steps Names.empty Names.empty [] None 0 0 steps

@@ -51,7 +51,20 @@ let () =
                 = Some [[0], { conservative with raises = May_raise }])
       in
       check (prefix ^ ".exports") ~header:"ocamlcc-exports-v" ();
-      check (archive ^ ".opt") ~header:"ocamlcc-opt-v" ~archive ())
+      check (archive ^ ".opt") ~header:"ocamlcc-opt-v" ~archive ();
+      Export_summary.write_archive ~archive ~units:[prefix ^ ".opt"];
+      let loader = Export_summary.Loader.create ~archive () in
+      let load () = Export_summary.Loader.lookup loader ~unit_name ~cmi in
+      let weak = Weak.create 1 in
+      let remember () =
+        let facts = load () in
+        assert (facts = Some [[0], fn]);
+        Weak.set weak 0 facts
+      in
+      remember ();
+      Gc.full_major ();
+      assert (Weak.get weak 0 = None);
+      assert (load () = Some [[0], fn]))
 
 let compile request source =
   match Pipeline.compile_source request source with

@@ -78,7 +78,7 @@ module Rows = struct
     | "suspend=may" | "true" -> May_suspend
     | _ -> invalid_arg "invalid suspension effect"
 
-  let decode ~version lines =
+  let decode ?(include_leaves = true) ~version lines =
     let units = Hashtbl.create 32 in
     let add row =
       let fields = String.split_on_char ' ' row in
@@ -120,7 +120,7 @@ module Rows = struct
           let borrowed_entry = if yields then None else borrowed_entry in
           let inline_lambda, inline_init =
             match leaf, stamped_initializer unit_name entry with
-            | Some payload, Some init when suspension <> May_suspend ->
+            | Some payload, Some init when include_leaves && suspension <> May_suspend ->
                 (match Lambda_leaf.decode ~arity payload with
                  | Some body -> Some body, Some init
                  | None -> None, None)
@@ -217,12 +217,36 @@ let find_archive dir =
   |> List.map (Filename.concat dir)
   |> List.find_opt Sys.file_exists
 
-let read_archive archive =
-  match String.split_on_char '\n' (read (archive ^ ".opt")) with
-  | header :: lines ->
-      header_version archive_format ~digest:(digest archive) header
-      |> Option.map (fun version -> Rows.decode ~version lines)
-  | _ -> None
+module Archive = struct
+  type t = { version : int; rows : (string, string list) Hashtbl.t }
+
+  let read archive =
+    In_channel.with_open_bin (archive ^ ".opt") (fun input ->
+      let open Sys_util.Option_syntax in
+      let* header = In_channel.input_line input in
+      let+ version = header_version archive_format ~digest:(digest archive) header in
+      let rows = Hashtbl.create 32 in
+      let rec index () = match In_channel.input_line input with
+        | None -> ()
+        | Some "" -> index ()
+        | Some row ->
+            let name = match String.index_opt row ' ' with
+              | Some i -> String.sub row 0 i
+              | None -> invalid_arg "invalid export summary"
+            in
+            let prior = Option.value ~default:[] (Hashtbl.find_opt rows name) in
+            Hashtbl.replace rows name (row :: prior);
+            index ()
+      in
+      index ();
+      Hashtbl.iter (fun _ rows -> ignore (Rows.decode ~include_leaves:false ~version rows)) rows;
+      { version; rows })
+
+  let lookup { version; rows } unit_name =
+    let open Sys_util.Option_syntax in
+    let* rows = Hashtbl.find_opt rows unit_name in
+    Hashtbl.find_opt (Rows.decode ~version (List.rev rows)) unit_name
+end
 
 let read_object cmi =
   let sidecar = Filename.chop_suffix cmi ".cmi" ^ ".exports" in
@@ -237,25 +261,34 @@ let read_object cmi =
 let optional f =
   try f () with Sys_error _ | Invalid_argument _ | Failure _ -> None
 
+module Intermediate = struct
+  let write ~prefix exports =
+    Sys_util.write_atomic (prefix ^ ".exports_bin") (Marshal.to_string exports [])
+
+  let read ~prefix =
+    try Ok (In_channel.with_open_bin (prefix ^ ".exports_bin") Marshal.from_channel) with
+    | Sys_error msg -> Error msg
+    | Invalid_argument msg | Failure msg -> Error ("corrupt cached export summary: " ^ msg)
+    | End_of_file -> Error "truncated cached export summary"
+end
+
 module Loader = struct
   type t = unit_name:string -> cmi:string -> Anf.exports option
 
   let create ?archive ?(archives = []) ?(exclude_units = []) () =
     let archived =
       Option.to_list archive @ archives
-      |> List.map (fun file -> Filename.dirname file, lazy (optional (fun () -> read_archive file)))
+      |> List.map (fun file -> Filename.dirname file, lazy (optional (fun () -> Archive.read file)))
     in
-    let cache = Hashtbl.create 32 in
     let lookup ~unit_name ~cmi =
-      Sys_util.memoized cache (unit_name, cmi) (fun () -> optional (fun () ->
-            let matching units =
-              match Hashtbl.find_opt units unit_name with
-              | Some (cmi_digest, exports) when digest cmi = cmi_digest -> Some exports
-              | _ -> None
-            in
-            match List.assoc_opt (Filename.dirname cmi) archived with
-            | Some archive -> Option.bind (Lazy.force archive) matching
-            | None -> Option.bind (read_object cmi) matching))
+      optional (fun () ->
+        let facts = match List.assoc_opt (Filename.dirname cmi) archived with
+          | Some archive -> Option.bind (Lazy.force archive) (fun archive -> Archive.lookup archive unit_name)
+          | None -> Option.bind (read_object cmi) (fun units -> Hashtbl.find_opt units unit_name)
+        in
+        match facts with
+        | Some (cmi_digest, exports) when digest cmi = cmi_digest -> Some exports
+        | _ -> None)
     in
     fun ~unit_name ~cmi ->
       if List.mem unit_name exclude_units then None else lookup ~unit_name ~cmi

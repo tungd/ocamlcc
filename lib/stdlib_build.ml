@@ -3,7 +3,6 @@ open Result_syntax
 
 type compiled_unit = {
   prefix : string;
-  exports : Anf.exports;
   modname : string;
 }
 
@@ -28,9 +27,13 @@ let archive = function
       Some archive
   | _ -> None
 
-let imports = function
-  | Compiled { units; _ } -> List.map (fun unit -> unit.modname, unit.exports) units
-  | _ -> []
+let imports stdlib name =
+  match stdlib with
+  | Compiled { units; _ } ->
+      List.find_map (fun unit ->
+        if unit.modname = name then Result.to_option (Export_summary.Intermediate.read ~prefix:unit.prefix)
+        else None) units
+  | Disabled | Unavailable | Prebuilt _ -> None
 
 let identifier name =
   name <> "" && String.for_all (function
@@ -74,7 +77,7 @@ let compile ?on_step ?(target = Target.detect_host_target ()) ?(mode = Build_mod
   mkdir_p source_dir;
   let* sources = unpack path source_dir in
   let total = List.length sources in
-  let rec units index compiled imports = function
+  let rec units index compiled prefixes = function
     | [] -> Ok (Compiled { directory; units = List.rev compiled })
     | { filename; prefix; flags } :: rest ->
         Option.iter (fun f -> f (index + 1) total (Filename.basename filename)) on_step;
@@ -91,8 +94,12 @@ let compile ?on_step ?(target = Target.detect_host_target ()) ?(mode = Build_mod
         in
         if Filename.check_suffix filename ".mli" then
           let* _ = Pipeline.compile_interface_file request in
-          units (index + 1) compiled imports rest
+          units (index + 1) compiled prefixes rest
         else
+          let imports name =
+            Option.bind (List.assoc_opt name prefixes) (fun prefix ->
+              Result.to_option (Export_summary.Intermediate.read ~prefix))
+          in
           let request =
             { request with emit_cmi = not (Sys.file_exists (prefix ^ ".cmi")
                   && Sys.file_exists (Filename.remove_extension filename ^ ".mli"));
@@ -101,8 +108,9 @@ let compile ?on_step ?(target = Target.detect_host_target ()) ?(mode = Build_mod
           in
           let* output = Pipeline.compile_file_to ~output:(File (prefix ^ ".ssa")) request in
           let exports = output.exports in
-          units (index + 1) ({ prefix; exports; modname } :: compiled)
-            ((modname, exports) :: imports) rest
+          Export_summary.Intermediate.write ~prefix exports;
+          Export_summary.write_unit ~prefix exports;
+          units (index + 1) ({ prefix; modname } :: compiled) ((modname, prefix) :: prefixes) rest
   in
   units 0 [] [] sources
 
@@ -123,13 +131,12 @@ let link_inputs ?(parallel = Result_list.map (fun (_, assemble) -> assemble ()))
   | Prebuilt { objects; _ } -> Ok objects
   | Compiled { units; _ } ->
       let cc_flags = Target.pic_flags target @ Build_mode.cflags ?debug_info mode @ cflags in
-      let build_unit { prefix; exports; modname } =
+      let build_unit { prefix; modname } =
         modname, (fun () ->
           let asm = prefix ^ ".s" in
           let obj = prefix ^ ".o" in
           let* () = Linker.emit_assembly ~verbose ~qbe target ~ssa:(prefix ^ ".ssa") ~asm in
           let* () = Linker.compile_source ~verbose toolchain cc_flags asm obj in
-          Export_summary.write_unit ~prefix exports;
           Export_summary.write_unit_object (prefix ^ ".opt");
           Ok obj)
       in

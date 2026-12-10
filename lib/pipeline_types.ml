@@ -19,7 +19,7 @@ module Request = struct
     target : Target.t;
     mode : Build_mode.t;
     debug_info : bool;
-    imports : (string * Anf.exports) list;
+    imports : string -> Anf.exports option;
     summaries : Export_summary.Loader.t option;
     export_policy : export_policy;
   }
@@ -30,7 +30,7 @@ module Request = struct
       nostdlib = false; no_alias_deps = false; nolabels = false;
       open_modules = []; emit_entry = true; inline_single_thread_rc = false;
       target = Target.detect_host_target (); mode = Build_mode.Release; debug_info = false;
-      imports = []; summaries = None; export_policy = Omit }
+      imports = (fun _ -> None); summaries = None; export_policy = Omit }
 end
 
 module Output = struct

@@ -117,7 +117,15 @@ inlining, local ref/aggregate elimination, and `Bounds.remove_redundant_checks`,
 and `Qbe_il.optimize_blocks` skips boolean-join/tagged-branch folding while
 still splitting wide phis. The CLI and driver pass export facts and CMI paths
 directly from the result into publication. An optional summary loader reads
-external metadata against the CMI selected by the frontend.
+external metadata against the CMI selected by the frontend. It indexes
+encoded archive rows by unit and decodes facts on demand. The pipeline
+memoizes decoded imports for one lowering request.
+
+Frontend cleanup discards delayed checks, type abbreviation expansions,
+and translation state. `Compmisc.init_path` restores the load path and
+clears `Env`'s persistent interfaces and declaration tables after the
+request. The pinned compiler-libs release exposes this through `Env` and
+`Persistent_env`.
 
 # Code generation interfaces
 
