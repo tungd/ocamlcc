@@ -70,5 +70,32 @@ tool build, a one-second sample found 71 of 78 main-thread samples under
 objects. This sample measures where CPU time was spent during the observation.
 The RSS runs measure the compile processes separately.
 
+# Instrumented baseline
+
+One cold run per toolchain and workload on macOS ARM64. The frozen parser's
+SHA-256 was `966597fd1254ae6ee8067b5a5079f46e9a15d3216103507ba9d764a08ff6f13c`.
+Raw logs and phase checkpoints are in `build/compile-memory/before/`.
+
+| Toolchain | Workload | Peak RSS (bytes) | Wall time (s) |
+|---|---|---:|---:|
+| Host | `single-occ` | 298,418,176 | 2.636416 |
+| Host | `multi-occ` | 356,909,056 | 39.470178 |
+| Host | `multi-ocpkg` | 68,304,896 | 6.028218 |
+| Host | `multi-occ-ppx` | 390,037,504 | 43.067331 |
+| Stage 2 | `single-occ` | 323,321,856 | 14.116014 |
+| Stage 2 | `multi-occ` | 362,528,768 | 47.000606 |
+| Stage 2 | `multi-ocpkg` | 69,304,320 | 92.913745 |
+| Stage 2 | `multi-occ-ppx` | 460,554,240 | 58.840618 |
+
+Host parser RSS rose from 211,959,808 bytes at code generation to
+298,336,256 after formatting SSA. The Stage 2 parser hit its process peak
+during code generation. That checkpoint recorded 202,392,730 live ARC
+bytes, 3,567 slabs, 139 local magazine slots, and 4,014,201 cycle roots.
+
+For `Embedded_c` in `multi-occ`, RSS increased by 139,935,744 bytes on
+host and 143,343,616 bytes on Stage 2 between the SSA and embedded QBE
+assembly checkpoints. Stage 2's active slab count stayed constant
+through that interval.
+
 [^runner]: The runner freezes inputs, captures tool identities, and saves cold build receipts.
 [^checkpoints]: The compiler stub reads monotonic time and OS and runtime counters without collecting.
