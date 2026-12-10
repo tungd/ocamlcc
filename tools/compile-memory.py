@@ -198,8 +198,8 @@ def measure(case, fixture, bin_dir, output, timeout, profile):
     stdlib = fixture / "stdlib"
     include = ["-I", stdlib, "-I", fixture / "interfaces"]
     env = {**os.environ, "LC_ALL": "C", "OCC_MEMORY_PROFILE": str(int(profile))}
-    env.pop("OCAMLCC_QBE", None)
-    env.pop("OCAMLCC_RUNTIME_DIR", None)
+    for name in ("OCAMLCC_QBE", "OCAMLCC_RUNTIME_DIR", "OCAMLCC_STDLIB_DIR", "OCC_CACHE"):
+        env.pop(name, None)
     cwd = fixture
     if case == "single-occ":
         artifact = output / "parser.ssa"
@@ -239,15 +239,21 @@ def run(args):
     if platform.system() not in ("Darwin", "Linux"):
         raise SystemExit("This benchmark supports macOS and Linux.")
     fixture = args.fixture.resolve()
-    manifest = json.loads((fixture / "manifest.json").read_text())
-    for name, digest in manifest["files"].items():
-        if sha256(fixture / name) != digest:
+    manifest_path = fixture / "manifest.json"
+    files = json.loads(manifest_path.read_text())["files"]
+    observed = {str(path.relative_to(fixture)): path for path in fixture.rglob("*")
+                if path != manifest_path and path.is_file()}
+    extra = min(observed.keys() - files.keys(), default=None)
+    if extra is not None:
+        raise SystemExit(f"Unexpected compile fixture input: {observed[extra]}")
+    for name, digest in files.items():
+        if name not in observed or sha256(observed[name]) != digest:
             raise SystemExit(f"Compile fixture changed: {name}")
     output = args.output.resolve()
     output.mkdir(parents=True)
     save_json(output / "run.json", {"revision": git("rev-parse", "HEAD"),
                                     "worktree": git("status", "--short"), "profile": args.profile,
-                                    "fixture": str(fixture), "manifest_sha256": sha256(fixture / "manifest.json"),
+                                    "fixture": str(fixture), "manifest_sha256": sha256(manifest_path),
                                     "platform": platform.platform(), "repeat": args.repeat})
     summary = []
     for name in args.toolchain:
