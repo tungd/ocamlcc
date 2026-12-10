@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-10 (codex/1) — Backed QBE function arenas with anonymous mappings on macOS and Linux. The [standalone QBE comparison](/concepts/compile-memory.md#returning-arena-pages-to-the-os) reduced peak RSS by 55,443,456 bytes and reduced resident memory after the final call to 3,735,552 bytes. The parser assembly matched byte for byte.
+
 - 2026-12-10 (codex/1) — Drained magazines during explicit ARC collection, released oversized root buffers, and collected between serial package units. The [runtime comparison](/concepts/compile-memory.md#arc-collection-at-unit-boundaries) recorded zero magazine slots at every Stage 2 `multi-occ` collection checkpoint and a 22,151,168-byte reduction in the package compiler's own checkpoint peak. Runtime, cycle, and FFI tests passed.
 
 - 2026-12-10 (codex/1) — Scoped decoded imports to one lowering request, persisted per-unit build facts by path, and cleared compiler-libs state at frontend exit. [Paired runs](/concepts/compile-memory.md#unit-scoped-export-facts) recorded reductions of 32,243,712 bytes for host `multi-occ` and 60,162,048 bytes for Stage 2 `multi-occ-ppx`, with an increase for Stage 2 `multi-occ`. The archive-lifetime and incremental package tests passed.

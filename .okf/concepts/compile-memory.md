@@ -168,6 +168,26 @@ QBE recovery test reproduced a crash after a malformed function before
 the reset change and passed after it. Targeted long-branch, cold-layout,
 and signed-division tests passed.
 
+## Returning arena pages to the OS
+
+The malloc-backed function arenas left resident pages in the allocator
+after each function. The page-backed arenas release used chunks with
+`munmap` on macOS and Linux. Within one assembly input they reuse one
+zeroed 64 KiB chunk, including its header. The embedded reset releases
+that chunk too. Systems without anonymous mapping use the heap allocator.
+
+The same standalone four-input probe measured these differences. Total
+times come from the process receipts and include startup and output.
+
+| Arena backing | Peak RSS (bytes) | RSS after the final call (bytes) | Malloc bytes in use after the final call | Wall time (s) |
+|---|---:|---:|---:|---:|
+| Heap | 195,100,672 | 195,100,672 | 29,136 | 1.914214 |
+| Anonymous mappings | 139,657,216 | 3,735,552 | 29,136 | 1.966301 |
+
+The 12,739,469-byte parser assembly matched byte for byte. The probe logs
+are `build/compile-memory/qbe-arena-build/qbe-probe.log` and
+`build/compile-memory/qbe-page-pilot/probe.log`.
+
 # Frontend and IR lifetimes
 
 The frontend extracts the typed metadata inside the translation scope.

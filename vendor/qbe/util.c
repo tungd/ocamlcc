@@ -1,5 +1,14 @@
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#elif defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE
+#endif
+
 #include "all.h"
 #include <stdarg.h>
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 typedef struct Bitset Bitset;
 typedef struct Vec Vec;
@@ -36,7 +45,7 @@ struct Bucket {
 enum {
 	VMin = 2,
 	VMag = 0xcabba9e,
-	ArenaSize = 64 * 1024,
+	ArenaSize = 64 * 1024 - sizeof(Arena),
 	IBits = 12,
 	IMask = (1<<IBits) - 1,
 };
@@ -46,6 +55,8 @@ Ins insb[NIns], *curi;
 
 /* Function allocations share zeroed chunks until freeall(). */
 static Arena *arena;
+/* Keep one small chunk for the next function in the same input. */
+static Arena *spare;
 
 static Bucket itbl[IMask+1]; /* string interning table */
 
@@ -65,6 +76,16 @@ size_t qbe_err_cap;
 
 static int newtmp_n;
 
+static void
+arena_free(Arena *a)
+{
+#ifdef MAP_ANONYMOUS
+	munmap(a, sizeof *a + a->size);
+#else
+	free(a);
+#endif
+}
+
 void
 qbe_util_reset(void)
 {
@@ -73,6 +94,10 @@ qbe_util_reset(void)
 
 	newtmp_n = 0;
 	freeall();
+	if (spare) {
+		arena_free(spare);
+		spare = 0;
+	}
 	for (b=itbl; b<&itbl[IMask+1]; b++) {
 		if (!b->nstr)
 			continue;
@@ -120,6 +145,32 @@ emalloc(size_t n)
 	return p;
 }
 
+static Arena *
+arena_new(size_t size)
+{
+	Arena *a;
+
+	if (size == ArenaSize && spare) {
+		a = spare;
+		spare = 0;
+		memset(a->data, 0, a->used);
+		a->used = 0;
+		return a;
+	}
+	if (size > SIZE_MAX - sizeof *a)
+		die("allocation too large");
+#ifdef MAP_ANONYMOUS
+	a = mmap(0, sizeof *a + size, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (a == MAP_FAILED)
+		die("cannot allocate function arena");
+#else
+	a = emalloc(sizeof *a + size);
+#endif
+	a->size = size;
+	return a;
+}
+
 void *
 alloc(size_t n)
 {
@@ -135,11 +186,8 @@ alloc(size_t n)
 	a = arena;
 	if (!a || n > a->size - a->used) {
 		size = n > ArenaSize ? n : ArenaSize;
-		if (size > SIZE_MAX - sizeof *a)
-			die("allocation too large");
-		a = emalloc(sizeof *a + size);
+		a = arena_new(size);
 		a->next = arena;
-		a->size = size;
 		arena = a;
 	}
 	p = (char *)a->data + a->used;
@@ -154,7 +202,10 @@ freeall()
 
 	while ((a = arena)) {
 		arena = a->next;
-		free(a);
+		if (!spare && a->size == ArenaSize)
+			spare = a;
+		else
+			arena_free(a);
 	}
 }
 

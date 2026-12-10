@@ -114,10 +114,12 @@ and branches directly or through a caller-saved scratch register.
 
 # Implementation status
 
-Function-owned QBE allocations share zero-filled arena chunks. The
-assembler frees the chunks at the end of each function or data definition.
-Embedded compilation clears interned symbols between calls, and parser
-reset releases token and temporary-name storage on success and failure.[^allocations]
+Function-owned QBE allocations share zero-filled arena chunks. On macOS
+and Linux the assembler unmaps the chunks at the end of each function
+or data definition, keeping one small chunk for the rest of the input.
+Embedded compilation releases the spare chunk and interned symbols between
+calls. Parser reset releases token and temporary-name storage on success
+and failure.[^allocations]
 The [compile-memory measurements](/concepts/compile-memory.md#qbe-function-arenas)
 cover the standalone library and both compiler toolchains.
 
