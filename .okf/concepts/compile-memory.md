@@ -241,5 +241,42 @@ same operands and heap checks in each group. Package summaries and executable
 output matched. The host tests passed for reusable archive summaries, inline
 facts, separate providers, a source-built stdlib, and incremental packages.
 
+# ARC collection at unit boundaries
+
+Explicit collection drains the calling thread's slab magazines. The
+collector releases oversized root-vector mappings, and serial `ocpkg`
+collects after each freshly compiled unit. The paired default-fixture
+records are in `build/compile-memory/arc-drain/`.
+
+| Toolchain | Workload | Before RSS (bytes) | After RSS (bytes) | RSS change (bytes) | Before (s) | After (s) |
+|---|---|---:|---:|---:|---:|---:|
+| Host | `single-occ` | 208,748,544 | 208,502,784 | −245,760 | 2.207740 | 2.082678 |
+| Host | `multi-occ` | 188,121,088 | 191,873,024 | +3,751,936 | 35.437465 | 35.218426 |
+| Host | `multi-ocpkg` | 68,435,968 | 68,812,800 | +376,832 | 5.515069 | 5.706062 |
+| Host | `multi-occ-ppx` | 197,935,104 | 252,116,992 | +54,181,888 | 35.678226 | 36.220774 |
+| Stage 2 | `single-occ` | 283,983,872 | 284,016,640 | +32,768 | 11.072081 | 10.984971 |
+| Stage 2 | `multi-occ` | 256,557,056 | 305,070,080 | +48,513,024 | 42.366328 | 42.135921 |
+| Stage 2 | `multi-ocpkg` | 68,386,816 | 68,878,336 | +491,520 | 67.895506 | 65.599716 |
+| Stage 2 | `multi-occ-ppx` | 245,727,232 | 283,115,520 | +37,388,288 | 50.096806 | 42.883744 |
+
+In Stage 2 `multi-occ`, the maximum magazine occupancy at collection
+checkpoints fell from 165 slots to zero. The RSS crest occurred at
+`Codegen_expr` assembly both times. Those assembly checkpoints had 267
+and 269 active ARC slabs, respectively. In the package workload the
+compiler's own checkpoint peak dropped from 58,621,952 to 36,470,784 bytes.
+The last Stage 2 package checkpoint recorded 93 slabs and 43 cycle roots.
+The preceding run's last checkpoint had 435 slabs and 566,285 roots.
+Emitted `occ` SSA and assembly matched. Both package executables passed the
+fixture output check.
+
+At the end of Stage 2 `multi-occ`, the 263 active slabs accounted for
+17,235,968 bytes of slab capacity, with 3,022,032 live ARC bytes in the
+process. Compiler-libs retains type environments and abbreviation graphs,
+and compiled export metadata can outlive a unit. Bulk release of a unit
+arena would require tracking and promoting these escapes while preserving
+addresses used by ARC and C callers. The implemented lifetime boundaries
+use prepared snapshots, decoded summaries scoped to one unit, and explicit
+collection, which preserve those addresses.
+
 [^runner]: The runner freezes inputs, captures tool identities, and saves cold build receipts.
 [^checkpoints]: The compiler stub reads monotonic time and OS and runtime counters without collecting.

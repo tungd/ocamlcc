@@ -131,6 +131,16 @@ typedef struct TrialMap {
  * per-collection mmap/munmap/memset overhead. Protected by g_cc_collect_lock. */
 #define CC_SCRATCH_MAX_BYTES (4u * 1024u * 1024u)
 
+static CCVec ccvec_clear(CCVec *v)
+{
+    v->len = 0;
+    if (v->alloc_bytes <= CC_SCRATCH_MAX_BYTES)
+        return (CCVec){0};
+    CCVec detached = *v;
+    *v = (CCVec){0};
+    return detached;
+}
+
 static TrialMap g_cc_tm;
 enum ScratchList { SCAN, BLACK, DEAD, LEAVES, SCRATCH_LISTS };
 static CCVec scratch[SCRATCH_LISTS];
@@ -377,9 +387,11 @@ int64_t collect_cycles(int discover_finalizers)
 
     arc_lock(&g_cc_lock);
     if (g_cc_roots.len == 0u && !(discover_finalizers && finalizers != NULL)) {
+        CCVec drop_roots = ccvec_clear(&g_cc_roots);
         arc_unlock(&g_cc_lock);
         atomic_store_explicit(&g_cc_waiting, 0, memory_order_release);
         arc_unlock(&g_cc_collect_lock);
+        ccvec_free(&drop_roots);
         return 0;
     }
 
@@ -420,7 +432,7 @@ int64_t collect_cycles(int discover_finalizers)
             cc_collect_white(&g_cc_tm, &scratch[SCAN], &scratch[DEAD], r);
         atomic_fetch_and_explicit(&r->reserved, CC_COLOR_MASK, memory_order_relaxed);
     }
-    g_cc_roots.len = 0;
+    CCVec drop_roots = ccvec_clear(&g_cc_roots);
 
     OutgoingEdges outgoing = { &g_cc_tm, &scratch[LEAVES] };
     for (size_t i = 0; i < scratch[DEAD].len; i++) {
@@ -454,16 +466,12 @@ int64_t collect_cycles(int discover_finalizers)
         drop_tm = g_cc_tm;
         g_cc_tm = (TrialMap){0};
     }
-    for (size_t i = 0; i < SCRATCH_LISTS; i++) {
-        scratch[i].len = 0;
-        if (scratch[i].alloc_bytes > CC_SCRATCH_MAX_BYTES) {
-            drop[i] = scratch[i];
-            scratch[i] = (CCVec){0};
-        }
-    }
+    for (size_t i = 0; i < SCRATCH_LISTS; i++)
+        drop[i] = ccvec_clear(&scratch[i]);
 
     atomic_store_explicit(&g_cc_waiting, 0, memory_order_release);
     arc_unlock(&g_cc_collect_lock);
+    ccvec_free(&drop_roots);
     trial_free(&drop_tm);
     for (size_t i = 0; i < SCRATCH_LISTS; i++)
         ccvec_free(&drop[i]);
@@ -475,5 +483,6 @@ int64_t ocamlcc_arc_collect(int64_t unit)
 {
     (void)unit;
     int64_t reclaimed = collect_cycles(0);
+    slab_drain_local_magazines();
     return tag_int(reclaimed < 0 ? 0 : reclaimed);
 }

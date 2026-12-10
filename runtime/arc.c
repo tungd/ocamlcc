@@ -895,7 +895,7 @@ int64_t caml_gc_quick_stat(int64_t ignored)
 
 static void collect_gc_stats(void)
 {
-    (void)ocamlcc_arc_collect(1);
+    (void)collect_cycles(0);
     atomic_fetch_add_explicit(&g_gc_collections, 1, memory_order_relaxed);
 }
 
@@ -937,7 +937,7 @@ int64_t caml_gc_minor(int64_t ignored)
 int64_t caml_gc_major_slice(int64_t n_val)
 {
     (void)n_val;
-    (void)ocamlcc_arc_collect(1);
+    (void)collect_cycles(0);
     return tag_int(0);
 }
 
@@ -1064,12 +1064,14 @@ int64_t ocamlcc_poll_finalizers(void)
 
 int64_t caml_gc_full_major(int64_t ignored)
 {
-    return caml_gc_major(ignored);
+    int64_t result = caml_gc_major(ignored);
+    slab_drain_local_magazines();
+    return result;
 }
 
 int64_t caml_gc_compaction(int64_t ignored)
 {
-    return caml_gc_major(ignored);
+    return caml_gc_full_major(ignored);
 }
 
 int64_t caml_get_minor_free(int64_t ignored)

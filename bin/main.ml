@@ -326,4 +326,5 @@ let () =
          | Error msg -> prerr_endline ("occ: " ^ msg); 2)
     | _ -> usage_error ()
   in
+  Compile_profile.mark "<occ>" "finished";
   exit code

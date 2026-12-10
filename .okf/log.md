@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-10 (codex/1) — Drained magazines during explicit ARC collection, released oversized root buffers, and collected between serial package units. The [runtime comparison](/concepts/compile-memory.md#arc-collection-at-unit-boundaries) recorded zero magazine slots at every Stage 2 `multi-occ` collection checkpoint and a 22,151,168-byte reduction in the package compiler's own checkpoint peak. Runtime, cycle, and FFI tests passed.
+
 - 2026-12-10 (codex/1) — Scoped decoded imports to one lowering request, persisted per-unit build facts by path, and cleared compiler-libs state at frontend exit. [Paired runs](/concepts/compile-memory.md#unit-scoped-export-facts) recorded reductions of 32,243,712 bytes for host `multi-occ` and 60,162,048 bytes for Stage 2 `multi-occ-ppx`, with an increase for Stage 2 `multi-occ`. The archive-lifetime and incremental package tests passed.
 
 - 2026-12-10 (codex/1) — Scoped prepared PPX snapshots to disk and decoded them on demand. [Paired runs](/concepts/compile-memory.md#prepared-ppx-snapshots) showed peak RSS reductions of 14,303,232 bytes on host and 79,675,392 bytes on Stage 2 for the identity-PPX compiler build. The retained-tree regression and host PPX integration tests passed.

@@ -221,7 +221,12 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
           let+ entry = Build_cache.ensure ~hasher:(Digest_index.hasher tools.index) ~store ~key write in
           entry.directory, entry.hit
     in
-    Ok (unit_output step artifact_directory ~hit)
+    let output = unit_output step artifact_directory ~hit in
+    if not hit && Pkg_parallel.Pool.jobs tools.pool = 1 then begin
+      Gc.full_major ();
+      Compile_profile.mark modname "collection"
+    end;
+    Ok output
   in
   let prelude_nodes = List.map (fun s -> Ocaml_group ([s], [])) prelude_steps in
   let prelude_len = List.length prelude_nodes in

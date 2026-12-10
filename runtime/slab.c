@@ -151,6 +151,17 @@ static void slab_return_slots(ArcHeader *const *slots, uint32_t count)
         pal_page_free(retired[i], SLAB_SIZE);
 }
 
+static void slab_drain_magazines(SlabMagazine *magazines)
+{
+    for (int cls = 0; cls < NUM_SIZE_CLASSES; cls++) {
+        SlabMagazine *m = &magazines[cls];
+        uint32_t count = m->count;
+        m->count = 0;
+        if (count != 0)
+            slab_return_slots(m->slots, count);
+    }
+}
+
 #ifdef OCAMLCC_SINGLE_THREAD_RC
 SlabMagazine single_magazines[NUM_SIZE_CLASSES];
 
@@ -175,11 +186,7 @@ static void slab_cache_destroy(void *arg)
     SlabThreadCache *cache = arg;
     tls_slab_cache = NULL;
     tls_slab_cache_ended = 1;
-    for (int cls = 0; cls < NUM_SIZE_CLASSES; cls++) {
-        SlabMagazine *m = &cache->magazines[cls];
-        if (m->count != 0)
-            slab_return_slots(m->slots, m->count);
-    }
+    slab_drain_magazines(cache->magazines);
     pal_page_free(cache, sizeof(*cache));
 }
 
@@ -222,15 +229,27 @@ static inline SlabMagazine *slab_magazine(int cls)
 }
 #endif
 
-int64_t slab_local_magazine_slots(void)
+static SlabMagazine *slab_local_magazines(void)
 {
 #ifdef OCAMLCC_SINGLE_THREAD_RC
-    const SlabMagazine *magazines = single_magazines;
+    return single_magazines;
 #else
-    if (tls_slab_cache == NULL)
-        return 0;
-    const SlabMagazine *magazines = tls_slab_cache->magazines;
+    return tls_slab_cache == NULL ? NULL : tls_slab_cache->magazines;
 #endif
+}
+
+void slab_drain_local_magazines(void)
+{
+    SlabMagazine *magazines = slab_local_magazines();
+    if (magazines != NULL)
+        slab_drain_magazines(magazines);
+}
+
+int64_t slab_local_magazine_slots(void)
+{
+    const SlabMagazine *magazines = slab_local_magazines();
+    if (magazines == NULL)
+        return 0;
     int64_t count = 0;
     for (int cls = 0; cls < NUM_SIZE_CLASSES; cls++)
         count += magazines[cls].count;

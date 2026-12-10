@@ -6,7 +6,7 @@ tags: [arc, memory, allocator, perceus, phase-2]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-03T13:42:00Z
+  at: 2026-12-10T09:59:12Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -99,7 +99,10 @@ The single-thread runtime uses one static magazine per size class under
 the existing mutator ownership rule. It accesses cached slots without
 pthread TLS or allocator locking. A full process-owned magazine returns
 its older half in one batch so old cached slots age out as frees continue.
-Thread-local magazines retain their existing spill order and drain at thread exit.
+Raw `ocamlcc_arc_collect`, `Gc.full_major`, and `Gc.compact` also drain
+the calling thread's magazines. Returned slots can release otherwise empty
+slabs. Other threads own their own caches and drain them at their own
+collection points or at thread exit.[^slab-runtime]
 
 ## Middle-End ARC Pass
 
@@ -267,8 +270,8 @@ original ARC live count. These measurements cover the synthetic graphs.
 Hosted collection can also wait for active mutators and do finalizer
 discovery. The table change affects the trial itself.[^cycle-runtime]
 
-The collector also retains its `TrialMap` and four `CCVec` scratch buffers
-across collections (capped at 4 MiB each, with oversized mappings detached
+The collector also retains its `TrialMap`, buffered-root vector, and four
+`CCVec` scratch buffers across collections (capped at 4 MiB each, with oversized mappings detached
 before unlocking `g_cc_collect_lock` so `munmap` runs outside the pause).
 The scan, black, dead, and outgoing-edge buffers use the same reset and
 detach path. Finalizers from the cycle trial and cleared weak targets share
@@ -425,3 +428,4 @@ matched the stock parser fixture output.
 [^arc-analysis]: `lib/arc_analysis.mli` exposes immutable program facts and ARC queries.
 [^arc-views]: `lib/arc_views.mli` exposes the local view and reuse rewrites.
 [^cycle-runtime]: `collect_cycles` coordinates mutators, the trial table, and finalizer discovery.
+[^slab-runtime]: Explicit collection returns the calling thread's magazine slots to their size-class slabs.

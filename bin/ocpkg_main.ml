@@ -206,6 +206,8 @@ let run = function
   | _ -> Error ("invalid arguments\n" ^ usage)
 
 let () =
-  match run (List.tl (Array.to_list Sys.argv)) with
+  let result = run (List.tl (Array.to_list Sys.argv)) in
+  Compile_profile.mark "<ocpkg>" "finished";
+  match result with
   | Ok () -> ()
   | Error message -> prerr_endline ("ocpkg: " ^ message); exit 1

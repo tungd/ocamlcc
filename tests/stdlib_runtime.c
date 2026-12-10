@@ -34,12 +34,25 @@ extern int64_t caml_lazy_make_forward(int64_t);
 extern int64_t caml_compare(int64_t, int64_t);
 extern int64_t caml_ml_mutex_new(int64_t);
 extern int64_t caml_gc_full_major(int64_t);
+extern int64_t caml_gc_compaction(int64_t);
 extern int64_t caml_final_register_called_without_value(int64_t, int64_t);
 extern int64_t ocamlcc_poll_finalizers(void);
 extern int64_t ocamlcc_finalizers_due(void);
 extern int64_t caml_obj_reachable_words(int64_t);
 
 static int64_t tagged(int64_t n) { return (int64_t)(((uint64_t)n << 1) | 1); }
+
+static void test_explicit_collection_drains_magazines(void)
+{
+    int64_t (*collect[])(int64_t) = {ocamlcc_arc_collect, caml_gc_full_major, caml_gc_compaction};
+    for (size_t i = 0; i < sizeof(collect) / sizeof(collect[0]); i++) {
+        void *block = arc_alloc(0, 0, 200);
+        arc_release(block);
+        assert(arc_memory_stats().local_magazine_slots > 0);
+        collect[i](1);
+        assert(arc_memory_stats().local_magazine_slots == 0);
+    }
+}
 
 static void expect_format(int64_t (*format)(int64_t, int64_t),
                           const char *fmt, size_t len, int64_t value,
@@ -1589,6 +1602,7 @@ int main(void)
     test_small_immediate_retirement();
     test_unscanned_block_obj_store();
     test_main_shadow_stack();
+    test_explicit_collection_drains_magazines();
     test_shadow_batch();
     test_bulk_array_ownership();
     test_array_scan_promotion();

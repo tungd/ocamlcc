@@ -99,6 +99,7 @@ extern ARC_PRIVATE _Atomic int64_t g_live_objects;
 extern ARC_PRIVATE _Atomic int64_t g_live_bytes;
 extern ARC_PRIVATE _Atomic int64_t g_active_slabs;
 ARC_PRIVATE int64_t slab_local_magazine_slots(void);
+ARC_PRIVATE void slab_drain_local_magazines(void);
 ARC_PRIVATE int64_t cc_root_count(void);
 extern ARC_PRIVATE _Atomic uint64_t g_alloc_words;
 extern ARC_PRIVATE ArcSpinLock g_weak_lock;
