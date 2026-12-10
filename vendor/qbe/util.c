@@ -4,17 +4,28 @@
 typedef struct Bitset Bitset;
 typedef struct Vec Vec;
 typedef struct Bucket Bucket;
+typedef struct Arena Arena;
+typedef union MemAlign MemAlign;
+
+union MemAlign {
+	long long ll;
+	long double ld;
+	void *ptr;
+};
+
+struct Arena {
+	Arena *next;
+	size_t size;
+	size_t used;
+	MemAlign data[];
+};
 
 struct Vec {
 	ulong mag;
 	Pool pool;
 	size_t esz;
 	ulong cap;
-	union {
-		long long ll;
-		long double ld;
-		void *ptr;
-	} align[];
+	MemAlign align[];
 };
 
 struct Bucket {
@@ -25,7 +36,7 @@ struct Bucket {
 enum {
 	VMin = 2,
 	VMag = 0xcabba9e,
-	NPtr = 256,
+	ArenaSize = 64 * 1024,
 	IBits = 12,
 	IMask = (1<<IBits) - 1,
 };
@@ -33,9 +44,8 @@ enum {
 Typ *typ;
 Ins insb[NIns], *curi;
 
-static void *ptr[NPtr];
-static void **pool = ptr;
-static int nptr = 1;
+/* Function allocations share zeroed chunks until freeall(). */
+static Arena *arena;
 
 static Bucket itbl[IMask+1]; /* string interning table */
 
@@ -58,8 +68,19 @@ static int newtmp_n;
 void
 qbe_util_reset(void)
 {
+	Bucket *b;
+	uint i;
+
 	newtmp_n = 0;
 	freeall();
+	for (b=itbl; b<&itbl[IMask+1]; b++) {
+		if (!b->nstr)
+			continue;
+		for (i=0; i<b->nstr; i++)
+			free(b->str[i]);
+		vfree(b->str);
+		*b = (Bucket){0};
+	}
 }
 
 void
@@ -102,35 +123,39 @@ emalloc(size_t n)
 void *
 alloc(size_t n)
 {
-	void **pp;
+	Arena *a;
+	void *p;
+	size_t size;
 
 	if (n == 0)
 		return 0;
-	if (nptr >= NPtr) {
-		pp = emalloc(NPtr * sizeof(void *));
-		pp[0] = pool;
-		pool = pp;
-		nptr = 1;
+	if (n > SIZE_MAX - sizeof(MemAlign))
+		die("allocation too large");
+	n = (n + sizeof(MemAlign) - 1) / sizeof(MemAlign) * sizeof(MemAlign);
+	a = arena;
+	if (!a || n > a->size - a->used) {
+		size = n > ArenaSize ? n : ArenaSize;
+		if (size > SIZE_MAX - sizeof *a)
+			die("allocation too large");
+		a = emalloc(sizeof *a + size);
+		a->next = arena;
+		a->size = size;
+		arena = a;
 	}
-	return pool[nptr++] = emalloc(n);
+	p = (char *)a->data + a->used;
+	a->used += n;
+	return p;
 }
 
 void
 freeall()
 {
-	void **pp;
+	Arena *a;
 
-	for (;;) {
-		for (pp = &pool[1]; pp < &pool[nptr]; pp++)
-			free(*pp);
-		pp = pool[0];
-		if (!pp)
-			break;
-		free(pool);
-		pool = pp;
-		nptr = NPtr;
+	while ((a = arena)) {
+		arena = a->next;
+		free(a);
 	}
-	nptr = 1;
 }
 
 void *

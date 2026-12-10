@@ -6,7 +6,7 @@ tags: [qbe, vendor, build, pic]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-03T12:48:25Z
+  at: 2026-12-10T09:15:00Z
 sources:
   - id: qbe-upstream
     resource: https://c9x.me/compile/release/qbe-1.3.tar.xz
@@ -17,6 +17,9 @@ sources:
   - id: signed-division
     resource: ../vendor/qbe/simpl.c
     title: Constant signed division before instruction selection
+  - id: allocations
+    resource: ../vendor/qbe/util.c
+    title: Function arena and symbol interning allocations
 ---
 
 # Schema
@@ -111,8 +114,17 @@ and branches directly or through a caller-saved scratch register.
 
 # Implementation status
 
+Function-owned QBE allocations share zero-filled arena chunks. The
+assembler frees the chunks at the end of each function or data definition.
+Embedded compilation clears interned symbols between calls, and parser
+reset releases token and temporary-name storage on success and failure.[^allocations]
+The [compile-memory measurements](/concepts/compile-memory.md#qbe-function-arenas)
+cover the standalone library and both compiler toolchains.
+
 QBE 1.3 is now embedded directly inside `occ` via `build/qbe/libqbe.a`
 (`vendor/qbe/qbe_lib.{h,c}` + `lib/qbe_embed.{ml,mli}` + `lib/qbe_embed_stub.c`).
+
+[^allocations]: `alloc` shares function-lifetime arena chunks and `qbe_util_reset` releases the interning table.
 `occ build` defaults to in-process QBE code generation with full per-invocation
 state reset (`parse`, `util`, `emit`, and per-backend label counters) and
 `setjmp`/`longjmp` error trapping guarded by a mutex; `--qbe <path>` remains

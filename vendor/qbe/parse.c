@@ -189,6 +189,13 @@ qbe_parse_reset(void)
 		vfree(typ);
 		typ = 0;
 	}
+	if (tokval.str) {
+		vfree(tokval.str);
+		tokval.str = 0;
+	}
+	free(tmph);
+	tmph = 0;
+	tmphcap = 0;
 	inf = 0;
 	inpath = 0;
 	thead = 0;
@@ -442,9 +449,11 @@ tmpref()
 	int t, i;
 
 	if (tmphcap/2 <= curf->ntmp-Tmp0) {
+		int cap = tmphcap ? tmphcap*2 : TMask+1;
+		int *table = emalloc(cap * sizeof table[0]);
 		free(tmph);
-		tmphcap = tmphcap ? tmphcap*2 : TMask+1;
-		tmph = emalloc(tmphcap * sizeof tmph[0]);
+		tmph = table;
+		tmphcap = cap;
 		for (t=Tmp0; t<curf->ntmp; t++) {
 			i = hash(curf->tmp[t].name) & (tmphcap-1);
 			for (; tmph[i]; i=(i+1) & (tmphcap-1))
@@ -1015,7 +1024,8 @@ parsefn(Lnk *lnk)
 		b->dlink = 0; /* was trashed by findblk() */
 	for (i=0; i<BMask+1; ++i)
 		blkh[i] = 0;
-	memset(tmph, 0, tmphcap * sizeof tmph[0]);
+	if (tmph)
+		memset(tmph, 0, tmphcap * sizeof tmph[0]);
 	typecheck(curf);
 	return curf;
 }
@@ -1277,7 +1287,6 @@ void
 parse(FILE *f, char *path, void dbgfile(char *), void data(Dat *), void func(Fn *))
 {
 	Lnk lnk;
-	uint n;
 
 	lexinit();
 	inf = f;
@@ -1307,14 +1316,7 @@ parse(FILE *f, char *path, void dbgfile(char *), void data(Dat *), void func(Fn 
 			parsetyp();
 			break;
 		case Teof:
-			for (n=0; n<ntyp; n++) {
-				free(typ[n].name);
-				if (typ[n].nunion)
-					vfree(typ[n].fields);
-			}
-			vfree(typ);
-			typ = 0;
-			ntyp = 0;
+			qbe_parse_reset();
 			return;
 		}
 	}

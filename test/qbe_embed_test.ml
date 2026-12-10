@@ -59,11 +59,18 @@ let () =
         | Error _ -> ()
         | Ok () -> failwith "expected unknown target to fail");
         (* 4. Syntax error in SSA traps via longjmp and returns Error without aborting *)
-        with_temp_file "qbe_bad" ".ssa" "this is not valid qbe ssa\n" (fun bad_ssa ->
+        let reject_bad_ssa source = with_temp_file "qbe_bad" ".ssa" source (fun bad_ssa ->
           match Qbe_embed.compile ~target:"arm64_apple" ~ssa_path:bad_ssa ~asm_path:asm3 with
           | Error _ ->
               if Sys.file_exists asm3 then failwith "partial asm file left after error"
-          | Ok () -> failwith "expected invalid SSA to fail");
+          | Ok () -> failwith "expected invalid SSA to fail") in
+        reject_bad_ssa "this is not valid qbe ssa\n";
+        reject_bad_ssa {|
+export function w $broken(w %x) {
+@start
+  %cond =w add %x, 1
+}
+|};
         (* 5. Re-compile for arm64_apple after mixed target + error: must be bit-for-bit identical *)
         (match Qbe_embed.compile ~target:"arm64_apple" ~ssa_path:ssa ~asm_path:asm3 with
         | Ok () -> ()

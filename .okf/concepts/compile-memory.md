@@ -6,7 +6,7 @@ tags: [compiler, performance, memory, bootstrap]
 status: draft
 generated:
   by: codex/1
-  at: 2026-12-10T09:08:30Z
+  at: 2026-12-10T09:15:00Z
 sources:
   - id: runner
     resource: ../tools/compile-memory.py
@@ -127,6 +127,38 @@ Stage 2 parser RSS at the SSA checkpoint fell from 255,950,848 to
 237,469,696 bytes, with the process high-water mark occurring earlier in
 code generation. The focused host tests also passed for sealed output and
 errors before emission.
+
+# QBE function arenas
+
+The standalone `qbe_lib` probe compiled `Embedded_c`, `Anf`, `Embedded_c`
+again, then the parser in the same process. Peak RSS fell from 263,405,568
+to 195,100,672 bytes. After the final call, resident memory fell from
+256,999,424 to 195,100,672 bytes and malloc bytes in use fell from 584,208
+to 29,136. The parser assembly matched byte for byte. The probe receipts
+are in `build/compile-memory/{stream-final-build,qbe-arena-build}/qbe-probe.log`.
+
+The paired compiler runs compare streaming SSA alone with streaming SSA
+plus the QBE arena and reset changes. The after-run records are in
+`build/compile-memory/qbe-arena/`.
+
+| Toolchain | Workload | Before RSS (bytes) | After RSS (bytes) | RSS change (bytes) | Before (s) | After (s) |
+|---|---|---:|---:|---:|---:|---:|
+| Host | `single-occ` | 212,418,560 | 212,271,104 | −147,456 | 2.583112 | 2.449398 |
+| Host | `multi-occ` | 330,006,528 | 204,242,944 | −125,763,584 | 38.703954 | 36.764804 |
+| Host | `multi-ocpkg` | 68,567,040 | 69,173,248 | +606,208 | 5.874464 | 5.372153 |
+| Host | `multi-occ-ppx` | 364,150,784 | 219,496,448 | −144,654,336 | 42.384274 | 39.409160 |
+| Stage 2 | `single-occ` | 323,387,392 | 323,518,464 | +131,072 | 15.028996 | 11.757263 |
+| Stage 2 | `multi-occ` | 356,515,840 | 220,987,392 | −135,528,448 | 54.728010 | 43.595864 |
+| Stage 2 | `multi-ocpkg` | 68,632,576 | 69,320,704 | +688,128 | 89.571412 | 79.884883 |
+| Stage 2 | `multi-occ-ppx` | 456,572,928 | 359,972,864 | −96,600,064 | 68.386583 | 51.839478 |
+
+The paired parser SSA and compiler-library SSA and assembly matched on
+both toolchains, including the PPX case. Both package executables returned
+the expected result and the 25 export summaries per toolchain matched
+after checking each CMI digest against its own interface. The embedded
+QBE recovery test reproduced a crash after a malformed function before
+the reset change and passed after it. Targeted long-branch, cold-layout,
+and signed-division tests passed.
 
 [^runner]: The runner freezes inputs, captures tool identities, and saves cold build receipts.
 [^checkpoints]: The compiler stub reads monotonic time and OS and runtime counters without collecting.
