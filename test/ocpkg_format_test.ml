@@ -115,11 +115,11 @@ let () =
                      "arc-threads"; "arc-unix"; "astring"; "backoff"; "base64"; "bigstringaf"; "bos";
                      "bytesrw"; "cmarkit"; "cmdliner"; "compiler-libs-parse"; "compiler-libs-parsetree";
                      "compiler-libs-platform"; "console"; "console-input"; "console-text"; "console-width";
-                     "crunch"; "crunch-unix"; "curl"; "digestif"; "dispatch"; "domain-local-await";
-                     "domainslib"; "eqaf"; "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "matrix";
+                     "crunch"; "crunch-unix"; "cstruct"; "curl"; "digestif"; "dispatch"; "domain-local-await";
+                     "domainslib"; "encore"; "eqaf"; "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "matrix";
                      "mirage-crypto"; "mirage-crypto-ec"; "mirage-crypto-rng"; "mirage-crypto-rng-unix";
                      "mosaic_ui"; "multicore-magic"; "ocaml-compiler-libs-common";
-                     "ocaml-compiler-libs-shadow"; "ppx_derivers"; "ppx_deriving_jsont"; "ppxlib";
+                     "ocaml-compiler-libs-shadow"; "optint"; "ppx_derivers"; "ppx_deriving_jsont"; "ppxlib";
                      "ppxlib-ast"; "ppxlib-astlib"; "ppxlib-metaquot"; "ppxlib-metaquot-lifters";
                      "ppxlib-print-diff"; "ppxlib-stdppx"; "ppxlib-traverse-builtins"; "ptime"; "re";
                      "rresult"; "saturn"; "sexplib0"; "sqlite3"; "stdlib-shims"; "str"; "stringext";
