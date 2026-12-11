@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-11 (codex/1) — Added [opam import](/concepts/package-catalog.md#importing-opam-metadata) with version and conflict diagnostics, filtered patches, and reproducible archive or local-source recipes.
+
 - 2026-12-11 (codex/1) — Added [native C dependency metadata](/concepts/package-catalog.md#native-c-dependencies) to manifests and locked recipes, with target-aware pkg-config flags and staged header directories.
 
 - 2026-12-11 (codex/1) — Added [Merlin configuration](/concepts/package-catalog.md#editor-configuration) for native workspace interfaces, wrapped path packages, locked dependencies, and host PPX drivers.

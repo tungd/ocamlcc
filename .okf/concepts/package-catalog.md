@@ -199,6 +199,21 @@ device entries, and the 256 MiB limit. It then verifies the staged tree
 digest before publishing it. Vendoring refuses a changed package directory
 and offline mode uses existing digest-verified archives.
 
+# Importing opam metadata
+
+`tools/import-opam.py` reads normalized fields through opam and resolves
+version constraints, alternatives, and conflicts against the selected
+snapshot. Alternative branches retain their failure details when a formula
+has no solution. Import variables control dependency and patch filters.
+The source layout and native C flags come from explicit importer options.
+
+For an unpatched HTTPS release archive the recipe records the URL, archive
+SHA-256, archive root, and extracted tree digest. For a patched archive or
+unpacked source, the local port's tree digest includes the original opam
+file, applied patches, and their digests. The importer stages a
+self-contained catalog, runs `ocpkg tidy`, and publishes the output
+directory after the lock is written. [Opam formula and patch semantics](https://opam.ocaml.org/doc/Manual.html)
+
 # Dependency commands
 
 The native `ocpkg` binary initializes libcurl once per process. Downloads
