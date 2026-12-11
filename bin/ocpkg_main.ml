@@ -16,11 +16,11 @@ let usage = {|Usage: ocpkg <command>
   merlin                  Generate editor configuration for the locked workspace
   build [options]         Compile and link the workspace offline
         [-j N|--jobs N] [--no-progress] [--debug|--release] [-g]
-        [--target TARGET] [--shared|--static|--exe|--xcframework]
+        [--target TARGET] [--sysroot DIR] [--shared|--static|--exe|--xcframework]
         [--test NAME] [--ldflag FLAG] [--emit-header FILE] [--verify-cache]
         [--depfile PATH] [-o PATH]
   publish [names...]      Publish package artifacts for external consumers
-        [--debug|--release] [--target TARGET] --into DIR
+        [--debug|--release] [--target TARGET] [--sysroot DIR] --into DIR
   run [options] [-- args] Build and run the executable
   test [options] [names] [-- args]  Run configured tests
   env                     Show workspace, cache and toolchain paths
@@ -120,6 +120,8 @@ let build_options args =
         let+ product = product target mode in
         {options with product}, List.rev positional
     | "--target" :: name :: rest -> parse options (Some name) mode positional rest
+    | "--sysroot" :: dir :: rest -> parse {options with sysroot = Some dir} target mode positional rest
+    | "--sysroot" :: [] -> Error "missing sysroot directory"
     | ("-o" | "--into") :: path :: rest -> parse {options with output = Some path} target mode positional rest
     | "--test" :: name :: rest -> parse {options with test_name = Some name} target mode positional rest
     | "--test" :: [] -> Error "missing test name"

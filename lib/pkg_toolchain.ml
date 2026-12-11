@@ -97,16 +97,16 @@ module Stdlib_input = struct
 end
 
 let prepare ~index ~cache ~target:name ~single_thread ~cflags ~verbose
-    ?(mode = Build_mode.Release) ?debug_info ?pool ?(held = false) ?progress () =
+    ?sysroot ?(mode = Build_mode.Release) ?debug_info ?pool ?(held = false) ?progress () =
   let debug_info = Build_mode.debug_info mode debug_info in
   let pool = match pool with Some p -> p | None -> Pkg_parallel.Pool.create 1 in
   let progress = match progress with Some p -> p | None -> Pkg_progress.create ~enabled:false ~verbose in
   let* target = Target.resolve name in
   let* qbe = Target.qbe None in
-  let* commands = Target.toolchain target in
+  let sysroot = Option.map realpath_or_self sysroot in
+  let* commands = Target.toolchain ?sysroot target in
   let* compiler = compiler_binary () |> require "occ" in
-  let host = Target.is_host target in
-  let allow_prebuilt = host && mode = Build_mode.Release && not debug_info in
+  let allow_prebuilt = Target.is_host target && sysroot = None && mode = Build_mode.Release && not debug_info in
   let* stdlib_input =
     match Target.prebuilt_stdlib None with
     | Some dir when allow_prebuilt && Sys.file_exists (Filename.concat dir "stdlib.cmi")
@@ -129,11 +129,10 @@ let prepare ~index ~cache ~target:name ~single_thread ~cflags ~verbose
   let* digests = Build_cache.fingerprints ~hasher
       (compiler :: self () :: qbe :: Stdlib_input.files stdlib_input @ rt_sources @ rt_objects) in
   let options =
-    ["schema", "1"; "target", target.name; "qbe-target", target.qbe_target;
+    ["schema", "1";
      "rc", string_of_bool single_thread; "mode", Build_mode.to_string mode;
-     "debug-info", string_of_bool debug_info;
-     "cc", commands.cc_prog; "ar", commands.ar_prog]
-    @ List.map (fun flag -> "cc-base", flag) commands.cc_base_args
+     "debug-info", string_of_bool debug_info]
+    @ Target.cache_fields target @ Target.Toolchain.cache_fields commands
     @ List.map (fun flag -> "cflag", flag) cflags
   in
   let fingerprint = Build_cache.key (options @ digests) in
@@ -145,7 +144,7 @@ let prepare ~index ~cache ~target:name ~single_thread ~cflags ~verbose
         let+ artifacts = Build_cache.fingerprints ~hasher (files_with_extensions stdlib [".cmi"; ".a"; ".a.opt"]) in
         stdlib, Build_cache.key (("source toolchain", Sha256.to_hex fingerprint) :: artifacts)
   in
-  Ok {target; commands; qbe; stdlib; fingerprint; single_thread; mode; debug_info; cflags; verbose; cache; index; pool; progress}
+  Ok {target; sysroot; commands; qbe; stdlib; fingerprint; single_thread; mode; debug_info; cflags; verbose; cache; index; pool; progress}
 
 let runtime ?(held = false) tools ~include_main =
   let key = Build_cache.key
@@ -156,7 +155,7 @@ let runtime ?(held = false) tools ~include_main =
       let* inputs = Runtime_build.link_inputs
           ~parallel:(parallel_run ~pool:tools.pool ~held ~progress:tools.progress ~prefix:"runtime" ~summary_label:"runtime")
           ~mode:tools.mode ~debug_info:tools.debug_info ~extra_cflags:tools.cflags
-          { single_thread = tools.single_thread; prefer_prebuilt = Target.is_host tools.target;
+          { target = tools.target; single_thread = tools.single_thread; prefer_prebuilt = tools.sysroot = None;
             include_main; prebuilt_dir = None; source_dir = None; work_dir = work;
             toolchain = tools.commands; verbose = tools.verbose } in
       List.iter (copy_into directory) inputs;

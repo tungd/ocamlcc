@@ -5,7 +5,7 @@ open Result_syntax
 include Pkg_build_types.Workspace
 
 let defaults = {
-  product = Native {target = "host"; kind = None}; output = None; depfile = None;
+  product = Native {target = "host"; kind = None}; output = None; sysroot = None; depfile = None;
   test_name = None; extra_ldflags = []; single_thread = false; verbose = false;
   verify_cache = false; emit_header = None; jobs = Pkg_parallel.default_jobs ();
   progress = true; mode = Build_mode.Release; debug_info = None;
@@ -292,7 +292,8 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
   let selected = select_packs ~dependencies prior (dependencies source) in
   let scope = package_scope selected in
   let port = dep_c_port source in
-  let* native = Pkg_c_port.resolve ~target:tools.Pkg_toolchain.target ~package:(dep_name_str source) port in
+  let* native = Pkg_c_port.resolve ?sysroot:tools.Pkg_toolchain.sysroot
+      ~target:tools.target ~package:(dep_name_str source) port in
   let c_port_fields =
     List.map (fun flag -> "cflag", flag) native.cflags
     @ List.map (fun flag -> "ldflag", flag) native.ldflags in
@@ -768,7 +769,7 @@ let with_verified_toolchain ?pool ?progress ~held
   let* () = Pkg_vendor.verify ~index ~vendor:(Pkg_project.vendor_dir workspace) lock.packages in
   let* tools = Pkg_toolchain.prepare ~index ~cache ~target ~single_thread
       ~cflags:workspace.manifest.c_port.cflags ~verbose:options.verbose
-      ~mode:options.mode ?debug_info:options.debug_info ~pool ~held ~progress () in
+      ?sysroot:options.sysroot ~mode:options.mode ?debug_info:options.debug_info ~pool ~held ~progress () in
   run tools lock))
 
 let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (options : options) ~target ~kind selected_test =
@@ -777,7 +778,7 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
   else
   with_verified_toolchain ?pool ?progress ~held workspace options ~target (fun tools lock ->
   let port = workspace.manifest.c_port in
-  let* native = Pkg_c_port.resolve ~target:tools.target
+  let* native = Pkg_c_port.resolve ?sysroot:tools.sysroot ~target:tools.target
       ~package:(Package_name.to_string workspace.manifest.project) port in
   let* { packs; rewriter; driver_paths; path_packages } =
     prepare_workspace_dependencies tools ~held ~apply_root:true workspace lock in
@@ -799,7 +800,16 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
   let output =
     match options.output with
     | Some path -> absolute_path path
-    | None -> Filename.concat workspace.root (".ocpkg/bin/" ^ output_name tools kind name)
+    | None ->
+        let bin = Filename.concat workspace.root ".ocpkg/bin" in
+        let bin =
+          if Target.is_host tools.target then bin
+          else match tools.target.os, tools.target.arch with
+            | Linux, "x86_64" -> Filename.concat bin "linux-amd64"
+            | Linux, "arm64" -> Filename.concat bin "linux-arm64"
+            | _ -> bin
+        in
+        Filename.concat bin (output_name tools kind name)
   in
   let root = Filename.concat workspace.root ".ocpkg" in
   mkdir_p root;

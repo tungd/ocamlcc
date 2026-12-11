@@ -51,11 +51,12 @@ let header_files dir =
 let link_inputs ?parallel ?(mode = Build_mode.Release) ?debug_info
     ?(extra_cflags = []) ?cache_dir (request : Request.t) =
   let open Result_syntax in
-  let { Request.single_thread; prefer_prebuilt; include_main; prebuilt_dir;
+  let { Request.target; single_thread; prefer_prebuilt; include_main; prebuilt_dir;
         source_dir; work_dir; toolchain; verbose } = request in
   let debug_info = Build_mode.debug_info mode debug_info in
   let allow_prebuilt =
-    prefer_prebuilt && (Option.is_some prebuilt_dir || mode = Build_mode.Release)
+    prefer_prebuilt && Target.is_host target
+    && (Option.is_some prebuilt_dir || mode = Build_mode.Release)
   in
   let prebuilt =
     if allow_prebuilt then Target.prebuilt_runtime ~single_thread prebuilt_dir
@@ -88,9 +89,8 @@ let link_inputs ?parallel ?(mode = Build_mode.Release) ?debug_info
                     "mode", Build_mode.to_string mode;
                     "debug-info", string_of_bool debug_info;
                     "rc", string_of_bool single_thread;
-                    "main", string_of_bool include_main;
-                    "cc", toolchain.cc_prog]
-                  @ List.map (fun f -> "cc-base", f) toolchain.cc_base_args
+                    "main", string_of_bool include_main]
+                  @ Target.cache_fields target @ Target.Toolchain.cache_fields toolchain
                   @ List.map (fun f -> "cflag", f) extra_cflags
                   @ digests)
               in

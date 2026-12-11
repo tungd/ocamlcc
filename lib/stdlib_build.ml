@@ -193,12 +193,9 @@ let prepare_cached ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
                     (["schema", "1"; "kind", "stdlib";
                       "mode", Build_mode.to_string mode;
                       "debug-info", string_of_bool debug_info;
-                      "target", target.Target.name;
-                      "qbe-target", target.qbe_target;
-                      "qbe-mode", qbe_mode;
-                      "cc", tc.Target.Toolchain.cc_prog;
-                      "ar", tc.ar_prog]
-                    @ List.map (fun f -> "cc-base", f) tc.cc_base_args
+                      "qbe-mode", qbe_mode]
+                    @ Target.cache_fields target
+                    @ Target.Toolchain.cache_fields tc
                     @ List.map (fun f -> "cflag", f) cflags
                     @ digests)
                 in

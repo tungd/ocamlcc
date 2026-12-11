@@ -169,7 +169,7 @@ let () =
             |> unwrap in
         let directory = Option.get (Stdlib_build.interface_dir plan) in
         let archive = Filename.concat directory "libocamlstdlib.a" in
-        Sys_util.run_cmd ~verbose:false toolchain.ar_prog (["rcs"; archive] @ objects)
+        Linker.update_archive ~verbose:false toolchain archive objects
         |> unwrap;
         let summaries = List.map (fun obj -> Filename.remove_extension obj ^ ".opt") objects in
         Export_summary.write_archive ~archive ~units:summaries;
@@ -178,7 +178,7 @@ let () =
       let rt_build_dir = Filename.concat fixture "rt" in
       let _runtime =
         Runtime_build.link_inputs
-          { single_thread = false; prefer_prebuilt = false; include_main = true;
+          { target; single_thread = false; prefer_prebuilt = false; include_main = true;
             prebuilt_dir = None; source_dir = Some runtime_dir; work_dir = rt_build_dir;
             toolchain; verbose = false }
         |> unwrap

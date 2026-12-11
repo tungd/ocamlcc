@@ -83,7 +83,7 @@ let io_result f =
   | Sys_error msg -> Error msg
   | Unix.Unix_error (code, op, path) -> Error (unix_error code op path)
 
-let capture_process prog args stream =
+let capture_process ?env prog args stream =
   let read_fd, write_fd = Unix.pipe ~cloexec:true () in
   let stdout, stderr =
     match stream with
@@ -94,8 +94,10 @@ let capture_process prog args stream =
   Fun.protect ~finally:(fun () -> close_in_noerr channel) (fun () ->
       match
         Fun.protect ~finally:(fun () -> Unix.close write_fd) (fun () ->
-            Unix.create_process prog (Array.of_list (prog :: args))
-              Unix.stdin stdout stderr)
+            let argv = Array.of_list (prog :: args) in
+            match env with
+            | None -> Unix.create_process prog argv Unix.stdin stdout stderr
+            | Some env -> Unix.create_process_env prog argv env Unix.stdin stdout stderr)
       with
       | exception Unix.Unix_error (err, _, _) ->
           Error (Printf.sprintf "cannot start command `%s`: %s" prog (Unix.error_message err))
@@ -104,10 +106,10 @@ let capture_process prog args stream =
           let _, status = Unix.waitpid [] pid in
           Ok (status, String.trim output))
 
-let run_cmd ~verbose ?stdout_file prog args =
+let run_cmd ~verbose ?stdout_file ?env prog args =
   if verbose then
     Printf.eprintf "+ %s %s\n%!" prog (String.concat " " args);
-  let run stdout_fd = capture_process prog args (`Stderr stdout_fd) in
+  let run stdout_fd = capture_process ?env prog args (`Stderr stdout_fd) in
   let result =
     match stdout_file with
     | None -> run Unix.stdout

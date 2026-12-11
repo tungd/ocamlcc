@@ -18,6 +18,7 @@ end
 
 module Runtime = struct
   type t = {
+    target : Target.t;
     single_thread : bool;
     prefer_prebuilt : bool;
     include_main : bool;

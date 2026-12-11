@@ -68,15 +68,7 @@ let headers cfg ~parsed ~include_dirs ~nostdlib ~work_dir steps =
       C_bindgen.generate_headers ~parsed ~include_dirs ~nopervasives:cfg.nopervasives
         ~nostdlib ~work_dir ~output interfaces
 
-let os_label = function
-  | Darwin -> "darwin"
-  | Linux -> "linux"
-  | Ios -> "ios"
-  | Ios_sim -> "ios-sim"
-  | Android -> "android"
-  | Windows -> "windows"
-
-let compute_toolchain_key ~compiler ~qbe ~(target : Target.t) ~mode ~debug_info
+let compute_toolchain_key ~compiler ~qbe ~target ~mode ~debug_info
     ~single_thread ~nostdlib ~nopervasives ~stdlib =
   let stdlib_files =
     match Stdlib_build.interface_dir stdlib with
@@ -91,17 +83,13 @@ let compute_toolchain_key ~compiler ~qbe ~(target : Target.t) ~mode ~debug_info
   let* digests = Build_cache.fingerprints ((compiler :: qbe_files) @ stdlib_files) in
   let fields =
     [ "schema", "1";
-      "target", target.name;
-      "qbe-target", target.qbe_target;
       "qbe-mode", qbe_mode;
-      "os", os_label target.os;
-      "arch", target.arch;
       "mode", Build_mode.to_string mode;
       "debug-info", string_of_bool debug_info;
       "rc", string_of_bool single_thread;
       "nostdlib", string_of_bool nostdlib;
       "nopervasives", string_of_bool nopervasives ]
-    @ digests
+    @ Target.cache_fields target @ digests
   in
   Ok (Sha256.to_hex (Build_cache.key fields))
 
@@ -117,7 +105,7 @@ let parse_make_deps raw =
 
 type native_source = Assembly | C
 
-let compile_native kind ~cache_dir ~verbose (toolchain : Target.Toolchain.t) flags ~work_dir inputs =
+let compile_native kind ~target ~cache_dir ~verbose (toolchain : Target.Toolchain.t) flags ~work_dir inputs =
   match cache_dir with
   | None -> Linker.compile_many ~verbose ~work_dir toolchain flags inputs
   | Some cache ->
@@ -127,8 +115,8 @@ let compile_native kind ~cache_dir ~verbose (toolchain : Target.Toolchain.t) fla
       in
       let store = Filename.concat cache directory in
       let base_fields =
-        [ "schema", "1"; "kind", language; "cc", toolchain.cc_prog ]
-        @ List.map (fun f -> "cc-base", f) toolchain.cc_base_args
+        [ "schema", "1"; "kind", language ]
+        @ Target.cache_fields target @ Target.Toolchain.cache_fields toolchain
         @ List.map (fun f -> "flag", f) flags
       in
       let cache_fields src =
@@ -243,16 +231,16 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
         Option.to_list (Option.map (fun path -> "-I" ^ Filename.dirname path) cfg.emit_header)
       in
       let* unit_objs =
-        compile_native Assembly ~cache_dir ~verbose toolchain
+        compile_native Assembly ~target ~cache_dir ~verbose toolchain
           (pic @ mode_cflags @ cfg.extra_cflags) ~work_dir units.assemblies
       in
       let* shim_objs =
-        compile_native C ~cache_dir ~verbose toolchain
+        compile_native C ~target ~cache_dir ~verbose toolchain
           (["-std=c99"] @ mode_cflags @ pic @ header_flags @ cfg.extra_cflags)
           ~work_dir headers.shim_files
       in
       let* c_objs =
-        compile_native C ~cache_dir ~verbose toolchain
+        compile_native C ~target ~cache_dir ~verbose toolchain
           (pic @ mode_cflags @ header_flags @ cfg.extra_cflags)
           ~work_dir c_inputs
       in
@@ -261,7 +249,7 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
         Runtime_build.link_inputs
           ~mode:cfg.mode ~debug_info:cfg.debug_info ~extra_cflags:cfg.extra_cflags
           ?cache_dir
-          { single_thread; prefer_prebuilt; include_main;
+          { target; single_thread; prefer_prebuilt; include_main;
             prebuilt_dir = cfg.prebuilt_rt_dir; source_dir = cfg.runtime_dir;
             work_dir = Filename.concat work_dir "rt"; toolchain; verbose }
       in

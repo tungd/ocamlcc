@@ -1,6 +1,6 @@
 /* Native implementations of standard-library primitives and Bigarray. */
-#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
-#define _DEFAULT_SOURCE 1
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
 #endif
 #include "arc_internal.h"
 

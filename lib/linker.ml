@@ -25,7 +25,7 @@ let compile_many ?(run = Result_list.map (fun task -> task ()))
   run tasks
 
 let update_archive ~verbose (tc : Target.Toolchain.t) output objects =
-  run_cmd ~verbose tc.ar_prog (["rcs"; output] @ objects)
+  run_cmd ~verbose tc.ar_prog (tc.ar_base_args @ ["rcs"; output] @ objects)
 
 let archive ~verbose tc output objects =
   if Sys.file_exists output then Sys.remove output;
@@ -80,7 +80,7 @@ let link (request : Request.t) =
       | Darwin | Ios | Ios_sim | Android -> ["-lm"]
     in
     let args =
-      toolchain.cc_base_args @ mode @ objects @ flags @ platform @ extra_ldflags
+      toolchain.cc_base_args @ toolchain.cc_link_args @ mode @ objects @ flags @ platform @ extra_ldflags
       @ ["-o"; output]
     in
     let+ () = run_cmd ~verbose toolchain.cc_prog args in

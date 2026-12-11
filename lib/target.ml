@@ -44,6 +44,22 @@ let host_target = lazy (
 
 let detect_host_target () = Lazy.force host_target
 
+let cache_fields t =
+  let os = match t.os with
+    | Darwin -> "darwin"
+    | Linux -> "linux"
+    | Ios -> "ios"
+    | Ios_sim -> "ios-sim"
+    | Android -> "android"
+    | Windows -> "windows"
+  in
+  ["qbe-target", t.qbe_target; "os", os; "arch", t.arch]
+
+let linux_triple t =
+  match t.os with
+  | Linux -> Some ((if t.arch = "arm64" then "aarch64" else t.arch) ^ "-linux-gnu")
+  | Darwin | Ios | Ios_sim | Android | Windows -> None
+
 let pic_flags target = if target.os = Windows then [] else ["-fPIC"]
 
 let max_tailcall_args t ~incoming_arity =
@@ -199,8 +215,16 @@ module Toolchain = struct
   type t = {
     cc_prog : string;
     cc_base_args : string list;
+    cc_link_args : string list;
     ar_prog : string;
+    ar_base_args : string list;
   }
+
+  let cache_fields t =
+    ["cc", t.cc_prog; "ar", t.ar_prog]
+    @ List.map (fun arg -> "cc-base", arg) t.cc_base_args
+    @ List.map (fun arg -> "cc-link", arg) t.cc_link_args
+    @ List.map (fun arg -> "ar-base", arg) t.ar_base_args
 end
 
 let toolchain ?cc_path ?ar_path ?sysroot (t : t) : (Toolchain.t, string) result =
@@ -227,11 +251,40 @@ let toolchain ?cc_path ?ar_path ?sysroot (t : t) : (Toolchain.t, string) result 
             Option.value derived ~default:"ar"
         | None -> "ar")
   in
-  let select ?(args = []) cc_prog = Ok { cc_prog; cc_base_args = args; ar_prog } in
+  let select ?(args = []) ?(cc_link_args = []) ?(archiver = ar_prog, []) cc_prog =
+    let ar_prog, ar_base_args = Option.fold ~none:archiver ~some:(fun ar -> ar, []) ar_path in
+    Ok { cc_prog; cc_base_args = args; cc_link_args; ar_prog; ar_base_args }
+  in
+  let sysroot = Option.map realpath_or_self sysroot in
   let sysroot_flag = Option.to_list (Option.map (fun path -> "--sysroot=" ^ path) sysroot) in
   let apple_tool sdk arch deployment =
     let sysroot = Option.fold ~none:[] ~some:(fun path -> ["-isysroot"; path]) sysroot in
     select ~args:(["--sdk"; sdk; "clang"; "-arch"; arch] @ deployment @ sysroot) "xcrun"
+  in
+  let linux_cross triple =
+    let gcc_name = triple ^ "-gcc" in
+    let zig = lazy (find_in_path "zig") in
+    let elf_archiver () =
+      match find_in_path (triple ^ "-ar"), find_in_path "llvm-ar" with
+      | Some ar, _ | None, Some ar -> Some (ar, [])
+      | None, None -> Option.map (fun zig -> zig, ["ar"]) (Lazy.force zig)
+    in
+    match find_in_path gcc_name, sysroot with
+    | Some cc, _ -> select ~args:sysroot_flag ?archiver:(elf_archiver ()) cc
+    | None, Some _ ->
+        let archiver = match ar_path with Some ar -> Some (ar, []) | None -> elf_archiver () in
+        (match find_in_path "clang", find_in_path "ld.lld", archiver with
+         | Some clang, Some lld, Some archiver ->
+             select ~args:(("--target=" ^ triple) :: sysroot_flag)
+               ~cc_link_args:["--ld-path=" ^ lld] ~archiver clang
+         | _ -> Error ("cannot locate a Linux toolchain for " ^ t.name
+                       ^ " with --sysroot (use " ^ gcc_name ^ " or clang, ld.lld and llvm-ar)"))
+    | None, None ->
+        (match Lazy.force zig with
+         | Some zig when t.arch = "x86_64" || t.arch = "arm64" ->
+             select ~args:["cc"; "-target"; triple] ~archiver:(zig, ["ar"]) zig
+         | _ -> Error ("cannot locate cross-compiler " ^ gcc_name
+                       ^ " (install Zig for Linux amd64/arm64 or pass --cc)"))
   in
   match cc_path with
   | Some cc -> select ~args:sysroot_flag cc
@@ -247,13 +300,8 @@ let toolchain ?cc_path ?ar_path ?sysroot (t : t) : (Toolchain.t, string) result 
            | Some cc -> select ~args:sysroot_flag cc
            | None -> Error ("cannot locate Android NDK clang for " ^ t.name
                            ^ " (pass --cc or set ANDROID_NDK_HOME)"))
-      | Linux when host.os = Linux && host.arch = t.arch -> select "cc"
-      | Linux ->
-          let arch = if t.arch = "arm64" then "aarch64" else t.arch in
-          let gcc_name = arch ^ "-linux-gnu-gcc" in
-          (match find_in_path gcc_name with
-           | Some cc -> select cc
-           | None -> Error ("cannot locate cross-compiler " ^ gcc_name ^ " (pass --cc)"))
+      | Linux when host.os = Linux && host.arch = t.arch -> select ~args:sysroot_flag "cc"
+      | Linux -> linux_cross (Option.get (linux_triple t))
       | Windows ->
           (match find_in_path "x86_64-w64-mingw32-gcc" with
            | Some cc -> select cc

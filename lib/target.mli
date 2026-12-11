@@ -13,14 +13,20 @@ val detect_host_target : unit -> t
 val max_tailcall_args : t -> incoming_arity:int -> int
 val resolve : string -> (t, string) result
 val is_host : t -> bool
+val cache_fields : t -> (string * string) list
+val linux_triple : t -> string option
 val pic_flags : t -> string list
 
 module Toolchain : sig
   type t = {
     cc_prog : string;
     cc_base_args : string list;
+    cc_link_args : string list;
     ar_prog : string;
+    ar_base_args : string list;
   }
+
+  val cache_fields : t -> (string * string) list
 end
 
 val toolchain :

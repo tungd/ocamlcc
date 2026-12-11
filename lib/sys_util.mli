@@ -25,7 +25,8 @@ val realpath_or_self : string -> string
 val files_with_extensions : string -> string list -> string list
 
 val run_cmd :
-  verbose:bool -> ?stdout_file:string -> string -> string list -> (unit, string) result
+  verbose:bool -> ?stdout_file:string -> ?env:string array -> string -> string list ->
+  (unit, string) result
 (** Run a command directly. Capture stderr for diagnostics on failure. *)
 
 val capture_cmd : string -> string list -> (string, string) result

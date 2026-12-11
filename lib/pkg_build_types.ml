@@ -1,6 +1,7 @@
 module Toolchain = struct
   type t = {
     target : Target.t;
+    sysroot : string option;
     commands : Target.Toolchain.t;
     qbe : string;
     stdlib : string;
@@ -25,6 +26,7 @@ module Workspace = struct
   type options = {
     product : Product.t;
     output : string option;
+    sysroot : string option;
     depfile : string option;
     test_name : string option;
     extra_ldflags : string list;
