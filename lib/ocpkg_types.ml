@@ -84,6 +84,39 @@ module Schema = struct
   module Rewriter = struct
     type t = { package : Package_name.t; args : string list }
   end
+  module C_port = struct
+    module Requirement : sig
+      type t
+      val of_fields : string list -> (t, string) result
+      val fields : t -> string list
+    end = struct
+      type t = { name : string; version : (string * string) option }
+
+      let of_fields fields =
+        let valid_name name =
+          name <> "" && alphanumeric name.[0]
+          && String.for_all (function '+' | '-' | '_' | '.' -> true | c -> alphanumeric c) name
+        in
+        match fields with
+        | [name] when valid_name name -> Ok {name; version = None}
+        | [name; op; version] when valid_name name && List.mem op ["="; "<"; ">"; "<="; ">="]
+            && version <> "" && String.for_all (fun c -> Char.code c > 32 && c <> '\127') version ->
+            Ok {name; version = Some (op, version)}
+        | _ -> Error "expected pkg_config NAME [OP VERSION]"
+
+      let fields {name; version} =
+        name :: Option.fold ~none:[] ~some:(fun (op, version) -> [op; version]) version
+    end
+
+    type t = {
+      include_dirs : Rel_path.t list;
+      pkg_config : Requirement.t list;
+      cflags : string list;
+      ldflags : string list;
+    }
+
+    let empty = {include_dirs = []; pkg_config = []; cflags = []; ldflags = []}
+  end
   type test = { name : Package_name.t; entry : string; source_dir : string option }
   type archive = { url : string; digest : Sha256.t; root : Rel_path.t }
   type source = Archive of archive | Local of Rel_path.t | Replacement of string
@@ -97,8 +130,7 @@ module Schema = struct
     requirements : requirement list;
     ppx : Rewriter.t list;
     c_sources : Rel_path.t list;
-    cflags : string list;
-    ldflags : string list;
+    c_port : C_port.t;
     public_mli : Rel_path.t list;
     single_thread_rc : bool;
     replacements : (Package_name.t * string) list;
@@ -128,8 +160,7 @@ module Schema = struct
     executable : Package_name.t option;
     is_ppx : bool;
     preprocess : Rewriter.t list;
-    cflags : string list;
-    ldflags : string list;
+    c_port : C_port.t;
     license : string option;
   }
   type lock = {

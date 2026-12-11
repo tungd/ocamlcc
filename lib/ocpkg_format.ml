@@ -2,7 +2,7 @@ include Ocpkg_types.Schema
 
 let project project =
   { project; kind = Exe; entry = None; source_dirs = []; snapshot = "default";
-    requirements = []; ppx = []; c_sources = []; cflags = []; ldflags = []; public_mli = [];
+    requirements = []; ppx = []; c_sources = []; c_port = C_port.empty; public_mli = [];
     single_thread_rc = false; replacements = []; paths = []; overlays = [];
     source_files = []; excludes = []; link_objects = []; wrapping = Flat; exports = [];
     tests = [] }
@@ -108,6 +108,20 @@ let rewriter line package args =
     invalid line "NUL in PPX arguments";
   { Rewriter.package = name line package; args }
 
+let read_c_port line directive args (port : C_port.t) =
+  match directive, args with
+  | "cflag", [value] -> {port with cflags = value :: port.cflags}
+  | "ldflag", [value] -> {port with ldflags = value :: port.ldflags}
+  | "c_include", [directory] -> {port with include_dirs = path line directory :: port.include_dirs}
+  | "pkg_config", fields ->
+      let requirement = checked line (C_port.Requirement.of_fields fields) in
+      {port with pkg_config = requirement :: port.pkg_config}
+  | _ -> invalid line ("expected one value for " ^ directive)
+
+let finish_c_port (port : C_port.t) =
+  { C_port.include_dirs = List.rev port.include_dirs; pkg_config = List.rev port.pkg_config;
+    cflags = List.rev port.cflags; ldflags = List.rev port.ldflags }
+
 let read_manifest rows =
   let fields = Hashtbl.create 8 in
   let scalar line field =
@@ -129,7 +143,7 @@ let read_manifest rows =
         unique "test" (fun (test : test) -> Package_name.to_string test.name) state.tests;
         { state with requirements = sorted_requirements state.requirements;
           source_dirs = List.rev state.source_dirs; c_sources = List.rev state.c_sources;
-          cflags = List.rev state.cflags; ldflags = List.rev state.ldflags;
+          c_port = finish_c_port state.c_port;
           public_mli = List.rev state.public_mli; replacements = List.rev state.replacements;
           paths = List.rev state.paths; overlays = List.rev state.overlays;
           source_files = List.rev state.source_files; excludes = List.rev state.excludes;
@@ -157,8 +171,8 @@ let read_manifest rows =
                   {state with source_dirs = path line value :: state.source_dirs}
               | false, ["c_source"; value] ->
                   {state with c_sources = path line value :: state.c_sources}
-              | false, ["cflag"; value] -> {state with cflags = value :: state.cflags}
-              | false, ["ldflag"; value] -> {state with ldflags = value :: state.ldflags}
+              | false, ("cflag" | "ldflag" | "c_include" | "pkg_config" as directive) :: args ->
+                  {state with c_port = read_c_port line directive args state.c_port}
               | false, ["public_mli"; value] ->
                   {state with public_mli = path line value :: state.public_mli}
               | false, ["single_thread_rc"; value] ->
@@ -214,6 +228,12 @@ let row buffer ~indent fields =
 let print_rewriter line key (ppx : Rewriter.t) =
   line (key :: Package_name.to_string ppx.package :: ppx.args)
 
+let print_c_port line (port : C_port.t) =
+  List.iter (fun flag -> line ["cflag"; flag]) port.cflags;
+  List.iter (fun flag -> line ["ldflag"; flag]) port.ldflags;
+  List.iter (fun dir -> line ["c_include"; Rel_path.to_string dir]) port.include_dirs;
+  List.iter (fun pkg -> line ("pkg_config" :: C_port.Requirement.fields pkg)) port.pkg_config
+
 let print_manifest manifest =
   let buffer = Buffer.create 128 in
   let line = row buffer ~indent:false in
@@ -240,8 +260,7 @@ let print_manifest manifest =
   end;
   List.iter (print_rewriter line "ppx") manifest.ppx;
   List.iter (rel "c_source") manifest.c_sources;
-  List.iter (fun flag -> line ["cflag"; flag]) manifest.cflags;
-  List.iter (fun flag -> line ["ldflag"; flag]) manifest.ldflags;
+  print_c_port line manifest.c_port;
   List.iter (fun obj -> line ["link_object"; obj]) manifest.link_objects;
   List.iter (rel "public_mli") manifest.public_mli;
   if manifest.single_thread_rc then line ["single_thread_rc"; "true"];
@@ -258,9 +277,10 @@ let print_manifest manifest =
 
 let read_recipe ~allow_replacement line package fields =
   let fields = List.map (fun (line, tokens) -> line, List.hd tokens, List.tl tokens) fields in
+  let is_c_port = function "cflag" | "ldflag" | "c_include" | "pkg_config" -> true | _ -> false in
   let valid = ["dep"; "url"; "sha256"; "root"; "local"; "replacement"; "tree"; "wrapped";
-               "file"; "export"; "executable"; "ppx"; "preprocess"; "license"; "cflag"; "ldflag"] in
-  List.iter (fun (line, key, _) -> if not (List.mem key valid) then
+               "file"; "export"; "executable"; "ppx"; "preprocess"; "license"] in
+  List.iter (fun (line, key, _) -> if not (List.mem key valid || is_c_port key) then
       invalid line ("invalid package directive: " ^ key)) fields;
   let values key read =
     List.filter_map (fun (line, field, args) ->
@@ -325,9 +345,11 @@ let read_recipe ~allow_replacement line package fields =
     | package :: args -> rewriter line package args
     | [] -> invalid line "expected a PPX package after preprocess") in
   let license = optional "license" as_text in
+  let c_port = List.fold_left (fun port (line, key, args) ->
+    if is_c_port key then read_c_port line key args port else port) C_port.empty fields |> finish_c_port in
   { package; dependencies = List.sort Package_name.compare dependencies; source; tree;
     wrapping; files = List.sort (fun a b -> String.compare (Comp_input.name a) (Comp_input.name b)) files;
-    exports; executable; is_ppx; preprocess; license; cflags = many "cflag" as_text; ldflags = many "ldflag" as_text }
+    exports; executable; is_ppx; preprocess; license; c_port }
 
 let read_packages ~allow_replacement rows =
   let rec read acc = function
@@ -396,8 +418,7 @@ let print_recipe buffer recipe =
   if recipe.is_ppx then text "ppx" "true";
   List.iter (print_rewriter line "preprocess") recipe.preprocess;
   Option.iter (text "license") recipe.license;
-  List.iter (text "cflag") recipe.cflags;
-  List.iter (text "ldflag") recipe.ldflags;
+  print_c_port line recipe.c_port;
   List.sort String.compare recipe.exports |> List.iter (text "export");
   List.sort (fun a b -> String.compare (Comp_input.name a) (Comp_input.name b)) recipe.files
   |> List.iter (fun file ->

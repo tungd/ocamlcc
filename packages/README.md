@@ -54,6 +54,14 @@ executable and shared-library linker arguments. Each directive contains a
 single argument. Workspace C sources compile on each build so the C compiler
 can read their current headers. Executable and shared-library builds with
 custom linker flags relink so the linker can resolve their current inputs.
+
+Use `pkg_config NAME` or `pkg_config NAME >= VERSION` to resolve C compiler
+and linker flags for a system library. Use `c_include DIRECTORY` for
+headers in your port. In `ocpkg.mod` the path is relative to the manifest.
+In a snapshot recipe it refers to staged `file` destinations. These
+directives apply to root workspaces, path packages, and locked recipes.
+Set `PKG_CONFIG` or `PKG_CONFIG_LIBDIR` to select a target's package
+configuration when cross-compiling.
 [Package formats and build inputs](../.okf/concepts/package-catalog.md)
 
 ## Daily-use packages

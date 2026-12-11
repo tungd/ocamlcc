@@ -4,7 +4,7 @@ title: Native package catalog and workspace builder
 description: Pinned package metadata, verified vendoring, offline incremental compilation, and the Crunch integration.
 status: draft
 tags: [packages, supply-chain, build-cache, compatibility]
-generated: { by: codex/1, at: 2026-12-11T08:00:00Z }
+generated: { by: codex/1, at: 2026-12-11T07:57:00Z }
 sources:
   - id: user-design
     resource: conversation:ocamlcc-package-companion-2026-11-18
@@ -252,6 +252,18 @@ to their sources, supply compiler arguments with `cflag`, and supply
 downstream executable or shared-library linker arguments with `ldflag`.
 C source and header names may contain hyphens, so recipes can preserve
 upstream header names and their corresponding includes.
+
+## Native C dependencies
+
+Manifests and recipes accept `pkg_config NAME [OP VERSION]` and repeatable
+`c_include DIRECTORY` directives. The lock preserves these recipe fields.
+Include directories refer to workspace-relative or staged recipe paths.
+Path-package header edits and changes in the flags returned by
+`pkg-config` change the package cache key. A dependency's resolved linker
+arguments are used by executable and shared-library links and are
+included in the published package's `ldflags` file. Cross-target queries
+use an explicitly selected `PKG_CONFIG` or `PKG_CONFIG_LIBDIR`.
+`ninja -j1 ocpkg_pkg_config` builds and runs against a real C library.
 
 # Monorepo path packages
 

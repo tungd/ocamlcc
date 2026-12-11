@@ -21,6 +21,7 @@ type pack = {
   directory : string;
   archive : string;
   extra_objects : string list;
+  ldflags : string list;
   units : string list;
 }
 
@@ -79,13 +80,9 @@ let dep_exports = function
   | Vendored recipe -> recipe.exports
   | Path_pkg pkg -> pkg.path_manifest.exports
 
-let dep_cflags = function
-  | Vendored recipe -> recipe.cflags
-  | Path_pkg pkg -> pkg.path_manifest.cflags
-
-let dep_ldflags = function
-  | Vendored recipe -> recipe.ldflags
-  | Path_pkg pkg -> pkg.path_manifest.ldflags
+let dep_c_port = function
+  | Vendored recipe -> recipe.c_port
+  | Path_pkg pkg -> pkg.path_manifest.c_port
 
 let dep_executable = function
   | Vendored recipe -> recipe.executable
@@ -221,6 +218,16 @@ let collect_manifest_inputs ~root (manifest : manifest) =
       manifest.c_sources
   in
   let* () =
+    Result_list.iter (fun directory ->
+      let rel = Rel_path.to_string directory in
+      let* full = resolve_dir ~label:"c_include" rel in
+      files_under ~accept:(fun name -> Filename.check_suffix name ".h") full
+      |> Result_list.iter (fun (name, path) ->
+          let key = if rel = "." then name else Filename.concat rel name in
+          if Hashtbl.mem c_tbl key then Ok () else add_c ~allow_override:false key path))
+      manifest.c_port.include_dirs
+  in
+  let* () =
     Result_list.iter (fun dir ->
       walk_sources ~accept:(fun name -> has_ocaml_suffix name || has_c_or_h_suffix name) dir
       |> Result_list.iter (fun (rel, p) ->
@@ -245,7 +252,8 @@ type prepared_pack = {
   elapsed : float;
 }
 
-let path_pkg_fingerprint_key ~tools ~scope ~rewriter (pkg : Pkg_project.path_package) files link_objects =
+let path_pkg_fingerprint_key ~tools ~scope ~rewriter ~c_port_fields
+    (pkg : Pkg_project.path_package) files link_objects =
   let m = pkg.path_manifest in
   let hasher = Digest_index.file tools.Pkg_toolchain.index in
   let* file_fields = Result_list.map (fun (rel_name, disk_path) ->
@@ -258,8 +266,8 @@ let path_pkg_fingerprint_key ~tools ~scope ~rewriter (pkg : Pkg_project.path_pac
       "path_pkg", Package_name.to_string pkg.path_pkg_name;
       "wrapping", (match m.wrapping with Flat -> "false" | Wrapped w -> w) ]
     @ List.map (fun e -> "export", e) (List.sort String.compare m.exports)
-    @ List.map (fun f -> "cflag", f) m.cflags
-    @ List.map (fun f -> "ldflag", f) m.ldflags
+    @ List.map (fun dir -> "c_include", Rel_path.to_string dir) m.c_port.include_dirs
+    @ c_port_fields
     @ Option.fold ~none:[] ~some:Pkg_compile.Rewriter.cache_fields rewriter
     @ List.concat file_fields
     @ obj_fields
@@ -283,12 +291,18 @@ let select_packs ~dependencies packs roots =
 let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter source =
   let selected = select_packs ~dependencies prior (dependencies source) in
   let scope = package_scope selected in
+  let port = dep_c_port source in
+  let* native = Pkg_c_port.resolve ~target:tools.Pkg_toolchain.target ~package:(dep_name_str source) port in
+  let c_port_fields =
+    List.map (fun flag -> "cflag", flag) native.cflags
+    @ List.map (fun flag -> "ldflag", flag) native.ldflags in
   let* key, extra_objects, stage_inputs =
     match source with
     | Vendored recipe ->
         let key =
           Build_cache.key (["toolchain", Sha256.to_hex tools.Pkg_toolchain.fingerprint;
                               "recipe", print_snapshot [recipe]]
+              @ c_port_fields
               @ Option.fold ~none:[] ~some:Pkg_compile.Rewriter.cache_fields rewriter
               @ Build_cache.digest_fields "dependency" scope.package_keys)
         in
@@ -301,7 +315,7 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
         Ok (key, [], stage_inputs)
     | Path_pkg pkg ->
         let* files, link_objects = collect_manifest_inputs ~root:pkg.path_root pkg.path_manifest in
-        let* key = path_pkg_fingerprint_key ~tools ~scope ~rewriter pkg files link_objects in
+        let* key = path_pkg_fingerprint_key ~tools ~scope ~rewriter ~c_port_fields pkg files link_objects in
         Ok (key, link_objects, fun () -> Ok files)
   in
   let store = Filename.concat tools.cache "pkg" in
@@ -311,7 +325,8 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
     let archive = package_archive directory source in
     let+ outputs = Build_cache.fingerprints ~hasher:(Digest_index.hasher tools.index) [archive; archive ^ ".opt"] in
     let id = Build_cache.key (("recipe", Sha256.to_hex key) :: outputs) in
-    { pack = {source; id; directory; archive; extra_objects; units}; hit; compiled; elapsed }
+    { pack = {source; id; directory; archive; extra_objects; ldflags = native.ldflags; units};
+      hit; compiled; elapsed }
   in
   let hasher = Digest_index.hasher tools.Pkg_toolchain.index in
   match Build_cache.peek ~hasher ~store ~key () with
@@ -339,9 +354,11 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
             let files = List.map fst files in
             let sources = module_sources files in
             let c_sources = native_sources files in
-            let extra_cflags = match source with
-              | Vendored _ -> dep_cflags source
-              | Path_pkg _ -> ("-I" ^ staging) :: dep_cflags source
+            let include_flags = Pkg_c_port.include_flags ~root:staging port in
+            let extra_cflags =
+              match source with
+              | Vendored _ -> include_flags @ native.cflags
+              | Path_pkg _ -> ("-I" ^ staging) :: (include_flags @ native.cflags)
             in
             let cache = match source with
               | Vendored _ -> None
@@ -436,7 +453,7 @@ let resolve_root_inputs (workspace : Pkg_project.t) selected_test =
   let here = Rel_path.resolve ~root in
   let entry_path path = realpath_or_self (resolve_relative ~root path) in
   let paths = List.map (fun (_, path) -> realpath_or_self path) pairs in
-  let ocaml_sources = module_sources paths and c_sources = native_sources paths in
+  let ocaml_sources = module_sources paths and c_inputs = List.filter has_c_or_h_suffix paths in
   let interfaces = List.map here manifest.public_mli in
   let entry, project =
     match selected_test with
@@ -462,7 +479,7 @@ let resolve_root_inputs (workspace : Pkg_project.t) selected_test =
     else (Hashtbl.add seen path (); true)
   in
   Ok (List.filter add (project @ List.map realpath_or_self interfaces) @ Option.to_list entry,
-      c_sources, link_objects)
+      c_inputs, link_objects)
 
 let inputs (workspace : Pkg_project.t) selected_test =
   match resolve_root_inputs workspace selected_test with
@@ -515,7 +532,7 @@ let link_ppx_driver (tools : Pkg_toolchain.t) ~held packs =
         let extra_objects = List.concat_map (fun pack -> pack.extra_objects) (List.rev packs) in
         let* runtime = Pkg_toolchain.runtime ~held tools ~include_main:true in
         let internal_objects = Pkg_toolchain.stdlib_link_inputs tools ~archive:true @ runtime in
-        let extra_ldflags = List.concat_map (fun pack -> dep_ldflags pack.source) (List.rev packs) in
+        let extra_ldflags = List.concat_map (fun pack -> pack.ldflags) (List.rev packs) in
         let+ _ = Linker.link
           { mode = Executable; target = tools.target; toolchain = tools.commands;
             work_dir; output;
@@ -569,11 +586,10 @@ let digest_objects index ~work_dir paths =
       else Digest_index.file index in
     let+ digest = file path in "object", Sha256.to_hex digest) paths
 
-let link tools ~workspace ~work_dir ~kind ~output ~user_objects ~internal_objects ~dependency_ldflags =
+let link tools ~workspace ~work_dir ~kind ~output ~user_objects ~internal_objects ~ldflags =
   let mode = match kind with
     | Exe -> Linker.Executable | Static -> Static | Shared -> Shared None | Ppx -> assert false
   in
-  let ldflags = dependency_ldflags @ workspace.Pkg_project.manifest.ldflags in
   let explicit_install_name =
     List.exists (fun flag ->
       String.split_on_char ',' flag |> List.exists (fun part ->
@@ -595,7 +611,7 @@ let link tools ~workspace ~work_dir ~kind ~output ~user_objects ~internal_object
             "mode", (match kind with Exe -> "exe" | Static -> "static" | Shared -> "shared" | Ppx -> assert false);
             "output", output]
             @ List.map (fun flag -> "ldflag", flag) extra_ldflags @ fingerprints) in
-      let link_receipt = Filename.concat workspace.root ".ocpkg/cache/link" in
+      let link_receipt = Filename.concat workspace.Pkg_project.root ".ocpkg/cache/link" in
       mkdir_p link_receipt;
       Some (Filename.concat link_receipt (Sha256.to_hex key))
   in
@@ -751,7 +767,7 @@ let with_verified_toolchain ?pool ?progress ~held
   let* lock = Pkg_project.read_lock workspace in
   let* () = Pkg_vendor.verify ~index ~vendor:(Pkg_project.vendor_dir workspace) lock.packages in
   let* tools = Pkg_toolchain.prepare ~index ~cache ~target ~single_thread
-      ~cflags:workspace.manifest.cflags ~verbose:options.verbose
+      ~cflags:workspace.manifest.c_port.cflags ~verbose:options.verbose
       ~mode:options.mode ?debug_info:options.debug_info ~pool ~held ~progress () in
   run tools lock))
 
@@ -760,6 +776,9 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
     Error "build a PPX package through a consumer's ppx directive"
   else
   with_verified_toolchain ?pool ?progress ~held workspace options ~target (fun tools lock ->
+  let port = workspace.manifest.c_port in
+  let* native = Pkg_c_port.resolve ~target:tools.target
+      ~package:(Package_name.to_string workspace.manifest.project) port in
   let* { packs; rewriter; driver_paths; path_packages } =
     prepare_workspace_dependencies tools ~held ~apply_root:true workspace lock in
   let catalog_exe =
@@ -785,7 +804,8 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
   let root = Filename.concat workspace.root ".ocpkg" in
   mkdir_p root;
   with_temp_dir ~temp_dir:root "build-" (fun work_dir ->
-    let* sources, c_sources, root_link_objects = resolve_root_inputs workspace selected_test in
+    let* sources, c_inputs, root_link_objects = resolve_root_inputs workspace selected_test in
+    let c_sources = native_sources c_inputs in
     if sources = [] && catalog_exe = None then Error "no OCaml sources in the project"
     else
       let compiled_dir = Filename.concat work_dir "units" in
@@ -832,8 +852,10 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
           | _ -> []
       in
       let* app =
+        let cflags = Pkg_c_port.include_flags ~root:workspace.root port in
         let res =
-          Pkg_compile.compile ~tools ~scope ~wrapping ~exports ~cache ~unit_renames
+          Pkg_compile.compile ~tools:{tools with cflags = native.cflags} ~scope ~wrapping ~exports
+            ~cache ~cflags ~unit_renames
             ?rewriter ~held ~on_event ~sources ~c_sources ~directory:compiled_dir ()
         in
         Option.iter (fun s ->
@@ -864,12 +886,12 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
       let include_main = kind = Exe in
       let* runtime = Pkg_toolchain.runtime ~held tools ~include_main in
       let internal_objects = Pkg_toolchain.stdlib_link_inputs tools ~archive:include_main @ runtime in
-      let dependency_ldflags =
-        List.concat_map (fun pack -> dep_ldflags pack.source) (List.rev packs)
-        @ options.extra_ldflags
+      let ldflags =
+        List.concat_map (fun pack -> pack.ldflags) (List.rev packs)
+        @ options.extra_ldflags @ native.ldflags
       in
       let+ built =
-        link tools ~workspace ~work_dir ~kind ~output ~user_objects ~internal_objects ~dependency_ldflags
+        link tools ~workspace ~work_dir ~kind ~output ~user_objects ~internal_objects ~ldflags
       in
       Option.iter (fun dep_raw ->
         let dep_path = absolute_path dep_raw in
@@ -883,7 +905,7 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
         let all_deps =
           [ Filename.concat workspace.root "ocpkg.mod";
             Filename.concat workspace.root "ocpkg.lock" ]
-          @ sources @ c_sources @ root_link_objects @ pack_deps @ driver_paths
+          @ sources @ c_inputs @ root_link_objects @ pack_deps @ driver_paths
         in
         let seen = Hashtbl.create 128 in
         let unique_deps =
@@ -1121,7 +1143,9 @@ let publish (workspace : Pkg_project.t) (options : options) ~into ~names =
             let destination = Filename.concat into (dep_name_str pack.source) in
             copy_tree pack.directory destination;
             write_if_changed (Filename.concat destination "ldflags")
-              (String.concat " " (dep_ldflags pack.source));
+              (String.concat " " (List.map (fun flag ->
+                if String.exists (function ' ' | '\t' | '\'' | '"' | '\\' -> true | _ -> false) flag
+                then Filename.quote flag else flag) pack.ldflags));
             destination
           in
           Ok (List.map publish_pack selected))))

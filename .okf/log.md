@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-11 (codex/1) — Added [native C dependency metadata](/concepts/package-catalog.md#native-c-dependencies) to manifests and locked recipes, with target-aware pkg-config flags and staged header directories.
+
 - 2026-12-11 (codex/1) — Added [Merlin configuration](/concepts/package-catalog.md#editor-configuration) for native workspace interfaces, wrapped path packages, locked dependencies, and host PPX drivers.
 
 - 2026-12-10 (codex/1) — Recorded the [final compile-memory comparison](/concepts/compile-memory.md#final-measurements). Compiler-library peak RSS fell from 356,909,056 to 173,195,264 bytes on host and from 362,528,768 to 184,565,760 bytes on Stage 2. The 57-unit Stage 2 package command fell from 152,240,128 to 92,864,512 bytes, and its compiler process peaked at 47,415,296 bytes. The serial host, runtime and sanitizer suites passed. Bootstrap matched all 480 Stage 2 and Stage 3 SSA and assembly files. The rebuilt Stage 2 `ocpkg` passed both PPX suites after the Ninja-owned rebuild was changed to skip redundant cache hashing.

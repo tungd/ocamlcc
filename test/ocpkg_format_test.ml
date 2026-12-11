@@ -67,8 +67,8 @@ let () =
   assert (canonical = print_manifest (require (parse_manifest canonical)));
   assert (List.map (fun (item : requirement) -> Package_name.to_string item.name)
             modfile.requirements = ["cmdliner"; "zed"]);
-  assert (modfile.cflags = ["-DHELLO=\"a b\""]);
-  assert (modfile.ldflags = ["-Wl,#example"]);
+  assert (modfile.c_port.cflags = ["-DHELLO=\"a b\""]);
+  assert (modfile.c_port.ldflags = ["-Wl,#example"]);
   assert (modfile.wrapping = Wrapped "App");
   assert (modfile.exports = ["App"; "Extra"]);
   assert (List.map (fun (k, v) -> Package_name.to_string k, v) modfile.paths = ["atlas", "../atlas"]);
