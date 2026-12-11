@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-11 (codex/1) — Cross-compiled Linux amd64 and arm64 executables on macOS ARM64. The direct `occ` and locked `ocpkg` fixtures matched their host output byte-for-byte in OrbStack. Both package targets reused the same Mach-O PPX drivers and cached all four OCaml compilation steps on repeat. The Debian amd64 SDK test resolved target zlib despite a host pkg-config decoy. Law Watch at `d2d6e36` built against the same SDK and passed its native HTTP SQLite-lock retry test. The scratch Law Watch manifest used pkg-config for ICU and libcurl with the checked-in lockfile. [Linux cross builds](/concepts/build-pipeline.md#linux-cross-builds)
+
 - 2026-12-11 (codex/1) — Verified the host, runtime, sanitizer, editor, and Stage 2 package tests on macOS ARM64. In three cold runs per toolchain, median `multi-ocpkg` peak RSS changed by −344,064 bytes on host and +376,832 bytes on Stage 2. [Compile-memory results](/concepts/compile-memory.md#package-ecosystem-regression-check)
 
 - 2026-12-11 (codex/1) — Added [Optint, Cstruct and Encore](/concepts/package-catalog.md#native-networking-and-parsing-libraries) to the default snapshot and exercised the existing Digestif port in the same native runtime fixture.

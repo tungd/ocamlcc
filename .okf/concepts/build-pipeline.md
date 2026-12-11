@@ -6,7 +6,7 @@ tags: [build, ninja, ocamlopt, qbe]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-10T09:50:00Z
+  at: 2026-12-11T09:38:30Z
 sources:
   - id: build-ninja
     resource: ../build.ninja
@@ -237,7 +237,42 @@ Bindgen reserves legal record member names before escaping C and C++ keywords an
 
 # Linux runtime compilation
 
-The Linux PAL and libc bindings request the default glibc interfaces before including headers. Strict C11 builds use these interfaces for the monotonic clock, anonymous mappings and mutex attributes.
+The Linux PAL requests the default glibc interfaces for the monotonic clock,
+anonymous mappings and mutex attributes. The libc primitives request GNU
+interfaces for `pthread_setname_np` before including headers so strict C11
+compilers see the declaration.
+
+# Linux cross builds
+
+`occ build` and `ocpkg build` accept `--target linux-amd64` and
+`--target linux-arm64`. On macOS the compiler and QBE run on the host and
+emit target assembly. The C driver assembles that output, compiles runtime
+sources and C stubs, and links an ELF executable. The native archive tool
+packages ELF objects. The Linux targets compile the standard library from
+`stdlib.sources` and ARC from the runtime sources. Build cache keys include
+the target OS and architecture, the QBE target, and the native tools and
+their arguments.
+
+The driver uses target GNU tools when available. With Zig on `PATH`, the
+fallback uses `zig cc` and `zig ar` for the corresponding Linux GNU target.
+For system dependencies, pass `--sysroot DIR` to select a development tree
+for the target distribution and architecture. When GNU cross GCC is absent,
+the sysroot form uses `clang`, `ld.lld`, and an ELF archiver (`llvm-ar`, a
+target `ar`, or `zig ar`) from `PATH`. The SDK supplies target headers,
+startup objects, and shared libraries.
+
+```sh
+occ build --target linux-arm64 main.ml model.ml stub.c -o program-linux-arm64
+ocpkg build -j1 --target linux-amd64 --sysroot /path/to/linux-amd64-sdk
+```
+
+`ninja -j1 test_linux_cross` builds both Linux architectures and the host
+fixture, then compares stdout with `cmp` after running the Linux executables
+via Docker on OrbStack. The test exercises direct `occ`, `ocpkg` with C and
+Fiber, locked ARC Unix and Jsont packages, and reuse of the host PPX drivers.
+`OCC_LINUX_AMD64_SYSROOT=/path/to/linux-amd64-sdk ninja -j1 test_linux_cross_sysroot`
+exercises target `pkg-config` resolution against zlib. The Linux container
+executes the built programs. All compilation in these tests runs locally.
 
 # Missing toolchain executables
 

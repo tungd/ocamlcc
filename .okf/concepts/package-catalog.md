@@ -4,7 +4,7 @@ title: Native package catalog and workspace builder
 description: Pinned package metadata, verified vendoring, offline incremental compilation, and the Crunch integration.
 status: draft
 tags: [packages, supply-chain, build-cache, compatibility]
-generated: { by: codex/1, at: 2026-12-11T08:45:36Z }
+generated: { by: codex/1, at: 2026-12-11T09:38:30Z }
 sources:
   - id: user-design
     resource: conversation:ocamlcc-package-companion-2026-11-18
@@ -305,9 +305,26 @@ Include directories refer to workspace-relative or staged recipe paths.
 Path-package header edits and changes in the flags returned by
 `pkg-config` change the package cache key. A dependency's resolved linker
 arguments are used by executable and shared-library links and are
-included in the published package's `ldflags` file. Cross-target queries
-use an explicitly selected `PKG_CONFIG` or `PKG_CONFIG_LIBDIR`.
+included in the published package's `ldflags` file. With `--sysroot` on
+Linux targets, `ocpkg` searches the SDK's multiarch `usr/lib`, `usr/lib`,
+and `usr/share` pkg-config directories. It sets `PKG_CONFIG_SYSROOT_DIR` and
+clears `PKG_CONFIG_PATH` for those subprocesses. A cross build without a
+sysroot can provide a target `PKG_CONFIG` executable or `PKG_CONFIG_LIBDIR`.
 `ninja -j1 ocpkg_pkg_config` builds and runs against a real C library.
+
+## Cross-compiling Linux workspaces
+
+`ocpkg build --target linux-amd64` and `--target linux-arm64` use the same
+lock and vendor tree as `ocpkg build` on the host. Target packages, C stubs,
+stdlib, ARC runtime, and link results use target-specific cache keys. For
+non-host Linux amd64 and arm64 builds, the default executable lives at
+`.ocpkg/bin/linux-<arch>/<name>`. A host build keeps `.ocpkg/bin/<name>`.
+Use `-o` to select a specific output path.
+
+Locked PPX dependencies build in a host toolchain. Their drivers execute on
+the host and can be reused across all target builds. Target sysroot and
+pkg-config settings apply to target dependencies and to the final program.
+See the [Linux cross build commands](/concepts/build-pipeline.md#linux-cross-builds).
 
 # Monorepo path packages
 

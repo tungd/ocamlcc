@@ -436,6 +436,14 @@ build ocpkg_sqlite3_callbacks: run_ocpkg_test tests/ocpkg/sqlite3_callbacks.sh |
 build ocpkg_path_packages: run_ocpkg_test tests/ocpkg/path_packages.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
 build ocpkg_ppx: run_ocpkg_test tests/ocpkg/ppx.sh | toolchain
 build ocpkg_ppx_jsont: run_ocpkg_test tests/ocpkg/ppx_jsont.sh | toolchain packages/snapshots/default.snap
+build test_linux_cross: run_script tests/linux_cross/run.sh | toolchain packages/snapshots/default.snap $
+    tests/linux_cross/main.ml tests/linux_cross/model.ml tests/linux_cross/stub.c $
+    tests/linux_cross/json_model.ml tests/linux_cross/package_main.ml
+  args = $builddir/bin/occ $builddir/bin/ocpkg
+  label = Linux cross builds
+build test_linux_cross_sysroot: run_script tests/linux_cross/sysroot.sh | toolchain
+  args = $builddir/bin/ocpkg "$${OCC_LINUX_AMD64_SYSROOT:?Set OCC_LINUX_AMD64_SYSROOT to a Linux amd64 development sysroot}"
+  label = Linux amd64 sysroot
 build ocpkg_merlin: run_ocpkg_test tests/ocpkg/merlin.sh | toolchain packages/snapshots/default.snap
 build ocpkg_merlin_editor: run_script tests/ocpkg/merlin.sh | toolchain packages/snapshots/default.snap tests/ocpkg/merlin_lsp.py
   args = $builddir/bin/ocpkg --editor

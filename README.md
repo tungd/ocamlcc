@@ -180,6 +180,10 @@ build/bin/occ compile-mli examples/mod_lib.mli -o build/mod_lib.cmi
 build/bin/occ dump-lambda examples/hello.ml
 ```
 
+On macOS, `occ build --target linux-amd64` or `--target linux-arm64` builds
+ELF executables locally with Zig. Both targets also work with `ocpkg build`.
+See [Linux cross builds](.okf/concepts/build-pipeline.md#linux-cross-builds) for sysroots and verification.
+
 Ordinary builds use the normal runtime and Stdlib on Linux and macOS. This
 includes OS-backed static and shared libraries. Embedded libraries use startup
 and platform services supplied by the host or board SDK.

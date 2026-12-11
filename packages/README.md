@@ -60,8 +60,12 @@ and linker flags for a system library. Use `c_include DIRECTORY` for
 headers in your port. In `ocpkg.mod` the path is relative to the manifest.
 In a snapshot recipe it refers to staged `file` destinations. These
 directives apply to root workspaces, path packages, and locked recipes.
-Set `PKG_CONFIG` or `PKG_CONFIG_LIBDIR` to select a target's package
-configuration when cross-compiling.
+On macOS, `ocpkg build --target linux-amd64` and `--target linux-arm64`
+can use Zig to compile the locked workspace locally. The executable goes
+under `.ocpkg/bin/linux-<arch>/`. Use `--sysroot DIR` with a Linux SDK and
+Clang with LLD or GNU cross tools when linking target system libraries.
+Without a sysroot, set `PKG_CONFIG` or `PKG_CONFIG_LIBDIR` to select a
+target's package configuration explicitly. PPX drivers run on the host.
 [Package formats and build inputs](../.okf/concepts/package-catalog.md)
 
 ## Import an opam package

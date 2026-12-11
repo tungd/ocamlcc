@@ -20,7 +20,7 @@ links into the concepts below.
 | [/concepts/compile-memory.md](/concepts/compile-memory.md) | draft | Cold compile-time RSS benchmarks for host and Stage 2 tools. |
 | [/concepts/tail-calls.md](/concepts/tail-calls.md) | stable | Native tail-call ABI, closure ownership, and stack verification. |
 | [/concepts/native-ppx.md](/concepts/native-ppx.md) | stable | Binary AST rewriting, host drivers, and Jsont deriving. |
-| [/concepts/build-pipeline.md](/concepts/build-pipeline.md) | stable | How Ninja builds the host OCaml tools, vendored QBE, and the C runtime. |
+| [/concepts/build-pipeline.md](/concepts/build-pipeline.md) | stable | Ninja host builds, vendored QBE, the C runtime, and Linux cross builds. |
 | [/concepts/value-representation.md](/concepts/value-representation.md) | stable | Tagged 63-bit immediates vs. heap ARC objects. |
 | [/concepts/vendored-qbe.md](/concepts/vendored-qbe.md) | stable | QBE as an out-of-tree vendored dependency. |
 | [/concepts/perceus-arc.md](/concepts/perceus-arc.md) | stable | Freestanding slab allocator, Perceus ARC, and weak refs (Phase 2). |

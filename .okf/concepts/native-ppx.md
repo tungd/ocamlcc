@@ -6,7 +6,7 @@ tags: [ppx, compiler, ocpkg, jsont]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-10T09:43:43Z
+  at: 2026-12-11T09:38:30Z
 sources:
   - id: protocol
     resource: ../lib/ppx.ml
@@ -23,6 +23,9 @@ sources:
   - id: incremental-tests
     resource: ../tests/ocpkg/ppx.sh
     title: PPX reuse across path-package edits
+  - id: linux-cross-test
+    resource: ../tests/linux_cross/run.sh
+    title: Locked Jsont builds for Linux amd64 and arm64
 ---
 
 # Compiler interface
@@ -111,8 +114,14 @@ executable. The Jsont package fixture guards against host `ocamlc`,
 deriving, a JSON round trip, warm cache reuse, symbol isolation, and source
 locations in deriver errors.[^ppxlib-tests]
 
+`ninja -j1 test_linux_cross` checks that the macOS, Linux amd64, and Linux
+arm64 builds record the same set of host PPX driver paths in their depfiles.
+The Linux executables run the Jsont round trip in OrbStack, and the test
+compares their output byte-for-byte with the host build.[^linux-cross-test]
+
 [^protocol]: Structure and signature wire codecs and AST preparation.
 [^workspace]: Driver synthesis and selection, build cache, and source inputs.
 [^catalog]: Locked source and dependency recipes for the host drivers.
 [^ppxlib-tests]: Jsont round trip and build diagnostics.
 [^incremental-tests]: Driver invocation count, source and argument changes, and Ninja depfiles.
+[^linux-cross-test]: Target cache separation, host driver reuse, and ELF execution.
