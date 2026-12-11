@@ -267,18 +267,21 @@ let path_pkg_fingerprint_key ~tools ~scope ~rewriter (pkg : Pkg_project.path_pac
   in
   Ok (Build_cache.key fields)
 
-let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter source =
+let select_packs ~dependencies packs roots =
   let prior_sources =
     List.fold_right (fun pack sources -> Packages.add (dep_name pack.source) pack.source sources)
-      prior Packages.empty
+      packs Packages.empty
   in
   let expand name rest =
     match Packages.find_opt name prior_sources with
     | Some source -> dependencies source @ rest
     | None -> rest
   in
-  let needed = Reachable_packages.collect ~expand (dependencies source) in
-  let selected = List.filter (fun pack -> Package_names.mem (dep_name pack.source) needed) prior in
+  let needed = Reachable_packages.collect ~expand roots in
+  List.filter (fun pack -> Package_names.mem (dep_name pack.source) needed) packs
+
+let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter source =
+  let selected = select_packs ~dependencies prior (dependencies source) in
   let scope = package_scope selected in
   let* key, extra_objects, stage_inputs =
     match source with
@@ -431,33 +434,35 @@ let resolve_root_inputs (workspace : Pkg_project.t) selected_test =
   let root = workspace.root in
   let* pairs, link_objects = collect_manifest_inputs ~root manifest in
   let here = Rel_path.resolve ~root in
-  let paths = List.map snd pairs in
+  let entry_path path = realpath_or_self (resolve_relative ~root path) in
+  let paths = List.map (fun (_, path) -> realpath_or_self path) pairs in
   let ocaml_sources = module_sources paths and c_sources = native_sources paths in
   let interfaces = List.map here manifest.public_mli in
   let entry, project =
     match selected_test with
-    | None -> Option.map (resolve_relative ~root) manifest.entry, ocaml_sources
+    | None -> Option.map entry_path manifest.entry, ocaml_sources
     | Some (test : test) ->
         let excluded path = is_excluded ~root manifest.excludes path in
         let only_library = match manifest.entry with
           | None -> ocaml_sources
-          | Some entry -> List.filter (fun source -> source <> resolve_relative ~root entry) ocaml_sources in
+          | Some entry -> List.filter (fun source -> source <> entry_path entry) ocaml_sources in
         let test_files =
           match test.source_dir with
           | None -> []
           | Some source_dir ->
               walk_sources ~accept:has_ocaml_suffix (resolve_relative ~root source_dir)
               |> List.filter (fun (_, p) -> not (excluded p))
-              |> List.map snd
+              |> List.map (fun (_, path) -> realpath_or_self path)
         in
-        Some (resolve_relative ~root test.entry), only_library @ test_files
+        Some (entry_path test.entry), only_library @ test_files
   in
   let seen = Hashtbl.create (List.length project) in
   let add path =
     if Hashtbl.mem seen path || Some path = entry then false
     else (Hashtbl.add seen path (); true)
   in
-  Ok (List.filter add (project @ interfaces) @ Option.to_list entry, c_sources, link_objects)
+  Ok (List.filter add (project @ List.map realpath_or_self interfaces) @ Option.to_list entry,
+      c_sources, link_objects)
 
 let inputs (workspace : Pkg_project.t) selected_test =
   match resolve_root_inputs workspace selected_test with
@@ -688,6 +693,7 @@ let short_path ~root path =
 type workspace_dependencies = {
   packs : pack list;
   rewriter : Pkg_compile.Rewriter.t option;
+  rewriters : Pkg_compile.Rewriter.t Packages.t;
   driver_paths : string list;
   path_packages : Pkg_project.path_package list;
 }
@@ -717,7 +723,7 @@ let prepare_workspace_dependencies (tools : Pkg_toolchain.t) ~held ~apply_root w
   let* rewriter = if apply_root then select_rewriter workspace.manifest.ppx else Ok None in
   let* rewriters = rewriters_for_packages target_closure in
   let+ packs = prepare_dependencies tools ~vendor ~held ~dependencies ~rewriters target_closure in
-  { packs; rewriter; driver_paths = driver_paths (); path_packages }
+  { packs; rewriter; rewriters; driver_paths = driver_paths (); path_packages }
 
 let with_workers ?pool ?progress (options : options) run =
   let owned_pool, pool =
@@ -816,8 +822,9 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
           let dep_units = List.concat_map (fun pack -> pack.units) packs in
           let entry_path =
             match selected_test with
-            | Some test -> Some (resolve_relative ~root:workspace.root test.entry)
-            | None -> Option.map (resolve_relative ~root:workspace.root) workspace.manifest.entry
+            | Some test -> Some (realpath_or_self (resolve_relative ~root:workspace.root test.entry))
+            | None -> Option.map (fun path -> realpath_or_self (resolve_relative ~root:workspace.root path))
+                workspace.manifest.entry
           in
           match entry_path with
           | Some path when List.mem (Pipeline.module_name_of_file path) dep_units ->
@@ -905,6 +912,80 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
 let protect f =
   io_result (fun () ->
     try f () with Cmi_format.Error _ as error -> Error (Printexc.to_string error))
+
+let merlin (workspace : Pkg_project.t) =
+  protect (fun () ->
+    Pkg_project.with_dependencies workspace (fun workspace ->
+      let root = workspace.root in
+      let state = Filename.concat root ".ocpkg" in
+      with_file_lock (Filename.concat state "merlin.lock") (fun () ->
+        with_verified_toolchain ~held:false workspace defaults ~target:"host" (fun tools lock ->
+          let* {packs; rewriter; rewriters; path_packages; _} =
+            prepare_workspace_dependencies tools ~held:false ~apply_root:true workspace lock in
+          let* sources, _, _ = resolve_root_inputs workspace None in
+          let scope = package_scope packs in
+          let manifest = workspace.manifest in
+          let wrapping = if manifest.kind = Exe then Flat else manifest.wrapping in
+          let hasher = Digest_index.hasher tools.index in
+          let* inputs = Build_cache.fingerprints ~hasher sources in
+          let key = Build_cache.key
+            (["toolchain", Sha256.to_hex tools.fingerprint; "manifest", print_manifest manifest]
+             @ inputs @ Build_cache.digest_fields "dependency" scope.package_keys
+             @ Option.fold ~none:[] ~some:Pkg_compile.Rewriter.cache_fields rewriter) in
+          let cache = Filename.concat state "cache" in
+          let* entry = Build_cache.ensure ~hasher ~store:(Filename.concat cache "merlin") ~key
+            (fun directory ->
+              let+ _ = Pkg_compile.compile ~tools ~scope ~wrapping ~exports:manifest.exports
+                ~cache:(Filename.concat cache "unit") ?rewriter ~sources ~c_sources:[] ~directory () in
+              ()) in
+          let own = match wrapping with
+            | Flat -> [entry.directory], None
+            | Wrapped name -> [Filename.concat entry.directory "private"; entry.directory], Some (name ^ "__")
+          in
+          let visible, open_module = own in
+          let scope = {scope with visible = visible @ scope.visible} in
+          let vendor = Pkg_project.vendor_dir workspace in
+          let pack_sources pack =
+            match pack.source with
+            | Vendored recipe ->
+                let root = Filename.concat vendor (dep_name_str pack.source) in
+                Ok (List.map (fun file -> Rel_path.resolve ~root (Comp_input.source file)) recipe.files
+                    |> module_sources)
+            | Path_pkg pkg ->
+                let+ inputs, _ = collect_manifest_inputs ~root:pkg.path_root pkg.path_manifest in
+                List.map snd inputs |> module_sources
+          in
+          let* inventory = Result_list.map (fun pack ->
+            let+ files = pack_sources pack in dep_name pack.source, files) packs in
+          let files_of packs =
+            List.concat_map (fun pack -> List.assoc (dep_name pack.source) inventory) packs in
+          let sources_by_name =
+            List.fold_left (fun found pkg ->
+              Packages.add pkg.Pkg_project.path_pkg_name (Path_pkg pkg) found)
+              Packages.empty path_packages in
+          let library pack =
+            match pack.source with
+            | Vendored _ -> None
+            | Path_pkg pkg ->
+                let name = pkg.path_pkg_name in
+                let dependencies = dep_dependencies sources_by_name in
+                let needed = select_packs ~dependencies packs (dependencies pack.source) in
+                let scope = package_scope (pack :: needed) in
+                let scope, open_module = match pkg.path_manifest.wrapping with
+                  | Flat -> scope, None
+                  | Wrapped name ->
+                      match scope.hidden with
+                      | private_dir :: hidden ->
+                          {scope with visible = private_dir :: scope.visible; hidden}, Some (name ^ "__")
+                      | [] -> assert false
+                in
+                Some (Pkg_merlin.create ~root:pkg.path_root ~stdlib:tools.stdlib
+                  ~sources:(List.assoc name inventory) ~dependency_sources:(files_of needed)
+                  ~scope ?open_module ?rewriter:(Packages.find_opt name rewriters) ())
+          in
+          let app = Pkg_merlin.create ~root ~sources ~dependency_sources:(files_of packs)
+            ~stdlib:tools.stdlib ~scope ?open_module ?rewriter () in
+          Pkg_merlin.write (app :: List.filter_map library packs)))))
 
 let build_xcframework (workspace : Pkg_project.t) options =
   let name = Package_name.to_string workspace.manifest.project in

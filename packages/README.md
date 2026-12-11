@@ -29,6 +29,21 @@ cached artifacts it checks. `ocpkg clean` clears local build artifacts, and
 `ocpkg clean --global` clears the shared compiled artifacts, stat index, and
 downloaded archives. `ocpkg version` prints the tool version.
 
+## Editor setup
+
+Run `ocpkg merlin` after vendoring, and rerun it when the manifest, lock,
+or module interfaces change. It prepares interfaces for the workspace and
+its libraries, then writes `.merlin` files at the project roots and source
+directories. It uses the same host PPX executable and arguments as a
+normal build. Existing hand-written `.merlin` files are preserved.
+
+Use Merlin and OCaml-LSP built for the OCaml version used by `occ` (5.5
+for the current toolchain). With `dot-merlin-reader` installed, start
+OCaml-LSP with `ocamllsp --fallback-read-dot-merlin`.
+`ninja -j1 ocpkg_merlin_editor` checks both editor clients.
+
+## Native builds
+
 `ocpkg run -- args` runs the application. `ocpkg test [NAME ...] -- args`
 forwards arguments to the selected tests and prints the result count. Use
 `ocpkg build --static --emit-header PATH` for C bindings, or

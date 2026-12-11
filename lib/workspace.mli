@@ -1,6 +1,7 @@
 include module type of struct include Pkg_build_types.Workspace end
 
 val defaults : options
+val merlin : Pkg_project.t -> (unit, string) result
 val build : Pkg_project.t -> options -> (string, string) result
 val publish : Pkg_project.t -> options -> into:string -> names:string list ->
   (string list, string) result

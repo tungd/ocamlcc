@@ -10,7 +10,7 @@ import subprocess
 PACKAGE_MODULES = {
     "Ocpkg_types", "Ocpkg_format", "Pkg_archive", "Pkg_vendor", "Pkg_project",
     "Http_fetch", "Digest_index", "Pkg_progress",
-    "Pkg_parallel", "Pkg_build_types", "Pkg_toolchain", "Pkg_compile", "Workspace",
+    "Pkg_parallel", "Pkg_build_types", "Pkg_toolchain", "Pkg_compile", "Pkg_merlin", "Workspace",
 }
 
 TEST_ARGS = {

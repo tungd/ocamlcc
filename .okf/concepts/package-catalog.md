@@ -4,7 +4,7 @@ title: Native package catalog and workspace builder
 description: Pinned package metadata, verified vendoring, offline incremental compilation, and the Crunch integration.
 status: draft
 tags: [packages, supply-chain, build-cache, compatibility]
-generated: { by: codex/1, at: 2026-11-30T04:12:26Z }
+generated: { by: codex/1, at: 2026-12-11T08:00:00Z }
 sources:
   - id: user-design
     resource: conversation:ocamlcc-package-companion-2026-11-18
@@ -79,6 +79,23 @@ text formats.
 consumer directives, and catalog rewriter recipes. Locks include the
 rewriter closure and `ocpkg` compiles it into a reusable host executable.
 Applications declare their generated-code runtime packages explicitly.
+
+# Editor configuration
+
+`ocpkg merlin` verifies the workspace lock and vendor tree and reuses the
+native dependency planner. It caches workspace interfaces under
+`.ocpkg/cache/merlin/` without linking an executable. The generated
+`.merlin` files contain the native stdlib, workspace and dependency
+interfaces, source paths, and the host PPX commands. Wrapped libraries get
+their own scope with their internal alias opened. Consumers see library
+exports and load private interfaces through Merlin's hidden build path.
+The command preserves hand-written files and reports a conflict if two
+different scopes occupy the same source directory.
+
+Use a matching OCaml version and `dot-merlin-reader`, and start OCaml-LSP
+with `--fallback-read-dot-merlin`. `ninja -j1 ocpkg_merlin_editor` runs
+Merlin diagnostics and OCaml-LSP hover against a multi-module workspace
+consuming a wrapped path library, locked Jsont, and a native PPX.
 
 # Dispatch queues on macOS
 
