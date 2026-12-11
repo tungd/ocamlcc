@@ -21,7 +21,7 @@ let specimen name_ tree =
   { package = {name = name name_; version = "1"};
     dependencies = []; source = Local (rel "source"); tree; wrapping = Flat;
     files = [require (Comp_input.create ~name:"main.ml" ~source:"main.ml")];
-    exports = []; executable = None; is_ppx = false; preprocess = []; license = None; cflags = []; ldflags = [] }
+    exports = []; executable = None; is_ppx = false; preprocess = []; license = None; c_port = C_port.empty }
 
 let archive_file path members =
   let make_header (path, kind, body, size) =
