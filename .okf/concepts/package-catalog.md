@@ -174,6 +174,19 @@ Uuseg 18.0.0 depends on Uucp and Uutf and exports `Uuseg` and
 `Uuseg_string`. `ninja ocpkg_uuseg` checks that combining marks, CJK text,
 and a joined emoji split into the expected grapheme clusters under ARC.
 
+# Native networking and parsing libraries
+
+The default snapshot pins upstream Optint 0.3.0 and Encore 0.8.1 archives
+and a Cstruct 6.3.0 port. Cstruct's Bigarray stubs use the ARC leaf headers
+and package-owned symbols. The original license, opam metadata, and
+applied FFI patch are included in the port's tree digest.
+
+`ninja -j1 ocpkg_network_packages` checks immediate Int63 values, integer
+wraparound, unaligned endian operations, overlapping packet blits,
+Digestif's existing SHA-256 implementation on a Bigarray view, and Encore's
+encoder and Angstrom decoder. Repeating the packet and codec operations
+returns the live ARC object count to its warmed baseline after collection.
+
 # Console widgets and input
 
 The Console 0.10.1 recipes pin a single upstream archive. The wrapped

@@ -96,6 +96,11 @@ Logs, Re, and Uutf. `ninja -j1 ocpkg_catalog` vendors these packages into a
 clean workspace, builds an executable using their public APIs, and runs its
 manifest test. Fmt and Logs include their core libraries.
 
+Optint 0.3.0, Cstruct 6.3.0, Digestif 1.3.1, and Encore 0.8.1 are
+available in the default snapshot. `ninja -j1 ocpkg_network_packages`
+checks immediate integers, binary packet access, a SHA-256 digest over
+a Cstruct view, and an Encore encoding and parsing round trip under ARC.
+
 ## Crunch 4.1.0
 
 The default snapshot selects Crunch 4.1.0, Cmdliner 1.3.0, and Ptime 1.2.0,

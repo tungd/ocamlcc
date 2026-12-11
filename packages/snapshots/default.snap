@@ -448,6 +448,21 @@ pkg crunch-unix 0.1
   file unix.mli <= unix.mli
   file unix_stubs.c <= unix_stubs.c
 
+pkg cstruct 6.3.0
+  dep fmt
+  local ports/cstruct
+  tree 762031b844d6d08102d1ee060b87087d94ee95b352c68c4c569a199fe71e6223
+  wrapped false
+  license ISC
+  cflag -DOCAMLCC_CAML_LEAF
+  export Cstruct
+  export Cstruct_cap
+  file cstruct.ml <= lib/cstruct.ml
+  file cstruct.mli <= lib/cstruct.mli
+  file cstruct_cap.ml <= lib/cstruct_cap.ml
+  file cstruct_cap.mli <= lib/cstruct_cap.mli
+  file lib/cstruct_stubs.c <= lib/cstruct_stubs.c
+
 pkg curl 0.10.0
   dep arc-unix
   local ports/curl
@@ -522,6 +537,27 @@ pkg domainslib 0.5.2
   file fun_queue.mli <= fun_queue.mli
   file task.ml <= task.ml
   file task.mli <= task.mli
+
+pkg encore 0.8.1
+  dep angstrom
+  dep bigstringaf
+  dep fmt
+  url https://github.com/mirage/encore/releases/download/v0.8.1/encore-0.8.1.tbz
+  sha256 aa0ea179205ce8e49f6fbbd9c448b8aeb2a1fa7c7e7df9ec09f56f855477c98d
+  root encore-0.8.1
+  tree e7e5e78e74c8045af8ed5e86a31e20d30669cac6fd3c69e108bc5624b1ceea82
+  wrapped Encore
+  license MIT
+  export Encore
+  file bij.ml <= lib/bij.ml
+  file deke.ml <= lib/deke.ml
+  file deke.mli <= lib/deke.mli
+  file either.ml <= lib/either.ml
+  file encore.ml <= lib/encore.ml
+  file encore.mli <= lib/encore.mli
+  file lavoisier.ml <= lib/lavoisier.ml
+  file lavoisier.mli <= lib/lavoisier.mli
+
 pkg eqaf 0.10
   local ports/eqaf
   tree 80aee5729cd01245a98c94150f7fc22ea672dd23ead6edf63de451ebf510fec0
@@ -880,6 +916,27 @@ pkg multicore-magic 2.3.2
   file cache.mli <= cache.mli
   file padding.ml <= padding.ml
   file transparent_atomic.ml <= transparent_atomic.ml
+
+pkg optint 0.3.0
+  url https://github.com/mirage/optint/releases/download/v0.3.0/optint-0.3.0.tbz
+  sha256 295cff2c134b0385b13ba81d5005d9f841ba40d4a502aed10c997f239ef1147b
+  root optint-0.3.0
+  tree 1c6115c3b483268fede99ff9b69ef6bb384092d55f8c0070956def56c268ed53
+  wrapped Optint
+  license ISC
+  export Optint
+  file int63_emul.ml <= src/int63_emul.ml
+  file int63_emul.mli <= src/int63_emul.mli
+  file int63_native.ml <= src/int63_native.ml
+  file int63_native.mli <= src/int63_native.mli
+  file integer_interface.ml <= src/integer_interface.ml
+  file optint.ml <= src/optint.ml
+  file optint.mli <= src/optint.mli
+  file optint_emul.ml <= src/optint_emul.ml
+  file optint_emul.mli <= src/optint_emul.mli
+  file optint_native.ml <= src/optint_native.ml
+  file optint_native.mli <= src/optint_native.mli
+
 pkg ptime 1.2.0
   url https://erratique.ch/software/ptime/releases/ptime-1.2.0.tbz
   sha256 9616747fdf490ec36e8024cab27ee01e3a0af577d8a23226638fa4034de73ab0

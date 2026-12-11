@@ -1,0 +1,41 @@
+{
+  "archive_sha256": null,
+  "opam": {
+    "available": "",
+    "conflict-class": "",
+    "conflicts": "[\"js_of_ocaml\" {< \"3.5.0\"}]",
+    "depends": "[\"ocaml\" {>= \"4.08.0\"} \"dune\" {>= \"3.17\"} \"alcotest\" {with-test} \"fmt\" {>= \"0.8.9\"} \"crowbar\" {with-test & >= \"0.2\"}]",
+    "depexts": "",
+    "depopts": "",
+    "extra-files": "",
+    "license": "\"ISC\"",
+    "name": "",
+    "patches": "\"arc-leaf.patch\"",
+    "pin-depends": "",
+    "substs": "",
+    "synopsis": "\"Access C-like structures directly from OCaml\"",
+    "url.checksum": "[\"sha256=956b249ddfb55fd23584c1767af28f6487033d364888217a14275d898ebd7754\" \"sha512=71a503c7017f2d143ec8af2b8f132d1f59a0526ee4602b9a3e307e904bc18867755f87f445e4a49d995c7ca0002adfc2e3dae2f5fa6e22fb71fe85db774dede1\"]",
+    "url.src": "\"https://github.com/mirage/ocaml-cstruct/releases/download/v6.3.0/cstruct-6.3.0.tbz\"",
+    "version": ""
+  },
+  "patches": [
+    {
+      "file": "1.patch",
+      "name": "arc-leaf.patch",
+      "sha256": "c1189eaa85d5b143cef8914f2192924b2f8399837e0b48979f4a9f34134fa3bc"
+    }
+  ],
+  "variables": {
+    "arch": "arm64",
+    "build": true,
+    "dev": false,
+    "name": "cstruct",
+    "ocaml-version": "5.5.0",
+    "ocaml:version": "5.5.0",
+    "os": "macos",
+    "post": true,
+    "version": "6.3.0",
+    "with-doc": false,
+    "with-test": false
+  }
+}

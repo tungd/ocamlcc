@@ -1,0 +1,114 @@
+--- a/lib/cstruct.ml
++++ b/lib/cstruct.ml
+@@ -103,7 +103,7 @@
+
+ let empty = create_unsafe 0
+
+-external check_alignment_bigstring : buffer -> int -> int -> bool = "caml_check_alignment_bigstring"
++external check_alignment_bigstring : buffer -> int -> int -> bool = "ocamlcc_cstruct_check_alignment" [@@noalloc]
+
+ let check_alignment t alignment =
+   if alignment > 0 then
+@@ -188,17 +188,17 @@
+     | t :: ts when n >= t.len -> shiftv ts (n - t.len)
+     | t :: ts -> shift t n :: ts
+
+-external unsafe_blit_bigstring_to_bigstring : buffer -> int -> buffer -> int -> int -> unit = "caml_blit_bigstring_to_bigstring" [@@noalloc]
+-
+-external unsafe_blit_string_to_bigstring : string -> int -> buffer -> int -> int -> unit = "caml_blit_string_to_bigstring" [@@noalloc]
+-
+-external unsafe_blit_bytes_to_bigstring : Bytes.t -> int -> buffer -> int -> int -> unit = "caml_blit_string_to_bigstring" [@@noalloc]
+-
+-external unsafe_blit_bigstring_to_bytes : buffer -> int -> Bytes.t -> int -> int -> unit = "caml_blit_bigstring_to_string" [@@noalloc]
+-
+-external unsafe_compare_bigstring : buffer -> int -> buffer -> int -> int -> int = "caml_compare_bigstring" [@@noalloc]
+-
+-external unsafe_fill_bigstring : buffer -> int -> int -> int -> unit = "caml_fill_bigstring" [@@noalloc]
++external unsafe_blit_bigstring_to_bigstring : buffer -> int -> buffer -> int -> int -> unit = "ocamlcc_cstruct_blit_bigstring" [@@noalloc]
++
++external unsafe_blit_string_to_bigstring : string -> int -> buffer -> int -> int -> unit = "ocamlcc_cstruct_blit_from_bytes" [@@noalloc]
++
++external unsafe_blit_bytes_to_bigstring : Bytes.t -> int -> buffer -> int -> int -> unit = "ocamlcc_cstruct_blit_from_bytes" [@@noalloc]
++
++external unsafe_blit_bigstring_to_bytes : buffer -> int -> Bytes.t -> int -> int -> unit = "ocamlcc_cstruct_blit_to_bytes" [@@noalloc]
++
++external unsafe_compare_bigstring : buffer -> int -> buffer -> int -> int -> int = "ocamlcc_cstruct_compare" [@@noalloc]
++
++external unsafe_fill_bigstring : buffer -> int -> int -> int -> unit = "ocamlcc_cstruct_fill" [@@noalloc]
+
+ let copy_to_string caller src srcoff len =
+   if len < 0 || srcoff < 0 || src.len - srcoff < len then
+@@ -579,7 +579,7 @@
+
+ external unsafe_blit_string_to_bigstring
+   : string -> int -> buffer -> int -> int -> unit
+-  = "caml_blit_string_to_bigstring"
++  = "ocamlcc_cstruct_blit_from_bytes"
+ [@@noalloc]
+
+ let get { buffer; off; len; } zidx =
+--- a/lib/cstruct_stubs.c
++++ b/lib/cstruct_stubs.c
+@@ -19,8 +19,6 @@
+ #include <stdint.h>
+
+ #include <caml/mlvalues.h>
+-#include <caml/memory.h>
+-#include <caml/alloc.h>
+ #include <caml/bigarray.h>
+
+ #ifndef Bytes_val
+@@ -28,7 +26,7 @@
+ #endif
+
+ CAMLprim value
+-caml_blit_bigstring_to_string(value val_buf1, value val_ofs1, value val_buf2, value val_ofs2, value val_len)
++ocamlcc_cstruct_blit_to_bytes(value val_buf1, value val_ofs1, value val_buf2, value val_ofs2, value val_len)
+ {
+   memcpy(Bytes_val(val_buf2) + Long_val(val_ofs2),
+          (char*)Caml_ba_data_val(val_buf1) + Long_val(val_ofs1),
+@@ -37,7 +35,7 @@
+ }
+
+ CAMLprim value
+-caml_blit_string_to_bigstring(value val_buf1, value val_ofs1, value val_buf2, value val_ofs2, value val_len)
++ocamlcc_cstruct_blit_from_bytes(value val_buf1, value val_ofs1, value val_buf2, value val_ofs2, value val_len)
+ {
+   memcpy((char*)Caml_ba_data_val(val_buf2) + Long_val(val_ofs2),
+          String_val(val_buf1) + Long_val(val_ofs1),
+@@ -46,7 +44,7 @@
+ }
+
+ CAMLprim value
+-caml_blit_bigstring_to_bigstring(value val_buf1, value val_ofs1, value val_buf2, value val_ofs2, value val_len)
++ocamlcc_cstruct_blit_bigstring(value val_buf1, value val_ofs1, value val_buf2, value val_ofs2, value val_len)
+ {
+   memmove((char*)Caml_ba_data_val(val_buf2) + Long_val(val_ofs2),
+          (char*)Caml_ba_data_val(val_buf1) + Long_val(val_ofs1),
+@@ -55,7 +53,7 @@
+ }
+
+ CAMLprim value
+-caml_compare_bigstring(value val_buf1, value val_ofs1, value val_buf2, value val_ofs2, value val_len)
++ocamlcc_cstruct_compare(value val_buf1, value val_ofs1, value val_buf2, value val_ofs2, value val_len)
+ {
+   int res = memcmp((char*)Caml_ba_data_val(val_buf1) + Long_val(val_ofs1),
+                    (char*)Caml_ba_data_val(val_buf2) + Long_val(val_ofs2),
+@@ -64,7 +62,7 @@
+ }
+
+ CAMLprim value
+-caml_fill_bigstring(value val_buf, value val_ofs, value val_len, value val_byte)
++ocamlcc_cstruct_fill(value val_buf, value val_ofs, value val_len, value val_byte)
+ {
+   memset((char*)Caml_ba_data_val(val_buf) + Long_val(val_ofs),
+          Int_val(val_byte),
+@@ -73,7 +71,7 @@
+ }
+
+ CAMLprim value
+-caml_check_alignment_bigstring(value val_buf, value val_ofs, value val_alignment)
++ocamlcc_cstruct_check_alignment(value val_buf, value val_ofs, value val_alignment)
+ {
+   uint64_t address = (uint64_t) ((char *)Caml_ba_data_val(val_buf) + Long_val(val_ofs));
+   uintnat alignment = Unsigned_long_val(val_alignment);
