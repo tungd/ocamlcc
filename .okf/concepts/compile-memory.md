@@ -381,5 +381,21 @@ same values and heap guards appeared in each group. Both final package
 fixtures returned the baseline output and matched the baseline export
 facts after checking each summary's CMI digest against its own interface.
 
+# Package ecosystem regression check
+
+On 2026-12-11, the 24-library-unit `multi-ocpkg` fixture ran three cold
+builds per toolchain on macOS ARM64. The baseline used saved binaries from
+`7891f3f`, and the package ecosystem run used `f8ba2be`. Both runs used
+the same fixture, stdlib, runtime, and QBE. Every built program returned
+the expected output.
+
+| Toolchain | Baseline median peak RSS (bytes) | Updated median peak RSS (bytes) | Change (bytes) | Baseline median (s) | Updated median (s) |
+|---|---:|---:|---:|---:|---:|
+| Host | 69,091,328 | 68,747,264 | −344,064 | 4.894955 | 5.339269 |
+| Stage 2 | 68,632,576 | 69,009,408 | +376,832 | 64.754742 | 64.462329 |
+
+The fixture, executable hashes, individual results, and summaries are
+under `build/ocpkg-ecosystem/{memory-fixture,memory-before,memory-after}/`.
+
 [^runner]: The runner freezes inputs, captures tool identities, and saves cold build receipts.
 [^checkpoints]: The compiler stub reads monotonic time and OS and runtime counters without collecting.

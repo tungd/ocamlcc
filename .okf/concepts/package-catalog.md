@@ -4,7 +4,7 @@ title: Native package catalog and workspace builder
 description: Pinned package metadata, verified vendoring, offline incremental compilation, and the Crunch integration.
 status: draft
 tags: [packages, supply-chain, build-cache, compatibility]
-generated: { by: codex/1, at: 2026-12-11T07:57:00Z }
+generated: { by: codex/1, at: 2026-12-11T08:45:36Z }
 sources:
   - id: user-design
     resource: conversation:ocamlcc-package-companion-2026-11-18
@@ -186,6 +186,22 @@ wraparound, unaligned endian operations, overlapping packet blits,
 Digestif's existing SHA-256 implementation on a Bigarray view, and Encore's
 encoder and Angstrom decoder. Repeating the packet and codec operations
 returns the live ARC object count to its warmed baseline after collection.
+
+## Verification on macOS ARM64
+
+On 2026-12-11, `ninja -j1 test_host test asan_test`,
+`ninja -j1 ocpkg_merlin_editor`, and
+`ninja -j1 bootstrap_ocpkg test_ppx_bootstrap` exited successfully.
+The Linux-only freestanding test skipped on macOS.
+
+The self-hosted Stage 2 package tool passed `merlin.sh --editor`,
+`pkg_config.sh`, `import_opam.sh`, and `network_packages.sh` in sequence
+with the Stage 2 stdlib. Merlin diagnostics and OCaml-LSP hover covered
+the app, local wrapped library, and live PPX expansion in the editor
+fixture. The host editor also checked the isolated Law Watch checkout at
+`d2d6e36`, including the workspace server call and an SQLite dependency
+type. Logs and command receipts are under `build/ocpkg-ecosystem/`.
+[Compile-memory results](/concepts/compile-memory.md#package-ecosystem-regression-check)
 
 # Console widgets and input
 

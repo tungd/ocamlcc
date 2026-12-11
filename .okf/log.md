@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-11 (codex/1) — Verified the host, runtime, sanitizer, editor, and Stage 2 package tests on macOS ARM64. In three cold runs per toolchain, median `multi-ocpkg` peak RSS changed by −344,064 bytes on host and +376,832 bytes on Stage 2. [Compile-memory results](/concepts/compile-memory.md#package-ecosystem-regression-check)
+
 - 2026-12-11 (codex/1) — Added [Optint, Cstruct and Encore](/concepts/package-catalog.md#native-networking-and-parsing-libraries) to the default snapshot and exercised the existing Digestif port in the same native runtime fixture.
 
 - 2026-12-11 (codex/1) — Added [opam import](/concepts/package-catalog.md#importing-opam-metadata) with version and conflict diagnostics, filtered patches, and reproducible archive or local-source recipes.
