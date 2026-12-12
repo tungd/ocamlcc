@@ -97,3 +97,29 @@ let () =
   done;
   print_int (callbacks.(0) () + 10 * callbacks.(1) () + 100 * callbacks.(2) ());
   print_endline ""
+
+(* Short-circuiting on every lane, including an out-of-bounds tail. *)
+let scan (a : int array) hi =
+  let i = ref 0 in
+  try
+    while !i < hi && a.(!i) < 1 do incr i done;
+    !i
+  with _ -> -1 - !i
+
+let reverse (a : int array) start =
+  let i = ref start in
+  while !i > -1 && a.(!i) < 1 do decr i done;
+  !i
+
+let () =
+  let a = [|0; 0; 0; 0; 0; 0; 0; 0; 0|] in
+  print_int (scan a 9); print_endline "";
+  print_int (scan a 10); print_endline "";
+  print_int (reverse a 8); print_endline "";
+  for i = 0 to 8 do
+    a.(i) <- 1;
+    print_int (scan a 10);
+    print_int (reverse a 8);
+    a.(i) <- 0
+  done;
+  print_endline ""

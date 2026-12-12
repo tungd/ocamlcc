@@ -33,6 +33,7 @@ benchmark. It does not measure the project's entire test suite or build.
 | Upstream workload | Stock wall | OCamlCC wall | Change | Stock CPU | OCamlCC CPU |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Sandmark spectralnorm2 | 5.166 s | 3.214 s | −37.78% | 4.698 s | 2.841 s |
+| Js_of_ocaml quicksort | 1.004 s | 0.898 s | −10.54% | 0.926 s | 0.868 s |
 
 ### Sandmark
 
@@ -52,3 +53,9 @@ one with a comparator helper. The deterministic generator and upstream
 sortedness and multiplicity checks run unchanged. The runner appends a
 print of the final generator state to both programs so the silent test
 also supplies comparable output.
+
+An initial two-pair probe took 2.090 s versus 1.170 s for stock.
+The optimized build inlines the exported comparator and groups eight
+integer scan steps per loop backedge. Every step still evaluates its
+short-circuit condition and performs its own bounds check. Each run
+printed the final generator state `3361672293034457344`.

@@ -40,6 +40,40 @@ let hoist layouts loop =
   List.fold_left (fun body (id, kind, expr) ->
     Llet (Alias, kind, id, expr, body)) loop !bindings
 
+(* Group short integer scans before ANF inserts the backedge poll. Each
+   step still tests the full guard before advancing, including on a short
+   final group or a failing checked read. Never duplicate calls or exits. *)
+let scan condition body =
+  let eligible index =
+    let budget = ref 20 and reads = ref 0 in
+    let rec pure expr =
+      decr budget;
+      !budget >= 0 &&
+      match expr with
+      | Lvar _ | Lmutvar _ | Lconst (Const_int _) -> true
+      | Lprim (Parrayrefs Pintarray, [Lvar _; Lmutvar slot], _) ->
+          incr reads; Ident.same index slot
+      | Lprim ((Pintcomp _ | Psequand | Psequor | Psubint | Paddint), args, _) ->
+          List.for_all pure args
+      | Llet (_, _, _, rhs, next) -> pure rhs && pure next
+      | _ -> false
+    in
+    pure condition && !reads = 1
+  in
+  match body with
+  | Lassign (index, Lprim (Poffsetint (1 | -1), [Lmutvar slot], loc))
+  | Lassign (index, Lprim ((Paddint | Psubint), [Lmutvar slot; Lconst (Const_int 1)], loc))
+    when Ident.same index slot && eligible index ->
+      let rec group = function
+        | 1 -> condition
+        | n ->
+            let copy = subst (fun _ _ env -> env) ~freshen_bound_variables:true
+                Ident.Map.empty condition in
+            Lprim (Psequand, [copy; Lsequence (body, group (n - 1))], loc)
+      in
+      Lwhile (group 8, body)
+  | _ -> Lwhile (condition, body)
+
 let run code =
   let rec visit layouts = function
     | Llet (mode, kind, id, expr, body) ->
@@ -51,7 +85,7 @@ let run code =
     | Lwhile (condition, body) ->
         let condition = visit layouts condition in
         let body = visit layouts body in
-        hoist layouts (fun load -> Lwhile (load condition, load body))
+        hoist layouts (fun load -> scan (load condition) (load body))
     | Lfor (id, start, finish, direction, body) ->
         let body = visit layouts body in
         let visit = visit layouts in

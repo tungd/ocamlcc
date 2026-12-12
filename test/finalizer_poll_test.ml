@@ -11,6 +11,7 @@ let il =
       external ( && ) : bool -> bool -> bool = "%sequand"
       external ( || ) : bool -> bool -> bool = "%sequor"
       external side_effect : int -> unit = "test_unknown_primitive"
+      external get : 'a array -> int -> 'a = "%array_safe_get"
       external unsafe_get : 'a array -> int -> 'a = "%array_unsafe_get"
       external narrow : int -> int32 = "%int32_of_int"
       external set_word : bytes -> int -> int32 -> unit = "%caml_bytes_set32"
@@ -54,6 +55,12 @@ let il =
         v.index
       let while_field r n =
         while r.index < n do r.index <- r.index + 1 done
+      let scan (a : int array) hi =
+        let v = { index = 0 } in
+        while v.index < hi && get a v.index < 0 do
+          v.index <- v.index + 1
+        done;
+        v.index
       let while_call n =
         let v = { index = 0 } in
         while v.index < n do side_effect v.index; v.index <- v.index + 1 done;
@@ -95,6 +102,9 @@ let () =
   let phase_mask = " =l and [^,\n]+, 127\n" in
   List.iter (fun name -> check ~literal:false name phase_mask true)
     ["while_local"; "while_field"];
+  check "scan" poll true;
+  check ~literal:false "scan" "%avel\\.[0-9]+ =l loadl\\(.\\|\n\\)*%avel\\.[0-9]+ =l loadl" true;
+  check "scan" "ocamlcc_raise_invalid_arg_oob" true;
   List.iter (fun name ->
     check ~literal:false name " =l and [^,
 ]+, 63

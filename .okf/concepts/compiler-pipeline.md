@@ -287,6 +287,16 @@ differential test covers signed boundaries and zero in both build modes.[^signed
 The [QBE simplifier](/concepts/vendored-qbe.md#signed-division-by-literals)
 lowers the remaining non-power-of-two tagged, int64, and nativeint literals.
 
+# Integer array scans
+
+After promoting local refs, `Lambda_loop_loads` groups eight steps of a
+short integer array scan before ANF inserts its loop poll. The body must
+increase or decrease a local slot by one. The guard can include a checked
+integer array read at that slot and local integer or boolean operations.
+Each step evaluates the guard before advancing. The first false branch
+or exception terminates the group without reading ahead. The loops
+fixture checks partial groups, both directions and failure at the end.
+
 # Local inlining and known callbacks
 
 Before ANF lowering and ARC insertion, the compiler can inline saturated
