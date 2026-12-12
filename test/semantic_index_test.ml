@@ -115,3 +115,43 @@ let () =
   List.iter (includes context) ["\"raises\":null"; "\"suspends\":true"; "\"contract\":\"ensures result = fd\""];
   let context = query index "context" "Io.read" in
   List.iter (includes context) ["raises: unknown"; "suspends: may"; "ensures result = fd"]
+
+let () =
+  let env = Compmisc.initial_env () and index = Semantic_index.create () in
+  let model = implementation env index "Model" {|
+    type state = Active | Pending of int
+    type request = { owner : string; state : state }
+    exception Bad_request
+  |} in
+  let env = Env.add_module (Ident.create_persistent "Model") Mp_present (Mty_signature model) env in
+  ignore (implementation env index "Client" {|
+    open Model
+    let submit owner = { owner; state = Pending 2 }
+    let read request = request.owner
+    let has_owner { owner; _ } = owner <> ""
+    let poll = function Active -> true | Pending _ -> false
+    let reject () = raise Bad_request
+  |});
+  let uses symbol = query index "references" ("Model." ^ symbol) in
+  List.iter (includes (uses "state")) ["Client.submit"; "Client.poll"];
+  List.iter (includes (uses "request")) ["Client.submit"; "Client.read"; "Client.has_owner"];
+  includes (uses "Bad_request") "Client.reject";
+  includes (uses "Pending") "Client.poll";
+  includes (uses "owner") "Client.read";
+  includes (query index "definition" "Model.Pending") "Model.ml:2:";
+  includes (query index "definition" "Model.owner") "Model.ml:3:"
+
+let () =
+  let env = Compmisc.initial_env () and index = Semantic_index.create () in
+  ignore (implementation env index "Records" {|
+    type a = { id : int }
+    type b = { id : string }
+    let read (a : a) = a.id
+    let print (b : b) = b.id
+  |});
+  let refs = query index "references" "Records.a.id" in
+  includes refs "Records.read";
+  excludes refs "Records.print";
+  match Semantic_index.query index ~json:false "references" "Records.id" with
+  | Ok _ -> failwith "ambiguous record label accepted"
+  | Error reason -> List.iter (includes reason) ["Records.a.id"; "Records.b.id"]

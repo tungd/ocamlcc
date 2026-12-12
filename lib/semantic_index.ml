@@ -91,6 +91,8 @@ type t = {
   mutable holes : Hole.t list;
   mutable test_files : string list Names.t;
   mutable units : declaration list Names.t;
+  mutable members : declaration Names.t;
+  mutable aliases : Symbols.t Names.t;
   mutable definitions : Location.t Names.t;
   mutable uses : reference list Names.t;
 }
@@ -98,6 +100,7 @@ type t = {
 let create () =
   { holes = []; test_files = Names.empty; units = Names.empty;
     effects = Names.empty; contracts = Names.empty;
+    members = Names.empty; aliases = Names.empty;
     definitions = Names.empty; uses = Names.empty }
 
 let record_effects index ~symbol ~raises ~suspends =
@@ -127,6 +130,22 @@ let item_info : Types.signature_item -> string * Parsetree.attributes = function
   | Sig_class (_, d, _, _) -> "class", d.cty_attributes
   | Sig_class_type (_, d, _, _) -> "class_type", d.clty_attributes
 
+(* A record label and a value can share a name. Give members an
+   owner-qualified identity, with a shorter spelling for unique names. *)
+let iter_members visit = function
+  | Types.Sig_type (_, decl, _, _) ->
+      (match decl.type_kind with
+       | Type_record (fields, _) ->
+           List.iter (fun (d : Types.label_declaration) ->
+             visit "label" d.ld_id d.ld_loc d.ld_attributes
+               (fun () -> Format.asprintf "%a" Printtyp.label d)) fields
+       | Type_variant (constructors, _) ->
+           List.iter (fun (d : Types.constructor_declaration) ->
+             visit "constructor" d.cd_id d.cd_loc d.cd_attributes
+               (fun () -> Format.asprintf "%a" Printtyp.constructor d)) constructors
+       | Type_abstract _ | Type_open | Type_external _ -> ())
+  | _ -> ()
+
 let public index ~modname env signature =
   let rec items prefix signature =
     List.concat_map (fun item ->
@@ -135,6 +154,13 @@ let public index ~modname env signature =
       let kind, attrs = item_info item in
       let symbol = prefix ^ "." ^ Ident.name id in
       let signature = Format.asprintf "%a" Printtyp.signature [item] in
+      iter_members (fun kind id location attrs render ->
+        let short = prefix ^ "." ^ Ident.name id in
+        let symbol = symbol ^ "." ^ Ident.name id in
+        let d = {symbol; kind; signature = render (); location; doc = documentation attrs} in
+        index.members <- Names.add symbol d index.members;
+        index.aliases <- Names.update short (fun names ->
+          Some (Symbols.add symbol (Option.value ~default:Symbols.empty names))) index.aliases) item;
       let children = match item with
         | Sig_module (_, _, {md_type = Mty_signature nested; _}, _, _) -> items symbol nested
         | _ -> []
@@ -148,7 +174,12 @@ let collect index ~modname =
   let open Typedtree in
   let default = Tast_iterator.default_iterator in
   let rec visitor names prefix caller =
-    let reference location path =
+    let record location symbol =
+      let add uses =
+        Some ({symbol; caller; location} :: Option.value ~default:[] uses) in
+      index.uses <- Names.update symbol add index.uses
+    in
+    let reference ?member location path =
       match Path.flatten path with
       | `Contains_apply -> ()
       | `Ok (id, parts) ->
@@ -157,9 +188,26 @@ let collect index ~modname =
             else Ident.Map.find_opt id names in
           Option.iter (fun root ->
             let symbol = String.concat "." (root :: parts) in
-            let add uses =
-              Some ({symbol; caller; location} :: Option.value ~default:[] uses) in
-            index.uses <- Names.update symbol add index.uses) root
+            record location symbol;
+            Option.iter (fun name -> record location (symbol ^ "." ^ name)) member) root
+    in
+    let constructor env loc (d : Data_types.constructor_description) =
+      match d.cstr_tag with
+      | Cstr_extension (path, _) -> reference loc (Env.normalize_value_path None env path)
+      | _ -> reference ~member:d.cstr_name loc
+               (Env.normalize_type_path None env (Data_types.cstr_res_type_path d))
+    in
+    let label env loc (d : Data_types.label_description) =
+      reference ~member:d.lbl_name loc
+        (Env.normalize_type_path None env (Data_types.lbl_res_type_path d))
+    in
+    let pat : type k. Tast_iterator.iterator -> k general_pattern -> unit = fun iter p ->
+      (match p.pat_desc with
+       | Tpat_construct (lid, d, _, _) -> constructor p.pat_env lid.loc d
+       | Tpat_record (fields, _) ->
+           List.iter (fun (lid, d, _) -> label p.pat_env lid.Location.loc d) fields
+       | _ -> ());
+      default.pat iter p
     in
     let expr iter e =
       if List.exists (fun attr -> attr.Parsetree.attr_name.txt = Hole.marker) e.exp_attributes then
@@ -167,6 +215,13 @@ let collect index ~modname =
       (match e.exp_desc with
        | Texp_ident (path, lid, _) ->
            reference lid.loc (Env.normalize_value_path None e.exp_env path)
+       | Texp_construct (lid, d, _) -> constructor e.exp_env lid.loc d
+       | Texp_field (_, lid, d) | Texp_setfield (_, lid, d, _) | Texp_atomic_loc (_, lid, d) ->
+           label e.exp_env lid.loc d
+       | Texp_record {fields; _} ->
+           Array.iter (function
+             | d, Overridden (lid, _) -> label e.exp_env lid.loc d
+             | _, Kept _ -> ()) fields
        | _ -> ());
       default.expr iter e
     in
@@ -189,6 +244,8 @@ let collect index ~modname =
         let _, id, loc = Types.classify_signature_item item in
         let symbol = prefix ^ "." ^ Ident.name id in
         index.definitions <- Names.add symbol loc index.definitions;
+        iter_members (fun _ id loc _ _ ->
+          index.definitions <- Names.add (symbol ^ "." ^ Ident.name id) loc index.definitions) item;
         Ident.Map.add id symbol names) names tree.str_type in
       let iter = visitor names prefix caller in
       default.structure iter tree
@@ -209,7 +266,7 @@ let collect index ~modname =
         | None -> iter in
       default.module_binding nested binding
     in
-    {default with expr; typ; module_expr; structure; structure_item; module_binding}
+    {default with expr; pat; typ; module_expr; structure; structure_item; module_binding}
   in
   visitor Ident.Map.empty modname modname
 
@@ -282,6 +339,7 @@ let reference_json (r : reference) =
   object_ ["symbol", string r.symbol; "caller", string r.caller; "location", location r.location]
 
 let query index ~json command symbol =
+  let open Result.Syntax in
   if command = "holes" then begin
     let matches (hole : Hole.t) =
       let file = hole.span.loc_start.pos_fname in
@@ -290,10 +348,18 @@ let query index ~json command symbol =
     if json then Ok Tool_json.(object_ ["holes", list Hole.json holes])
     else Ok (String.concat "\n" (List.map Hole.text holes))
   end else
+  let* symbol = match Names.find_opt symbol index.aliases with
+    | Some members when not (Names.mem symbol index.definitions) ->
+        (match Symbols.elements members with
+         | [member] -> Ok member
+         | paths -> Error ("ambiguous member: " ^ String.concat ", " paths))
+    | _ -> Ok symbol in
   let selected = match Names.find_opt symbol index.units with
     | Some ds -> List.filter (fun (d : declaration) ->
         String.rindex d.symbol '.' = String.length symbol) ds
-    | None -> List.filter (fun (d : declaration) -> d.symbol = symbol) (declarations index)
+    | None -> (match Names.find_opt symbol index.members with
+        | Some d -> [d]
+        | None -> List.filter (fun (d : declaration) -> d.symbol = symbol) (declarations index))
   in
   let text d = match command, d.doc with
     | ("doc" | "context"), Some doc -> d.signature ^ "\n" ^ doc

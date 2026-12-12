@@ -32,8 +32,12 @@ ocpkg impact src/auth.ml
   along the way.
 
 Results describe the inspected source units. The index tracks value, module
-and explicit type paths. Dynamic dispatch and paths through functor applications
-can leave uses unresolved. Reachability here describes source dependencies,
+and explicit type paths. Constructor uses and record accesses, including
+patterns, also count toward impact on their declaring types. A query such as
+`ocpkg references Model.Pending` finds uses of the constructor. When two
+records declare `id`, use the owner-qualified path, such as `Model.user.id`.
+Dynamic dispatch and paths through functor applications can leave uses
+unresolved. Reachability here describes source dependencies,
 so a missing reference alone cannot establish that a change has no effect.
 
 ## Incomplete expressions
@@ -64,18 +68,16 @@ behavior for the application.
 Only the holes query substitutes a temporary expression during typechecking.
 Normal checks and builds reject an unresolved `[%hole]`.
 
-For a function with recorded behavior, `context` reports whether a call may
-raise or suspend. JSON encodes an inferred possibility as `true`, a ruled-out
-effect as `false`, and missing information as `null`. The optional `contract`
-field gives the canonical specification for the function. A conservative
-call summary alone does not prove a contract.
-
 ## Behavior at a module boundary
 
 `ocpkg context` includes the canonical interface contract and an estimate
-of whether an exported function can raise or suspend. The estimate comes
+of whether an exported function can raise or suspend. JSON uses `true` for
+a possible effect, `false` for a ruled-out effect and `null` for unknown.
+The estimate comes
 from the compiler's ANF analysis of the definition. A positive answer is
 conservative, especially for calls through closures or across modules.
 Unknown means that the compiler could not associate an analyzed function
 with that signature slot. These summaries describe the uninstrumented
 implementation. They do not establish purity or prove a contract.
+
+Use [semantic review](semantic-review.md) to compare these properties across revisions.
