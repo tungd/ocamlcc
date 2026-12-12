@@ -83,7 +83,11 @@ end
 
 let prepare_holes = Hole.prepare
 
+type effects = { raises : bool option; suspends : bool option }
+
 type t = {
+  mutable effects : effects Names.t;
+  mutable contracts : string Names.t;
   mutable holes : Hole.t list;
   mutable test_files : string list Names.t;
   mutable units : declaration list Names.t;
@@ -91,7 +95,19 @@ type t = {
   mutable uses : reference list Names.t;
 }
 
-let create () = { holes = []; test_files = Names.empty; units = Names.empty; definitions = Names.empty; uses = Names.empty }
+let create () =
+  { holes = []; test_files = Names.empty; units = Names.empty;
+    effects = Names.empty; contracts = Names.empty;
+    definitions = Names.empty; uses = Names.empty }
+
+let record_effects index ~symbol ~raises ~suspends =
+  index.effects <- Names.add symbol { raises; suspends } index.effects
+
+let record_contract index ~symbol clause =
+  index.contracts <- Names.add symbol clause index.contracts
+
+let effects index symbol = Names.find_opt symbol index.effects
+let contract index symbol = Names.find_opt symbol index.contracts
 
 let documentation attrs =
   List.find_map (fun (attr : Parsetree.attribute) ->
@@ -309,5 +325,16 @@ let query index ~json command symbol =
   | "api" | "doc" -> report [declarations] (List.map text selected)
   | "definition" -> report [location] locations
   | "references" -> report [use_sites] callers
-  | "context" -> report [declarations; location; use_sites] (List.map text selected @ locations @ callers)
+  | "context" ->
+      let fact = function None -> "unknown" | Some true -> "may" | Some false -> "no" in
+      let encode = Option.fold ~none:"null" ~some:string_of_bool in
+      let effects, descriptions = match effects index symbol with
+        | None -> "null", []
+        | Some {raises; suspends} ->
+            Tool_json.object_ ["raises", encode raises; "suspends", encode suspends],
+            ["raises: " ^ fact raises; "suspends: " ^ fact suspends] in
+      let contract = contract index symbol in
+      report [declarations; location; use_sites; "effects", effects;
+              "contract", Option.fold ~none:"null" ~some:Tool_json.string contract]
+        (List.map text selected @ Option.to_list contract @ descriptions @ locations @ callers)
   | _ -> Error ("unknown query: " ^ command)

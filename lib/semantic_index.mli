@@ -29,3 +29,10 @@ val record_test : t -> file:string -> name:string -> unit
 type impact = { callers : string list; tests : string list }
 val impact : t -> string -> impact
 (** Traverse reverse references from a qualified symbol, unit or filename. *)
+
+type effects = { raises : bool option; suspends : bool option }
+(** [Some true] means a conservative "may". [None] signals unavailable facts. *)
+val record_effects : t -> symbol:string -> raises:bool option -> suspends:bool option -> unit
+val effects : t -> string -> effects option
+val record_contract : t -> symbol:string -> string -> unit
+val contract : t -> string -> string option

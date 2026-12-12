@@ -63,3 +63,9 @@ behavior for the application.
 
 Only the holes query substitutes a temporary expression during typechecking.
 Normal checks and builds reject an unresolved `[%hole]`.
+
+For a function with recorded behavior, `context` reports whether a call may
+raise or suspend. JSON encodes an inferred possibility as `true`, a ruled-out
+effect as `false`, and missing information as `null`. The optional `contract`
+field gives the canonical specification for the function. A conservative
+call summary alone does not prove a contract.

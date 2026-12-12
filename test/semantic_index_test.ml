@@ -105,3 +105,13 @@ let () =
     List.iter (includes impact) ["\"callers\""; "Client.total"; "\"tests\":[\"billing\"]"];
     excludes impact "unrelated")
     ["Model.amount"; "Model"; "Model.ml"]
+
+let () =
+  let env = Compmisc.initial_env () and index = Semantic_index.create () in
+  ignore (implementation env index "Io" "let read fd = fd");
+  Semantic_index.record_effects index ~symbol:"Io.read" ~raises:None ~suspends:(Some true);
+  Semantic_index.record_contract index ~symbol:"Io.read" "ensures result = fd";
+  let context = query ~json:true index "context" "Io.read" in
+  List.iter (includes context) ["\"raises\":null"; "\"suspends\":true"; "\"contract\":\"ensures result = fd\""];
+  let context = query index "context" "Io.read" in
+  List.iter (includes context) ["raises: unknown"; "suspends: may"; "ensures result = fd"]
