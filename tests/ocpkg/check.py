@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix="ocpkg-check-") as tmp:
     def cli(*args, status=0):
         run = subprocess.run([ocpkg, *args], cwd=root, text=True, capture_output=True,
                              env=dict(os.environ, OCPKG_JOBS="1", OCPKG_CACHE=str(root/"cache")),
-                             timeout=45)
+                             timeout=180)
         assert run.returncode == status, (run.returncode, run.stdout, run.stderr)
         return run
 

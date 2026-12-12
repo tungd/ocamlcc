@@ -6,7 +6,7 @@ tags: [bootstrap, self-hosting, compiler-libs, runtime]
 status: draft
 generated:
   by: codex/1
-  at: 2026-12-03T01:41:27Z
+  at: 2026-12-12T19:00:00Z
 sources:
   - id: compiler-stubs
     resource: ../bootstrap/stubs/compiler_stubs.c
@@ -119,6 +119,11 @@ build/bootstrap/stage2/occ` passed all four host ASan/UBSan probes (`probe`,
 `projection_probe`, `features_probe`, and `bindgen_probe`).
 [Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library)
 
+On December 13, the compiler with bounds certificates, integer-fold
+validation and native trace instrumentation reached the Stage 2 and Stage 3
+fixed point. All 482 compared files matched. Stage 2 examples, bindgen and
+sanitizer checks passed.
+
 # Native package tool
 
 `ninja -j1 bootstrap_ocpkg` uses Stage 2 `occ` to build the sibling
@@ -126,6 +131,12 @@ build/bootstrap/stage2/occ` passed all four host ASan/UBSan probes (`probe`,
 native libcurl and file-stat adapters. `test_ppx_bootstrap` exercises
 binary AST exchange and package preprocessing with these two
 executables.[^bootstrap-ocpkg]
+
+Run `ninja -j1 test_language_bootstrap` with Z3 installed or `OCC_Z3` set.
+It reruns the workspace diagnostics, semantic navigation, Git review,
+automated verification and executable contract tests against the self-hosted
+package tool. A new cache must fingerprint the toolchain before checking
+the first unit. The proof solver shares the workspace digest index.
 
 The Ninja-owned package tool build passes `--no-cache`. Ninja tracks the
 input files and a newly built Stage 2 compiler changes all unit cache

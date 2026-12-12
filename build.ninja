@@ -474,6 +474,19 @@ build test_ownership_proofs: check_rules tests/ownership_proofs.py | tests/owner
 build test_bounds_proofs: check_rules tests/bounds_proofs.py | tests/bounds_proofs.smt2 tests/ownership_proofs.py
 build test_bounds_lean: check_rules tests/bounds_lean.py | proofs/Bounds.lean
 build ocpkg_proof_lean: check_workspace tests/ocpkg/proof_lean.py | tools/proof-to-lean.py toolchain
+rule check_bootstrap_workspace
+  command = python3 $in $builddir/bootstrap/stage2/ocpkg
+  description = CHECK Stage 2 $in
+
+build test_language_bootstrap: phony stage_check stage_queries stage_review stage_prove stage_contracts
+build stage_check: check_bootstrap_workspace tests/ocpkg/check.py | bootstrap_ocpkg
+build stage_queries: check_bootstrap_workspace tests/ocpkg/queries.py | bootstrap_ocpkg
+build stage_review: check_bootstrap_workspace tests/ocpkg/review.py | bootstrap_ocpkg
+build stage_prove: check_bootstrap_workspace tests/ocpkg/prove.py | bootstrap_ocpkg
+build stage_contracts: run_script tests/ocpkg/contracts.sh | bootstrap_ocpkg
+  args = $builddir/bootstrap/stage2/ocpkg
+  label = Stage 2 executable contracts
+
 build test_lean: phony test_bounds_lean ocpkg_proof_lean
 build test_proofs: phony ocpkg_prove test_host_proof_solver_test test_host_sccp_validation_test test_host_bounds_test test_ownership_proofs test_bounds_proofs
 build ocpkg_prove: check_workspace tests/ocpkg/prove.py | toolchain

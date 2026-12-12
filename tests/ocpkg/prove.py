@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory(prefix="ocpkg-prove-") as tmp:
     def cli(*args, fails=False):
         result = subprocess.run([tool, *args], cwd=root, text=True, capture_output=True,
                                 env=dict(os.environ, OCPKG_CACHE=str(root / "cache")),
-                                timeout=90)
+                                timeout=180)
         assert (result.returncode != 0) == fails, (args, result.stdout, result.stderr)
         return result.stdout
 

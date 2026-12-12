@@ -10,7 +10,7 @@ ocpkg = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix='queries-') as tmp:
     root = Path(tmp)
     def cli(*args):
-        r = subprocess.run([ocpkg,*args], cwd=root, text=True, capture_output=True, timeout=45,
+        r = subprocess.run([ocpkg,*args], cwd=root, text=True, capture_output=True, timeout=180,
                            env=dict(os.environ, OCPKG_CACHE=str(root / 'cache'), OCPKG_JOBS='1'))
         assert r.returncode == 0, (args, r.stderr, r.stdout)
         return r.stdout

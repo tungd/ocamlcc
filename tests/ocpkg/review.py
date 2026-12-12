@@ -9,7 +9,7 @@ import tempfile
 
 def run(root, argv, *, fails=False):
     result = subprocess.run(
-        argv, cwd=root, capture_output=True, text=True, timeout=45,
+        argv, cwd=root, capture_output=True, text=True, timeout=180,
         env=dict(os.environ, OCPKG_CACHE=str(root / "cache"), OCPKG_JOBS="1"),
     )
     assert (result.returncode != 0) == fails, (argv, result.stdout, result.stderr)

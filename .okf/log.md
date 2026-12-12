@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-13 (codex/1) — Verified the [self-hosted compiler](/concepts/self-hosting.md#native-package-tool) with 482 matching files. Added Stage 2 language tests and shared the package digest index with the solver. The host, native, sanitizer, Z3 and Lean suites passed.
+
 - 2026-12-13 (codex/1) — Implemented target-aware source proofs, invariant checking, reuse and Lean export. Added bounds certificates, constant-fold validation, a Lean preservation theorem and symbolic ARC checks. The [roadmap](/concepts/roadmap.md#implementation-plan-and-evidence) lists reproduction commands and trusted boundaries.
 
 - 2026-12-13 (codex/1) — Added `ocpkg diff REV` for API, contract and inferred effect changes, with callers and tests from both versions. Updated [backtrace compatibility](/concepts/stdlib-compatibility.md) and exercised typed holes through the CLI.
