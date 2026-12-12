@@ -1,0 +1,34 @@
+(** Optional contracts attached to top-level [.mli] value declarations. *)
+type sort = Int | Bool | Array of sort
+
+type op =
+  | Add | Sub | Mul | Div | Mod
+  | Lt | Le | Gt | Ge | Eq | Ne
+  | And | Or | Implies
+
+type expr =
+  | Var of string
+  | Integer of int
+  | Boolean of bool
+  | Bin of op * expr * expr
+  | Not of expr
+  | Neg of expr
+  | Length of expr
+
+type clause = { expr : expr; loc : Location.t }
+
+type t = {
+  name : string;
+  args : (string * sort) list;
+  result : string;
+  returns : sort;
+  requires : clause list;
+  ensures : clause list;
+  loc : Location.t;
+}
+
+val parse : filename:string -> string -> (t list, string) result
+(** Read and typecheck [(*@ ... *)] contracts in OCaml interface source. *)
+
+val canonical : t -> string
+(** Render the contract deterministically for review independently of source positions. *)

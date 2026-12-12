@@ -1,0 +1,236 @@
+(** Optional contracts attached to top-level [.mli] value declarations. *)
+type sort = Int | Bool | Array of sort
+
+type op =
+  | Add | Sub | Mul | Div | Mod
+  | Lt | Le | Gt | Ge | Eq | Ne
+  | And | Or | Implies
+
+type expr =
+  | Var of string
+  | Integer of int
+  | Boolean of bool
+  | Bin of op * expr * expr
+  | Not of expr
+  | Neg of expr
+  | Length of expr
+
+type clause = { expr : expr; loc : Location.t }
+
+type t = {
+  name : string;
+  args : (string * sort) list;
+  result : string;
+  returns : sort;
+  requires : clause list;
+  ensures : clause list;
+  loc : Location.t;
+}
+
+open Parsetree
+
+exception Invalid of string
+
+let error (loc : Location.t) fmt =
+  let p = loc.loc_start in
+  Printf.ksprintf (fun why ->
+    raise (Invalid (Printf.sprintf "%s:%d:%d: contract: %s"
+      p.pos_fname p.pos_lnum (p.pos_cnum - p.pos_bol + 1) why))) fmt
+
+let rec sort typ =
+  match typ.ptyp_desc with
+  | Ptyp_constr ({txt=Lident "int";_}, []) -> Int
+  | Ptyp_constr ({txt=Lident "bool";_}, []) -> Bool
+  | Ptyp_constr ({txt=Lident "array";_}, [elt]) -> Array (sort elt)
+  | _ -> error typ.ptyp_loc "expected int, bool or array"
+
+module Formula = struct
+  open Parser
+
+  type input = { buf : Lexing.lexbuf; mutable token : Parser.token }
+
+  let start (loc : Location.t) body =
+    let p = loc.loc_start in
+    let buf = Lexing.from_string (String.sub body 1 (String.length body - 1)) in
+    Location.init buf p.pos_fname;
+    Lexing.set_position buf {p with pos_cnum = p.pos_cnum + 3};
+    Lexer.init ();
+    {buf; token = Lexer.token buf}
+
+  let advance p = p.token <- Lexer.token p.buf
+  let here p = Location.curr p.buf
+  let expect p token name =
+    if p.token <> token then error (here p) "expected %s" name;
+    advance p
+
+  let identifier p = match p.token with
+    | LIDENT ("requires" | "ensures") -> error (here p) "expected a variable"
+    | LIDENT name -> advance p; name
+    | _ -> error (here p) "expected a variable"
+
+  let binary p op a b =
+    let x, tx = a and y, ty = b in
+    let result = match op, tx, ty with
+      | (Add | Sub | Mul | Div | Mod), Int, Int -> Int
+      | (Lt | Le | Gt | Ge), Int, Int
+      | (Eq | Ne), Int, Int
+      | (Eq | Ne | And | Or | Implies), Bool, Bool -> Bool
+      | _ -> error (here p) "incompatible operands"
+    in
+    Bin (op, x, y), result
+
+  let rec operand p env =
+    let loc = here p in
+    let unary op = advance p; op (operand p env) in
+    match p.token with
+    | TRUE | FALSE ->
+        let b = p.token = TRUE in advance p; Boolean b, Bool
+    | INT (digits, None) ->
+        (match int_of_string_opt digits with
+         | Some n -> advance p; Integer n, Int
+         | None -> error loc "integer literal out of range")
+    | MINUS ->
+        unary (function x, Int -> Neg x, Int | _ -> error loc "expected integer")
+    | LIDENT "not" ->
+        unary (function x, Bool -> Not x, Bool | _ -> error loc "expected boolean")
+    | UIDENT "Array" ->
+        advance p;
+        expect p DOT ".";
+        expect p (LIDENT "length") "length";
+        (match operand p env with
+         | x, Array _ -> Length x, Int
+         | _ -> error loc "expected array")
+    | LIDENT _ ->
+        let v = identifier p in
+        (match List.assoc_opt v env with
+         | Some s -> Var v, s
+         | None -> error loc "unbound variable %s" v)
+    | LPAREN ->
+        advance p;
+        let x = formula p env in expect p RPAREN ")"; x
+    | _ -> error loc "expected an expression"
+
+  and chain p env next operator =
+    let rec loop a = match operator p.token with
+      | None -> a
+      | Some op -> advance p; loop (binary p op a (next p env))
+    in loop (next p env)
+
+  and product p env = chain p env operand (function
+    | STAR -> Some Mul | INFIXOP3 "/" -> Some Div | INFIXOP3 "mod" -> Some Mod
+    | _ -> None)
+
+  and sum p env = chain p env product (function
+    | PLUS -> Some Add | MINUS -> Some Sub | _ -> None)
+
+  and comparison p env =
+    let comparator = function
+      | LESS -> Some Lt | INFIXOP0 "<=" -> Some Le
+      | GREATER -> Some Gt | INFIXOP0 ">=" -> Some Ge
+      | EQUAL -> Some Eq | INFIXOP0 "<>" -> Some Ne
+      | _ -> None
+    in
+    let rec loop left acc = match comparator p.token with
+      | None -> Option.value acc ~default:left
+      | Some op ->
+          advance p;
+          let right = sum p env in
+          let part = binary p op left right in
+          let joined = match acc with None -> part | Some prev -> binary p And prev part in
+          loop right (Some joined)
+    in loop (sum p env) None
+
+  and conjunction p env = chain p env comparison (function
+    | AMPERAMPER -> Some And | _ -> None)
+
+  and formula p env =
+    let a = chain p env conjunction (function BARBAR -> Some Or | _ -> None) in
+    if p.token = MINUSGREATER then (advance p; binary p Implies a (formula p env))
+    else a
+
+  let contract loc body value =
+    let p = start loc body in
+    let result = identifier p in
+    expect p EQUAL "=";
+    let name = identifier p in
+    if name <> value.pval_name.txt then
+      error loc "expected a contract for %s, got %s" value.pval_name.txt name;
+    let rec signature args typ = match typ.ptyp_desc with
+      | Ptyp_arrow (Nolabel, arg, rest) ->
+          let x = identifier p in
+          if x = result || List.mem_assoc x args then error loc "duplicate variable %s" x;
+          signature ((x, sort arg)::args) rest
+      | Ptyp_arrow _ -> error loc "labelled and optional arguments are unsupported"
+      | _ -> List.rev args, sort typ
+    in
+    let args, returns = signature [] value.pval_type in
+    if args = [] then error loc "a contract requires a function";
+    let clause env =
+      let loc = here p in
+      advance p;
+      match formula p env with
+      | expr, Bool -> {expr; loc}
+      | _ -> error loc "contract clause must be boolean"
+    in
+    let rec clauses pre post = match p.token with
+      | LIDENT "requires" -> clauses (clause args :: pre) post
+      | LIDENT "ensures" -> clauses pre (clause ((result, returns)::args) :: post)
+      | EOF when pre <> [] || post <> [] ->
+          {name; args; result; returns; requires=List.rev pre; ensures=List.rev post; loc}
+      | _ -> error (here p) "expected requires or ensures"
+    in clauses [] []
+end
+
+let parse ~filename source =
+  let buf = Lexing.from_string source in
+  Location.init buf filename;
+  try
+    let signature = List.rev (Parse.interface buf) in
+    let comments = Lexer.comments () in
+    let attach acc (body, (loc : Location.t)) =
+      if not (String.starts_with ~prefix:"@" body) then acc else
+      let precedes item = item.psig_loc.loc_start.pos_cnum < loc.loc_start.pos_cnum in
+      match List.find_opt precedes signature with
+      | Some {psig_desc=Psig_value value; psig_loc; _}
+        when psig_loc.loc_end.pos_cnum <= loc.loc_start.pos_cnum ->
+          let c = Formula.contract loc body value in
+          let same_decl item = match item.psig_desc with
+            | Psig_value v -> v.pval_name.txt = c.name
+            | _ -> false
+          in
+          if List.length (List.filter same_decl signature) <> 1 then
+            error loc "ambiguous declaration for %s" c.name;
+          if List.exists (fun prior -> prior.name = c.name) acc then
+            error loc "duplicate contract for %s" c.name;
+          c :: acc
+      | _ -> error loc "expected a preceding top-level val declaration"
+    in Ok (List.rev (List.fold_left attach [] comments))
+  with
+  | Invalid message -> Error message
+  | (Syntaxerr.Error _ | Lexer.Error _ | Parser.Error) as exn ->
+      Error (Format.asprintf "%a" Location.report_exception exn)
+
+let operator = function
+  | Add -> "+" | Sub -> "-" | Mul -> "*" | Div -> "/" | Mod -> "mod"
+  | Lt -> "<" | Le -> "<=" | Gt -> ">" | Ge -> ">=" | Eq -> "=" | Ne -> "<>"
+  | And -> "&&" | Or -> "||" | Implies -> "->"
+
+let canonical c =
+  let b = Buffer.create 128 in
+  let add = Buffer.add_string b in
+  let rec emit = function
+    | Integer n -> add (string_of_int n)
+    | Boolean v -> add (string_of_bool v)
+    | Var name -> add name
+    | Neg x -> add "(- "; emit x; add ")"
+    | Not x -> add "(not "; emit x; add ")"
+    | Length x -> add "(Array.length "; emit x; add ")"
+    | Bin (op, x, y) ->
+        add "("; emit x; add " "; add (operator op); add " "; emit y; add ")"
+  in
+  let clause name clause = add name; emit clause.expr in
+  add c.result; add " = "; add c.name;
+  List.iter (fun (x, _) -> add " "; add x) c.args;
+  List.iter (clause " requires ") c.requires;
+  List.iter (clause " ensures ") c.ensures;
+  Buffer.contents b
