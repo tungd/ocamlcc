@@ -30,3 +30,20 @@ It rejects unsupported types and ambiguous declarations. The normalized
 representation keeps preconditions and postconditions visible during review
 even when an OCaml signature is unchanged. Successfully parsing a contract
 says nothing about whether the implementation satisfies it.
+
+## Executable checks
+
+`Contracts.instrument` adds wrappers for exported functions at the end of the
+implementation. Each wrapper checks preconditions before invoking the
+implementation, calls it once, then checks postconditions on a normal return.
+A violation raises `Invalid_argument` with the interface filename, line,
+function name and clause kind. Exceptions from the function propagate.
+Recursive calls and calls made inside the defining module use the original
+binding. Checks apply to fully supplied calls crossing the module boundary.
+Use contracts on functions whose partial applications have no side effects.
+
+Assertions use checked native integer arithmetic. Overflow, division by zero,
+and modulus by zero are contract errors. Division rounds toward zero and
+`min_int mod (-1)` returns zero. Boolean connectives and implication
+short-circuit, so a guard can precede a division. Predicate evaluation uses
+the standard OCaml operators independently of locally defined operators.

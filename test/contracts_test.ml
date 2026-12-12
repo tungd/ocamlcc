@@ -52,3 +52,15 @@ let () =
      "val f : int -> int -> int (*@ r = f x x ensures true *)";
      "val f : int -> int (*@ r = f x ensures true *) (*@ r = f x ensures false *)";
      "val f : int -> int (*@ r = f x ensures true *) val f : bool -> bool"]
+
+let () =
+  let implementation = Parse.implementation (Lexing.from_string "let midpoint x y = (x+y)/2") in
+  assert (ok (instrument [] implementation) = implementation);
+  let wrapped = ok (instrument (ok (parse midpoint)) implementation) in
+  let source = Format.asprintf "%a" Pprintast.structure wrapped in
+  let check needle =
+    if not (String.split_on_char '"' source |> List.mem needle) then failwith needle
+  in
+  check "range.mli:3: midpoint requires";
+  check "range.mli:4: midpoint ensures";
+  check "range.mli:5: midpoint ensures (arithmetic overflow)"

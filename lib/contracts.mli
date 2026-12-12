@@ -32,3 +32,6 @@ val parse : filename:string -> string -> (t list, string) result
 
 val canonical : t -> string
 (** Render the contract deterministically for review independently of source positions. *)
+
+val instrument : t list -> Parsetree.structure -> (Parsetree.structure, string) result
+(** Add executable checks at the boundary of the exported functions. *)

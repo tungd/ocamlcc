@@ -234,3 +234,80 @@ let canonical c =
   List.iter (clause " requires ") c.requires;
   List.iter (clause " ensures ") c.ensures;
   Buffer.contents b
+
+module Wrapper = struct
+  open Ast_helper
+
+  let loc name = Location.mkloc name !default_loc
+  let id name = Exp.ident (loc (Longident.Lident name))
+  let std name = Exp.ident (loc (Option.get (Longident.unflatten ["Stdlib"; name])))
+  let apply f args = Exp.apply f (List.map (fun x -> Asttypes.Nolabel, x) args)
+  let call name args = apply (std name) args
+  let int n = Exp.constant (Const.int n)
+  let bool b = Exp.construct (loc (Longident.Lident (string_of_bool b))) None
+  let let_in name value body = Exp.let_ Nonrecursive [Vb.mk (Pat.var (loc name)) value] body
+  let choose test yes no = Exp.ifthenelse test yes (Some no)
+  let violation msg = call "invalid_arg" [Exp.constant (Const.string msg)]
+
+  (* Evaluate each operand exactly once. Detect overflow using the wrapped
+     result and never execute a division that is undefined at machine width. *)
+  let arithmetic msg op left right =
+    let a = id "__a" and b = id "__b" and r = id "__r" in
+    let zero = int 0 and minus_one = int (-1) in
+    let eq x y = call "=" [x;y] and lt x y = call "<" [x;y] in
+    let minimum x = eq x (std "min_int") in
+    let overflow = violation (msg ^ " (arithmetic overflow)") in
+    let operation = call (operator op) [a;b] in
+    let check condition = let_in "__r" operation (choose condition overflow r) in
+    let body = match op with
+      | Add | Sub ->
+          let lo, hi = if op = Add then a,r else r,a in
+          check (choose (lt b zero) (lt lo hi) (lt hi lo))
+      | Mul ->
+          choose (eq a zero) zero
+            (choose (call "&&" [eq a minus_one; minimum b]) overflow
+               (check (call "<>" [call "/" [r;a];b])))
+      | Div | Mod ->
+          choose (eq b zero) (violation (msg ^ " (division by zero)"))
+            (choose (call "&&" [minimum a; eq b minus_one])
+               (if op = Div then overflow else zero) operation)
+      | _ -> assert false
+    in
+    let_in "__a" left (let_in "__b" right body)
+
+  let condition names msg =
+    let rec emit = function
+      | Integer n -> int n
+      | Boolean b -> bool b
+      | Var name -> id (List.assoc name names)
+      | Not x -> call "not" [emit x]
+      | Neg x -> arithmetic msg Sub (int 0) (emit x)
+      | Length x ->
+          let length = Option.get (Longident.unflatten ["Stdlib"; "Array"; "length"]) in
+          apply (Exp.ident (loc length)) [emit x]
+      | Bin (Implies, a, b) -> choose (emit a) (emit b) (bool true)
+      | Bin ((Add | Sub | Mul | Div | Mod as op), a, b) -> arithmetic msg op (emit a) (emit b)
+      | Bin (op, a, b) -> call (operator op) [emit a; emit b]
+    in emit
+
+  let export c =
+    let args = List.mapi (fun i (name, _) -> name, "__arg" ^ string_of_int i) c.args in
+    let result = "__result" in
+    let check names kind (clause : clause) body =
+      let p = clause.loc.loc_start in
+      let msg = Printf.sprintf "%s:%d: %s %s" p.pos_fname p.pos_lnum c.name kind in
+      with_default_loc {clause.loc with loc_ghost=true} (fun () ->
+        choose (condition names msg clause.expr) body (violation msg))
+    in
+    with_default_loc {c.loc with loc_ghost=true} (fun () ->
+      let params = List.map (fun (_, name) ->
+        {pparam_loc = !default_loc; pparam_desc = Pparam_val (Nolabel,None,Pat.var (loc name))}) args in
+      let invoke = apply (id "__original") (List.map (fun (_, name) -> id name) args) in
+      let post = List.fold_right (check ((c.result, result)::args) "ensures") c.ensures (id result) in
+      let body = List.fold_right (check args "requires") c.requires (let_in result invoke post) in
+      let fn = Exp.function_ params None (Pfunction_body body) in
+      Str.value Nonrecursive [Vb.mk (Pat.var (loc c.name)) (let_in "__original" (id c.name) fn)])
+end
+
+let instrument contracts ast =
+  Ok (ast @ List.map Wrapper.export contracts)
