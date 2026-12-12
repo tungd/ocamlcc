@@ -81,7 +81,7 @@ module Lower_env = struct
     nonsuspending_externals : string list;
     debug_info : bool;
     source_file : string option;
-    locs : (Ident.t, int * int) Hashtbl.t;
+    locs : (Ident.t, Debuginfo.Scoped_location.t) Hashtbl.t;
   }
 end
 
@@ -109,8 +109,7 @@ let record_sloc (env : Lower_env.t) (id : Ident.t) sloc =
         | Some sf -> file = sf || Filename.basename file = Filename.basename sf
       in
       if file <> "" && file <> "_none_" && matches_source then
-        let col = max 0 (loc.loc_start.pos_cnum - loc.loc_start.pos_bol) in
-        Hashtbl.replace env.locs id (loc.loc_start.pos_lnum, col)
+        Hashtbl.replace env.locs id sloc
 
 let record_lambda_loc (env : Lower_env.t) id lam =
   if env.debug_info then Option.iter (record_sloc env id) (lambda_sloc lam)
@@ -547,8 +546,8 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
                 Let (raw, call, emit_cexpr (BoxScalar (rep, Raw_scalar raw)))))
       | _ -> raise (Unsupported (describe lam)))
   | Lprim (Pgetglobal id, [], _) -> emit_cexpr (GetGlobal (Ident.name id))
-  | Lprim (Praise _, [ arg ], _) ->
-      conv_expr env arg (fun a -> Raise a)
+  | Lprim (Praise kind, [ arg ], _) ->
+      conv_expr env arg (fun a -> Raise (kind, id, a))
   | Lprim (Pisint, [ arg ], _) ->
       conv_expr env arg (fun a -> emit_cexpr (Unop (Isint, a)))
   | Lprim (Pnegint, [ a ], _) ->

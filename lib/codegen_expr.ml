@@ -838,7 +838,8 @@ let rec compile_aexpr hooks b (tail : bool) (e : Anf.aexpr) : t =
         with_shadow_stack b (fun () -> shadow_pop b n_vals n_reuse);
       compile_aexpr hooks b tail body
   | Unwind -> emit_unwind b
-  | Raise a ->
+  | Raise (_, site, a) ->
+      emit_loc b site;
       let v = compile_atom hooks b a in
       call_value b "ocamlcc_set_exn" v;
       emit_unwind b

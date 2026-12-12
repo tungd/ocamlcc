@@ -345,7 +345,7 @@ let rec transform_aexpr (env : state) (e : Anf.aexpr) : Anf.aexpr =
   | HaltScalar _ ->
       let cont = emit_mut_releases (Ident.Set.diff env.scope.muts env.scope.no_release_muts) e in
       emit_drops env env.scope.owned cont
-  | Raise a -> transform_raise env a
+  | Raise (kind, site, a) -> transform_raise env kind site a
   | Unwind | CheckExn _ | Retain _ | Release _ | ReleaseMut _
   | DropReuse _ | FreeReuse _ | ShadowPush _ | ShadowPop _ ->
       e
@@ -416,7 +416,7 @@ and[@inline never] transform_halt env a =
       in
       emit_drops env remaining_owned cont)
 
-and[@inline never] transform_raise env a =
+and[@inline never] transform_raise env kind site a =
   prepare_consumed env ~borrowed_also:Ident.Set.empty
     ~live_after:env.exn.try_owned [ a ] (fun remaining_owned atoms' ->
       let a' = match atoms' with [ x ] -> x | _ -> assert false in
@@ -427,7 +427,7 @@ and[@inline never] transform_raise env a =
       in
       let drop_muts = Ident.Set.diff env.scope.muts env.exn.try_muts in
       emit_plain_drops env drop_vars
-        (emit_mut_releases drop_muts (Anf.Raise a')))
+        (emit_mut_releases drop_muts (Anf.Raise (kind, site, a'))))
 
 and[@inline never] transform_fun_binding env id lf body =
   if Ident.Set.mem id env.facts.pure then

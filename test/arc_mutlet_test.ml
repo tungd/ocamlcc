@@ -27,7 +27,7 @@ let rec dump (e : Anf.aexpr) : string =
   | Anf.ReleaseMut (id, cont) ->
       Printf.sprintf "(release_mut %s %s)" (dump_ident id) (dump cont)
   | Anf.Retain (id, cont) -> Printf.sprintf "(retain %s %s)" (dump_ident id) (dump cont)
-  | Anf.Raise a -> Printf.sprintf "(raise %s)" (dump_atom a)
+  | Anf.Raise (_, _, a) -> Printf.sprintf "(raise %s)" (dump_atom a)
   | Anf.Unwind -> "unwind"
   | Anf.If (c, th, el) | Anf.ScalarIf (_, c, th, el) ->
       Printf.sprintf "(if %s %s %s)" (dump_atom c) (dump th) (dump el)
@@ -225,7 +225,7 @@ let rec count_release_mut id (e : Anf.aexpr) : int =
   | Anf.For (_, _, _, _, body) -> count_release_mut id body
   | Anf.TryWith (body, _, handler) ->
       count_release_mut id body + count_release_mut id handler
-  | Anf.Raise a -> count_atom 0 a
+  | Anf.Raise (_, _, a) -> count_atom 0 a
   | Anf.Unwind -> 0
   | Anf.Retain (_, cont) | Anf.DropReuse (_, _, cont) | Anf.FreeReuse (_, cont)
   | Anf.ShadowPop (_, _, cont) ->

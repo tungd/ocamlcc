@@ -226,7 +226,7 @@ let run ?(int_bits = 63) program =
     | For (id, first, last, dir, body) ->
         let body, _ = visit body in
         For (id, use first, use last, dir, body), Value.Integer 0
-    | Raise atom -> Raise (use atom), Value.Unreachable
+    | Raise (kind, site, atom) -> Raise (kind, site, use atom), Value.Unreachable
     | Unwind -> Unwind, Value.Unreachable
     | CheckExn _ | Retain _ | Release _ | ReleaseMut _ | DropReuse _ | FreeReuse _
     | ShadowPush _ | ShadowPop _ ->

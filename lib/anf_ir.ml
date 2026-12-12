@@ -252,7 +252,7 @@ let rec free_vars (e : aexpr) : Ident.Set.t =
   | TryWith (body, exn_id, handler) ->
       let f_h = Ident.Set.remove exn_id (free_vars handler) in
       Ident.Set.union (free_vars body) f_h
-  | Raise a -> atom_vars Ident.Set.empty a
+  | Raise (_, _, a) -> atom_vars Ident.Set.empty a
   | CheckExn (_, on_err, on_ok) ->
       Ident.Set.union (free_vars on_err) (free_vars on_ok)
   | Unwind -> Ident.Set.empty

@@ -37,7 +37,7 @@ let () =
   let open Anf_ir in
   let dead = Ident.create_local "dead" in
   let arg = Ident.create_local "arg" in
-  let locs = Ident.Map.singleton dead (18, 3) in
+  let locs = Ident.Map.singleton dead Debuginfo.Scoped_location.Loc_unknown in
   let impossible = Let (dead, Ccall ("probe_observe", []), StaticRaise (1, [Int 0])) in
   let body = If (Int 1, StaticRaise (1, [Int 1]), impossible) in
   let handler = Switch (Var arg,
@@ -55,3 +55,26 @@ let () =
     | expr -> exists_child contains_effect expr
   in
   assert (not (contains_effect optimized.code))
+
+(* An explicit raise has no result binding. Preserve the source range and
+   raise kind across lowering, constant propagation and ARC cleanup. *)
+let () =
+  let source = "exception Stop\nlet stop () = raise Stop\n" in
+  let filename = "trace.ml" in
+  let lambda = match Frontend.compile_implementation ~filename ~modname:"Trace" source with
+    | Ok lambda -> lambda
+    | Error e -> failwith e.msg
+  in
+  let program = match Anf.lower ~debug_info:true ~source_file:filename ~collect_exports:false lambda with
+    | Ok (program, _) -> Arc_pass.run (Anf_sccp.run program)
+    | Error e -> failwith e
+  in
+  let rec has_site = function
+    | Anf.Raise (Lambda.Raise_regular, id, _) ->
+        let loc = Debuginfo.Scoped_location.to_location (Ident.Map.find id program.locs) in
+        loc.loc_start.pos_fname = filename && loc.loc_start.pos_lnum = 2
+        && loc.loc_end.pos_cnum - loc.loc_start.pos_cnum = String.length "raise Stop"
+    | expr -> Anf.exists_child has_site expr
+  in
+  assert (List.exists (fun (_, (fn : Anf.lfunction)) -> has_site fn.body)
+    (Anf.function_bindings program.code))

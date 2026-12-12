@@ -195,7 +195,7 @@ let analyze_view owner id body =
     { access with loop_read = access.read }
   in
   let rec scan = function
-    | Halt a | Raise a -> if uses a then raise Unsafe_view else no_access
+    | Halt a | Raise (_, _, a) -> if uses a then raise Unsafe_view else no_access
     | StaticRaise (_, args) -> if List.exists uses args then raise Unsafe_view else no_access
     | HaltScalar _ | Unwind -> no_access
     | Let (_, ce, body) | MutLet (_, ce, body) ->

@@ -269,7 +269,7 @@ let scalarize_loop specialize (rb : rec_binding) =
       | MutLet (id, ce, body) -> MutLet (id, rewrite_ce ce, validate ~tail body)
       | expr ->
           (match expr with
-          | Halt value | Raise value | If (value, _, _) | ScalarIf (_, value, _, _)
+          | Halt value | Raise (_, _, value) | If (value, _, _) | ScalarIf (_, value, _, _)
           | Switch (value, _) | StringSwitch (value, _, _) -> check_atom value
           | StaticRaise (_, args) -> List.iter check_atom args
           | For (_, first, last, _, _) -> List.iter check_atom [first; last]

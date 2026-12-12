@@ -221,7 +221,7 @@ and aexpr =
   | While of aexpr * aexpr
   | For of Ident.t * atom * atom * Asttypes.direction_flag * aexpr
   | TryWith of aexpr * Ident.t * aexpr
-  | Raise of atom
+  | Raise of Lambda.raise_kind * Ident.t * atom
   | CheckExn of exception_effect * aexpr * aexpr
   | Unwind
   | Retain of Ident.t * aexpr
@@ -247,5 +247,5 @@ type program = {
   value_kinds : Lambda.value_kind Ident.Map.t;
   inline_bodies : Lambda.lfunction Ident.Map.t;
   inline_initializers : (string * string) list;
-  locs : (int * int) Ident.Map.t;
+  locs : Debuginfo.Scoped_location.t Ident.Map.t;
 }

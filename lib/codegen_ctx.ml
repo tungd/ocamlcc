@@ -65,7 +65,7 @@ type t = {
   inline_single_thread_rc : bool;
   may_suspend : Ident.t -> bool;
   optimize : bool;
-  locs : (int * int) Ident.Map.t;
+  locs : Debuginfo.Scoped_location.t Ident.Map.t;
   mutable temp_counter : int;
   mutable label_counter : int;
   mutable data_counter : int;
@@ -346,9 +346,13 @@ let emit_phi b hint ty incoming = define_temp b hint (fun dst -> Phi (ty, dst, i
 let emit_loc b id =
   if not (Ident.Map.is_empty b.locs) && b.cur_fn.term = None then
     match Ident.Map.find_opt id b.locs with
-    | Some ((line, col) as loc) when line > 0 && b.cur_fn.last_loc <> Some loc ->
-        b.cur_fn.last_loc <- Some loc;
-        emit b (Dbgloc (line, col))
+    | Some (Debuginfo.Scoped_location.Loc_known { loc; _ }) ->
+        let start = loc.Location.loc_start in
+        let line = start.pos_lnum and col = max 0 (start.pos_cnum - start.pos_bol) in
+        if b.cur_fn.last_loc <> Some (line, col) then begin
+          b.cur_fn.last_loc <- Some (line, col);
+          emit b (Dbgloc (line, col))
+        end
     | _ -> ()
 
 (* Hoist fixed-size alloc8 slots to @start so QBE treats them as static frame

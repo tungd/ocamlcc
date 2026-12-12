@@ -16,7 +16,7 @@ val create :
   ?inline_single_thread_rc:bool ->
   ?may_suspend:(Ident.t -> bool) ->
   ?optimize:bool ->
-  ?locs:(int * int) Ident.Map.t ->
+  ?locs:Debuginfo.Scoped_location.t Ident.Map.t ->
   string ->
   t
 val may_suspend : t -> Ident.t -> bool

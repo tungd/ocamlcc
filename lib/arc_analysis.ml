@@ -250,7 +250,7 @@ let read_only_parameters ~borrowed (lf : Anf.lfunction) =
       | (LetJoin _ | If _ | ScalarIf _ | While _ | TryWith _ | StaticCatch _
         | For _ | Switch _ | StringSwitch _) as branch ->
           Anf.fold_children ~stop:Ident.Set.is_empty scan params branch
-      | Halt a | Raise a -> remove_uses params [ a ]
+      | Halt a | Raise (_, _, a) -> remove_uses params [ a ]
       | StaticRaise (_, args) -> remove_uses params args
       | HaltScalar _ | Unwind -> params
       | _ -> Ident.Set.empty
