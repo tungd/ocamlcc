@@ -64,3 +64,19 @@ let () =
   check "range.mli:3: midpoint requires";
   check "range.mli:4: midpoint ensures";
   check "range.mli:5: midpoint ensures (arithmetic overflow)"
+
+let () =
+  let source = {|val resolve : int option -> int
+(*@ r = resolve x
+    ensures Option.is_some x -> r = Option.get x
+    ensures not (Option.is_some x) -> r = 0 *)
+
+val decide : bool -> bool option
+(*@ r = decide b ensures Option.is_some r && Option.get r = b *)
+|} in
+  let specs = ok (parse source) in
+  assert (List.map (fun c -> c.name) specs = ["resolve";"decide"]);
+  let first = canonical (List.hd specs) in
+  assert (first = "r = resolve x ensures ((Option.is_some x) -> (r = (Option.get x))) ensures ((not (Option.is_some x)) -> (r = 0))");
+  invalid "val f : bool option -> int (*@ r = f x ensures Option.get x = r *)";
+  invalid "val f : int -> int (*@ r = f x requires Option.is_some x *)"

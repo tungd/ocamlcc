@@ -1,5 +1,5 @@
 (** Optional contracts attached to top-level [.mli] value declarations. *)
-type sort = Int | Bool | Array of sort
+type sort = Int | Bool | Array of sort | Option of sort
 
 type op =
   | Add | Sub | Mul | Div | Mod
@@ -14,6 +14,8 @@ type expr =
   | Not of expr
   | Neg of expr
   | Length of expr
+  | Is_some of expr
+  | Get of expr
 
 type clause = { expr : expr; loc : Location.t }
 
@@ -42,7 +44,11 @@ let rec sort typ =
   | Ptyp_constr ({txt=Lident "int";_}, []) -> Int
   | Ptyp_constr ({txt=Lident "bool";_}, []) -> Bool
   | Ptyp_constr ({txt=Lident "array";_}, [elt]) -> Array (sort elt)
-  | _ -> error typ.ptyp_loc "expected int, bool or array"
+  | Ptyp_constr ({txt=Lident "option";_}, [elt]) ->
+      (match sort elt with
+       | (Int | Bool) as scalar -> Option scalar
+       | _ -> error typ.ptyp_loc "expected int option or bool option")
+  | _ -> error typ.ptyp_loc "expected int, bool, option or array"
 
 module Formula = struct
   open Parser
@@ -93,6 +99,15 @@ module Formula = struct
         unary (function x, Int -> Neg x, Int | _ -> error loc "expected integer")
     | LIDENT "not" ->
         unary (function x, Bool -> Not x, Bool | _ -> error loc "expected boolean")
+    | UIDENT "Option" ->
+        advance p;
+        expect p DOT ".";
+        let member = identifier p in
+        (match member, operand p env with
+         | "is_some", (x, Option _) -> Is_some x, Bool
+         | "get", (x, Option elt) -> Get x, elt
+         | ("is_some" | "get"), _ -> error loc "expected option"
+         | _ -> error loc "expected Option.is_some or Option.get")
     | UIDENT "Array" ->
         advance p;
         expect p DOT ".";
@@ -225,6 +240,8 @@ let canonical c =
     | Neg x -> add "(- "; emit x; add ")"
     | Not x -> add "(not "; emit x; add ")"
     | Length x -> add "(Array.length "; emit x; add ")"
+    | Is_some x -> add "(Option.is_some "; emit x; add ")"
+    | Get x -> add "(Option.get "; emit x; add ")"
     | Bin (op, x, y) ->
         add "("; emit x; add " "; add (operator op); add " "; emit y; add ")"
   in
@@ -275,6 +292,10 @@ module Wrapper = struct
     in
     let_in "__a" left (let_in "__b" right body)
 
+  let member module_name name value =
+    let path = Option.get (Longident.unflatten ["Stdlib"; module_name; name]) in
+    apply (Exp.ident (loc path)) [value]
+
   let condition names msg =
     let rec emit = function
       | Integer n -> int n
@@ -282,9 +303,13 @@ module Wrapper = struct
       | Var name -> id (List.assoc name names)
       | Not x -> call "not" [emit x]
       | Neg x -> arithmetic msg Sub (int 0) (emit x)
-      | Length x ->
-          let length = Option.get (Longident.unflatten ["Stdlib"; "Array"; "length"]) in
-          apply (Exp.ident (loc length)) [emit x]
+      | Length x -> member "Array" "length" (emit x)
+      | Is_some x -> member "Option" "is_some" (emit x)
+      | Get x ->
+          let v = id "__option" in
+          let_in "__option" (emit x)
+            (choose (member "Option" "is_some" v) (member "Option" "get" v)
+               (violation (msg ^ " (Option.get None)")))
       | Bin (Implies, a, b) -> choose (emit a) (emit b) (bool true)
       | Bin ((Add | Sub | Mul | Div | Mod as op), a, b) -> arithmetic msg op (emit a) (emit b)
       | Bin (op, a, b) -> call (operator op) [emit a; emit b]

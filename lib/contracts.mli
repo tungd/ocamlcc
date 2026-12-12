@@ -1,5 +1,5 @@
 (** Optional contracts attached to top-level [.mli] value declarations. *)
-type sort = Int | Bool | Array of sort
+type sort = Int | Bool | Array of sort | Option of sort
 
 type op =
   | Add | Sub | Mul | Div | Mod
@@ -14,6 +14,8 @@ type expr =
   | Not of expr
   | Neg of expr
   | Length of expr
+  | Is_some of expr
+  | Get of expr
 
 type clause = { expr : expr; loc : Location.t }
 

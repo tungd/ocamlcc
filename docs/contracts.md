@@ -17,12 +17,24 @@ declaration order. Each `requires` describes a condition on the inputs. Each
 `ensures` describes a property of a normal return. The result variable is
 visible only in postconditions. A specification must have at least one clause.
 
-The parser accepts positional arguments and results of type `int`, `bool` or
-arrays of those types. Use `Array.length` to inspect an array. Expressions
+The parser accepts positional arguments and results of type `int`, `bool`,
+`int option`, `bool option`, or arrays of those types. Use `Array.length`
+to inspect an array. Expressions
 support integer literals and arithmetic (`+`, `-`, `*`, `/`, `mod`), ordered
 integer comparisons, scalar equality and inequality (`=`, `<>`), booleans
 (`true`, `false`, `not`, `&&`, `||`), implication (`->`) and parentheses.
 Chained comparisons denote the conjunction of adjacent comparisons.
+
+Use `Option.is_some` to guard access to a payload. In this example, the
+first implication skips `Option.get` on `None` and the second constrains the
+fallback value. Evaluating `Option.get` on `None` is a contract error.
+
+```ocaml
+val resolve : int option -> int
+(*@ r = resolve x
+    ensures Option.is_some x -> r = Option.get x
+    ensures not (Option.is_some x) -> r = 0 *)
+```
 
 The syntax is a local subset inspired by [Gospel](https://github.com/ocaml-gospel/gospel).
 The parser checks binding, arity and clause types against the declared syntax.

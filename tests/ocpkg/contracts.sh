@@ -66,3 +66,30 @@ echo '(*@ invalid *)' >>src/range.mli
 if "$tool" build --contracts >invalid.out 2>invalid.log; then exit 1; fi
 grep -F 'range.mli:3:' invalid.log
 test "$("$tool" run)" = -1
+
+cat > src/range.mli <<'ML'
+val resolve : int option -> int
+(*@ r = resolve x
+    ensures Option.is_some x -> r = Option.get x
+    ensures not (Option.is_some x) -> r = 0 *)
+val checked : int option -> int
+(*@ r = checked x ensures r = Option.get x *)
+val decide : bool -> bool option
+(*@ r = decide x ensures Option.is_some r && Option.get r = x *)
+ML
+cat > src/range.ml <<'ML'
+let resolve = function None -> 0 | Some n -> n
+let checked = resolve
+let decide b = Some b
+ML
+cat > src/main.ml <<'ML'
+let () =
+  assert (Range.resolve None = 0);
+  assert (Range.resolve (Some 14) = 14);
+  assert (Range.decide false = Some false);
+  match Range.checked None with
+  | exception Invalid_argument msg -> print_endline msg
+  | _ -> failwith "unchecked Option.get None"
+ML
+"$tool" run --contracts >options.out
+grep -F 'range.mli:6: checked ensures (Option.get None)' options.out
