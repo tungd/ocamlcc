@@ -61,12 +61,17 @@ The current work focuses on compiler feedback, semantic tools for editors
 and agents, review of API and behavior changes, and formal verification.
 Application frameworks and library development are deferred.
 
-The next step beyond executable contracts is automatic verification with
-concrete counterexamples.
-For example, a reviewer should be able to ask whether a guarded array access
-is safe with both 63-bit native integers and 31-bit embedded integers.
-The [eight priorities](.okf/concepts/roadmap.md#development-priorities) cover
-that workflow, interactive proofs, and verification of the compiler itself.
+[Prove a function](docs/verification.md) against its interface contract with
+`ocpkg prove Module.function` and Z3. Use `--target embedded` to look for
+31-bit overflow, or `--export proofs` for [replay in Lean](docs/proof-solver.md).
+The verifier covers a pure fragment. It reports unsupported code explicitly.
+
+The [roadmap](.okf/concepts/roadmap.md#development-priorities) tracks that
+workflow alongside [bounds-check validation](docs/verified-compilation.md),
+[integer constant folds](docs/sccp-validation.md) and
+[ARC ownership rules](docs/ownership-proofs.md). These checks cover selected
+transformations and models. The full native compiler and runtime remain
+trusted.
 
 ## Build
 

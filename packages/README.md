@@ -43,6 +43,13 @@ A missing pattern produces warning 8. Redundant cases and subpatterns produce
 warnings 11 and 12. Warnings alone permit success. A syntax or type error
 stops the check and returns a nonzero exit code.
 
+Use [semantic queries](../docs/semantic-tooling.md) for typed holes, navigation
+and caller impact. [Review a revision](../docs/semantic-review.md) with
+`ocpkg diff HEAD`. For [interface contracts](../docs/contracts.md), use
+`ocpkg test --contracts` to check calls or [`ocpkg prove`](../docs/verification.md)
+to generate and solve obligations. The package command `ocpkg verify` checks
+the workspace lock and vendor tree.
+
 ## Editor setup
 
 Run `ocpkg merlin` after vendoring, and rerun it when the manifest, lock,

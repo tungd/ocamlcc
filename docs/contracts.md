@@ -74,3 +74,6 @@ and modulus by zero are contract errors. Division rounds toward zero and
 `min_int mod (-1)` returns zero. Boolean connectives and implication
 short-circuit, so a guard can precede a division. Predicate evaluation uses
 the standard OCaml operators independently of locally defined operators.
+
+Use [automated verification](verification.md) to check the same interface
+contracts across modeled inputs, including target-specific overflow.
