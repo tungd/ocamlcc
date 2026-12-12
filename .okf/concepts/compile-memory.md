@@ -22,7 +22,7 @@ sources:
 |---|---|
 | `single-occ` | Generated OCaml 5.5 compiler-libs parser compiled to QBE SSA. |
 | `multi-occ` | Frozen ocamlcc compiler library sources built as a static archive in one `occ` process with embedded QBE and the unit cache disabled. |
-| `multi-ocpkg` | A cold `ocpkg build -j1` of 24 dependent library units and one executable entry point. Each library unit exports 96 functions. The runner checks the program's output outside the timed build. |
+| `multi-ocpkg` | A cold `ocpkg build` of 24 dependent library units and one executable entry point. Each library unit exports 96 functions. The runner checks the program's output outside the timed build. |
 
 Each workload runs with both host OCaml and Stage 2 ARC binaries. The fixture
 captures source files, compiler-libs interfaces, and common link inputs once.
@@ -41,6 +41,11 @@ with a different number of units or exports. Use one fixture for the entire
 comparison so the input bytes stay fixed.[^runner]
 
 # Reproduce a comparison
+
+The historical package measurements below used `-j1`. The runner now uses
+the normal package job count and records any `OCPKG_JOBS` override in
+`run.json`. Peak RSS for a process does not sum concurrent worker memory.
+Compare runs with the same job settings.
 
 Build and measure each candidate sequentially on the same machine. Keep the
 prepared fixture for all candidates and use a new output directory per run.

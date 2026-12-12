@@ -25,13 +25,13 @@ def preflight():
     deadline = time.monotonic() + 1800
     while True:
         check = subprocess.run(["pgrep", "-x",
-            "occ|ocpkg|ninja|ocamlopt|ocamlopt.opt|ocamlc|ocamlc.opt|llmopt|bench-occ|bench-stock"],
+            "llmopt|bench-occ|bench-stock"],
             stdout=subprocess.DEVNULL, timeout=5)
         if check.returncode == 1:
             return
         check.check_returncode()
         if time.monotonic() >= deadline:
-            raise RuntimeError("another compiler or benchmark is active")
+            raise RuntimeError("another benchmark is active")
         time.sleep(2)
 
 

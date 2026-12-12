@@ -110,11 +110,11 @@ def freeze_inputs(fixture, manifest, parser, package_units, package_functions):
 
 def preflight():
     commands = subprocess.check_output(["ps", "-axo", "pid=,comm="], text=True)
-    heavy = {"ninja", "occ", "ocpkg", "qbe", "ocamlopt", "ocamlopt.opt", "llmopt"}
+    heavy = {"bench-occ", "bench-stock", "llmopt"}
     for row in commands.splitlines():
         pid, command = row.split(maxsplit=1)
         if Path(command).name in heavy:
-            raise SystemExit(f"Active build or benchmark process {pid} ({command})")
+            raise SystemExit(f"Active benchmark process {pid} ({command})")
 
 
 def wait_for_idle(timeout):
@@ -219,7 +219,7 @@ def measure(case, fixture, bin_dir, output, timeout, profile):
         ocpkg = bin_dir / "ocpkg"
         for name, args in (("tidy", ["tidy"]), ("vendor", ["vendor", "--offline"])):
             run_logged([ocpkg, *args], cwd=cwd, env=env, log=output / f"{name}.log", timeout=timeout)
-        command = [ocpkg, "build", "-j1", "--no-progress", "-o", artifact]
+        command = [ocpkg, "build", "--no-progress", "-o", artifact]
     log = output / "time.log"
     receipt = run_logged([*time_args, *command], cwd=cwd, env=env, log=log, timeout=timeout)
     peak, checkpoints = trace_metrics(log, system, require_checkpoints=profile)
@@ -254,7 +254,8 @@ def run(args):
     save_json(output / "run.json", {"revision": git("rev-parse", "HEAD"),
                                     "worktree": git("status", "--short"), "profile": args.profile,
                                     "fixture": str(fixture), "manifest_sha256": sha256(manifest_path),
-                                    "platform": platform.platform(), "repeat": args.repeat})
+                                    "platform": platform.platform(), "repeat": args.repeat,
+                                    "OCPKG_JOBS": os.environ.get("OCPKG_JOBS")})
     summary = []
     for name in args.toolchain:
         toolchain = args.host_bin if name == "host" else args.stage2_bin

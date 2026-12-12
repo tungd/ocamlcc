@@ -23,7 +23,7 @@ and `results.json` with arguments, compiler and source fingerprints, run order
 and timings. The comparison uses the ratio of median elapsed times, including
 process startup. Child CPU time includes user and system time. Use
 `--pairs N` to change the sample count (default 7). The runner serializes
-sessions and checks for active compiler and benchmark processes before each invocation.
+benchmark sessions. Unrelated builds can run concurrently and affect timings.
 It writes one CSV per session, where pair zero is the excluded warmup.
 The complete run checks that the OCamlCC executable hash stays the same.
 
