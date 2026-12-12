@@ -1,77 +1,189 @@
 # OCamlCC
 
-OCamlCC is a native OCaml toolchain for building applications and libraries.
-Write ordinary `.ml` and `.mli` files, use `ocpkg` to lock dependencies and run
-tests, and compile with `occ` to a native executable or a library with a C API.
+OCamlCC compiles ordinary OCaml `.ml` and `.mli` files to native applications
+and libraries. It uses the OCaml 5.5 frontend, an embedded QBE backend and
+a runtime with automatic reference counting (ARC).
 
-Our long-term goal is to make **formal verification part of everyday OCaml
-development**. A developer should be able to specify a property in a module
-interface, ask a coding agent to implement it, and check the result independently.
-A reviewer should see when a change weakens the specification, even if the
-function's type stays the same.
+**Use `ocpkg` inside a project** to inspect typed code, build, test and
+review changes. **Use `occ` directly** to compile files, inspect intermediate
+code or generate C bindings. Both developers and coding agents can use the
+same CLI. The goal is to make formal verification part of everyday OCaml
+development. Write a property once in an interface, check it during tests
+and ask the verifier to find inputs that violate it.
 
-[Quick start](#quick-start) · [Roadmap](.okf/concepts/roadmap.md) ·
-[Design](docs/design.md) · [Package guide](packages/README.md)
+[Quick start](#quick-start) · [Compared with stock OCaml](#compared-with-stock-ocaml) ·
+[Agent workflow](#agent-workflow) · [Example proof](#example-proof) ·
+[Build the toolchain](#build) · [Roadmap](#roadmap)
 
 ## Quick start
 
-With the [toolchain bundle](#toolchain-bundle) on your `PATH`, create a
-directory for the project. `ocpkg init` writes to the current directory.
+Put the [toolchain bundle](#toolchain-bundle) on your `PATH`, or
+[build from source](#build). For a **new** project, start in an empty
+directory. `ocpkg init` writes to the current directory.
 
 ```sh
 mkdir my-app
 cd my-app
 ocpkg init my-app
+ocpkg check
 ocpkg run
 ```
 
-The starter prints `Hello from OCaml!`. Edit `src/main.ml` and run `ocpkg check`
-to typecheck without linking. [Structured diagnostics](packages/README.md#check-the-workspace)
-are available with `ocpkg check --json`. Use [semantic queries](docs/semantic-tooling.md)
-to inspect signatures, trace callers, find affected tests or explore a typed hole.
-[Review changes](docs/semantic-review.md) to public APIs, inferred behavior
-and contracts with `ocpkg diff HEAD`. Commit `ocpkg.mod` and `ocpkg.lock` to share the dependency selection.
+The starter prints `Hello from OCaml!`. Edit `src/main.ml` and commit
+`ocpkg.mod` and `ocpkg.lock` with your sources. For an existing project,
+start with the [agent workflow](#agent-workflow).
 
-## What works today
+## Compared with stock OCaml
 
-- **Native builds.** `occ` uses the OCaml compiler-libs frontend and an embedded
-  QBE backend. Build executables, static or shared libraries, and iOS
-  XCFrameworks. Generate C headers and shims from supported `.mli` declarations
-  with `occ bindgen`. See the [build examples](#usage).
-- **Memory and concurrency.** Perceus-style automatic reference counting (ARC)
-  reuses uniquely owned blocks and supports opt-in cycle collection. Stackful
-  fibers support cooperative tasks, cancellation of waits, and nonblocking I/O
-  with kqueue or epoll. See [ARC](.okf/concepts/perceus-arc.md) and
-  [fibers](.okf/concepts/wren-fibers.md).
-- **Project tooling.** `ocpkg` vendors pinned sources, builds offline from the
-  vendor tree, runs tests, and prepares Merlin editor configuration. Native
-  [PPX drivers](.okf/concepts/native-ppx.md) run on the host during cross builds.
+OCamlCC shares the parser, type inference, modules and interfaces of OCaml
+5.5. Each backend supports a subset of the resulting program. The table
+includes the tools developers commonly pair with the stock compiler.
 
-Use [interface contracts](docs/contracts.md) with `ocpkg test --contracts` to
-check preconditions and postconditions at runtime. Debug builds can capture
-[source-level exception backtraces](.okf/concepts/exception-backtraces.md).
+| Task | Stock OCaml 5.5 and common tools | OCamlCC |
+| --- | --- | --- |
+| Build | `ocamlc` for bytecode, `ocamlopt` for native code, often driven by Dune | `ocpkg build` for a workspace or `occ build` for files. `occ compile` emits QBE SSA. |
+| Resolve packages | opam switch, package metadata and Dune libraries | `ocpkg.mod`, `ocpkg.lock` and vendored sources from a curated [package catalog](packages/README.md). [PPX drivers](.okf/concepts/native-ppx.md) run on the host during cross builds. |
+| Typecheck | `ocamlopt -stop-after typing math.ml` with required interfaces on the load path | `ocpkg check --json` checks root modules in dependency order without linking. |
+| Inspect code | `ocamlopt -i` prints an inferred interface. Merlin and OCaml-LSP provide typed navigation. | `ocpkg api` shows the public interface. `context`, `impact`, `holes` and `diff` expose typed information as JSON. `ocpkg merlin` prepares editor configuration. |
+| Specify behavior | Stock OCaml treats `(*@ ... *)` as a comment. Assertions and tests run on executed paths. | `--contracts` checks interface conditions on calls across module boundaries. `ocpkg prove` checks a supported pure fragment with Z3. |
+| Manage memory | Tracing garbage collector | [Perceus-style ARC](.okf/concepts/perceus-arc.md), unique block reuse and opt-in cycle collection |
+| Run concurrent work | OCaml 5 domains support parallel execution | [Stackful fibers](.okf/concepts/wren-fibers.md) cooperate on the calling OS thread with cancellation of waits and kqueue or epoll I/O. |
+| Integrate with C | Stock runtime headers, value layout and GC roots | [`occ bindgen`](#usage) generates C headers and shims for supported interfaces. Review ownership and port stubs that depend on the stock GC. |
 
-OCamlCC has its own runtime. `Sys.signal` is a stub. Ephemerons
-and closure serialization are unsupported. The [compatibility notes](.okf/concepts/stdlib-compatibility.md)
-and [upstream test results](#upstream-standard-library) describe coverage.
+When porting, check dependencies against the catalog and rebuild from source.
+Code that relies on multicore domains, GC timing or the stock C ABI needs
+review. `Sys.signal` is a stub. Ephemerons and closure serialization are
+unsupported. See [stdlib compatibility](.okf/concepts/stdlib-compatibility.md)
+and [upstream test results](#upstream-standard-library).
+
+## Agent workflow
+
+First identify the workspace. In this **compiler checkout**, use
+[Ninja targets](#build). In an **application with `ocpkg.mod`**, run the
+commands below from its root. Substitute the real public symbol and manifest
+test name for `Math.midpoint` and `midpoint`.
+
+1. **Establish the baseline.** Run `ocpkg version`, `ocpkg env` and
+   `ocpkg verify` to identify the tools and check the lock and vendor tree.
+   For missing sources, `ocpkg vendor --offline` uses local sources or
+   cached archives. Keep the lock intact unless changing dependencies.
+2. **Inspect before editing.** Read the public declaration, contract,
+   definition and references. Use the callers and test names from
+   `impact` to choose a regression test. For a focused lookup use `ocpkg doc`,
+   `ocpkg definition` or `ocpkg references` with the same symbol and `--json`.
+   Dynamic dispatch and unresolved paths can hide references.
+
+   ```sh
+   ocpkg check --json
+   ocpkg api Math --json
+   ocpkg context Math.midpoint --json
+   ocpkg impact Math.midpoint --json
+   ```
+
+3. **Make the smallest testable change.** Reproduce the problem with
+   `ocpkg test midpoint`. For an incomplete expression, write `[%hole]` and
+   run `ocpkg holes src/math.ml --json` to see its expected type, available
+   values and candidate expressions. Replace the hole before checking or
+   building. Preserve the contract unless the requested behavior changes.
+4. **Check the result.** Typecheck the root without linking, run the
+   affected tests, then run the project suite. Check the test count against
+   the manifest. Dependencies may compile on a cold check. For specified
+   functions, also run the [proof](#example-proof). For a manual scenario,
+   `ocpkg run --contracts` checks calls made by the application.
+
+   ```sh
+   ocpkg check --json
+   ocpkg test --contracts midpoint
+   ocpkg test
+   ```
+
+5. **Review the change.** In Git, compare the working tree with the intended
+   base revision. Use `ocpkg diff HEAD --json` for uncommitted edits and
+   `git diff HEAD` for the tracked source patch. Both versions must typecheck with
+   the same dependency declarations and lock. Report API, contract and
+   inferred effect changes alongside test results and open proof obligations.
+   Review contract edits explicitly. A weaker postcondition can make a
+   faulty implementation pass.
+
+### Reading CLI results
+
+- Read JSON from stdout and keep stderr and the exit status. A failed
+  check or proof can still return useful JSON. Setup errors can occur
+  before a report is available.
+- [`check`](packages/README.md#check-the-workspace) returns `diagnostics`.
+  Lines start at 1 and byte columns at 0. Warning 8 includes a missing
+  pattern. Warnings alone can accompany a successful exit.
+- [`context`](docs/semantic-tooling.md) reports `effects.raises` and
+  `effects.suspends` when available. Read `true` as possible, `false` as
+  ruled out by the analysis and `null` as unknown.
+- [`diff`](docs/semantic-review.md) returns `changes` with before and after
+  values, callers and tests. An empty list means the compared properties
+  matched. The implementation can still behave differently.
+
+## Example proof
+
+In the starter project, add this [contract](docs/contracts.md) to
+`src/math.mli`. The final clause specifies how to round the midpoint.
+
+```ocaml
+val midpoint : int -> int -> int
+(*@ r = midpoint low high
+    requires 0 <= low <= high
+    ensures low <= r <= high
+    ensures r - low = (high - low) / 2 *)
+```
+
+In `src/math.ml`, start with `let midpoint low high = (low + high) / 2`.
+Add `test midpoint test/midpoint_test.ml` on its own line in `ocpkg.mod`.
+Create `test/midpoint_test.ml` with this assertion.
+
+```ocaml
+let () = assert (Math.midpoint 2 5 = 3)
+```
+
+The test passes. With Z3 on `PATH` or `OCC_Z3` set to its executable,
+the proof command finds a counterexample and exits with status 1.
+
+```sh
+ocpkg test midpoint
+ocpkg prove Math.midpoint --target embedded --json
+```
+
+On the 31-bit target, two inputs of `1073741823` make the sum wrap to
+`-2`. The result is `-1`. The solver may find a different failing pair.
+Keep the specification and change the implementation to compute the
+nonnegative distance first.
+
+```ocaml
+let midpoint low high = low + (high - low) / 2
+```
+
+```sh
+ocpkg test --contracts midpoint
+ocpkg prove Math.midpoint --target native --json
+ocpkg prove Math.midpoint --target embedded --json
+```
+
+Z3 proves the repaired function meets its contract on both targets. Inspect
+each entry in `obligations` for its `location`, `int_bits`, `status` and
+counterexample `inputs`. Only `proved` closes a check. Native selects 63-bit
+arithmetic and embedded selects 31-bit arithmetic. To emit embedded C,
+use [`occ compile-embedded`](#usage).
+See [verification](docs/verification.md) for the supported fragment, loop
+invariants and proof reuse, and [solver replay](docs/proof-solver.md) for
+SMT-LIB export and editable Lean theorems.
 
 ## Roadmap
 
-The current work focuses on compiler feedback, semantic tools for editors
-and agents, review of API and behavior changes, and formal verification.
+The [language roadmap](.okf/concepts/roadmap.md#development-priorities)
+prioritizes compiler feedback, semantic tools, review and formal verification.
 Application frameworks and library development are deferred.
 
-[Prove a function](docs/verification.md) against its interface contract with
-`ocpkg prove Module.function` and Z3. Use `--target embedded` to look for
-31-bit overflow, or `--export proofs` for [replay in Lean](docs/proof-solver.md).
-The verifier covers a pure fragment. It reports unsupported code explicitly.
-
-The [roadmap](.okf/concepts/roadmap.md#development-priorities) tracks that
-workflow alongside [bounds-check validation](docs/verified-compilation.md),
+The [compiler design](docs/design.md) describes
+[bounds-check validation](docs/verified-compilation.md),
 [integer constant folds](docs/sccp-validation.md) and
 [ARC ownership rules](docs/ownership-proofs.md). These checks cover selected
-transformations and models. The full native compiler and runtime remain
-trusted.
+transformations and models. Source proofs still trust the compiler and runtime.
 
 ## Build
 
@@ -80,16 +192,33 @@ libcurl development headers for `ocpkg`. Ninja compiles the host executables
 with `ocamlopt`. The default build supplies a prebuilt host stdlib archive in
 `build/stdlib`. Use `--stdlib-dir` to select a prebuilt pack explicitly.
 
-[Ninja](https://ninja-build.org) builds the toolchain and runs the test suites.
+Run [Ninja](https://ninja-build.org) from the compiler repository root. The exported path
+lets you use the local binaries after moving into an application directory.
 
 ```sh
-ninja            # QBE, ARC runtime, occ, ocpkg, stdlib and examples
-ninja smoke      # compile examples/hello.ml end-to-end and run it
-ninja test       # run compiler, package-manager and native end-to-end tests
-ninja test_host  # run the host OCaml unit, IR, and driver suites
-ninja asan_test  # run ASan+UBSan runtime checks
-ninja -t clean   # clean generated build outputs
+ninja -j1 toolchain
+export PATH="$PWD/build/bin:$PATH"
+ninja -j1 smoke
 ```
+
+### Tests for compiler changes
+
+| Change | Command |
+| --- | --- |
+| Host compiler, IR or driver | `ninja -j1 test_host` |
+| Diagnostics, typed queries or review | `ninja -j1 ocpkg_check ocpkg_queries ocpkg_review` |
+| Contracts or exception traces | `ninja -j1 ocpkg_contracts test_exception_backtrace` |
+| Compiler, packages and native programs | `ninja -j1 test` |
+| Runtime memory safety | `ninja -j1 asan_test` |
+| Source and compiler proofs with Z3 | `ninja -j1 test_proofs` |
+| Lean preservation and replay with Lean 4 and Z3 | `ninja -j1 test_lean` |
+| [Self-hosted](.okf/concepts/self-hosting.md) language workflow with Z3 | `ninja -j1 test_language_bootstrap` |
+
+Use `OCC_Z3` and `OCC_LEAN` to select solver and prover executables.
+Ordinary builds require neither. For a [source backtrace](.okf/concepts/exception-backtraces.md),
+build with `occ build --debug` and run with `OCAMLRUNPARAM=b`.
+
+Use `ninja -t clean` to remove generated build outputs.
 
 The `ninja test` fixtures include `hello`, `fib`, `tail`, `bools`,
 `strings`, `match`, `mutual`, `adt`, `closures`, `loops`, `arrays_bytes`,
@@ -192,14 +321,15 @@ for reproducible fixtures.
 ## Layout
 
 ```
-bin/          ocamlcc CLI (compile, compile-mli, dump-lambda)
+bin/          occ and ocpkg command-line entry points
 lib/          QBE IL model + printer, Lambda frontend, ANF, ARC pass, codegen
 stdlib/       ARC-native core standard library modules
 runtime/      ARC runtime, platform adapters, fibers, and OS startup
 vendor/qbe/   vendored QBE 1.3 (source drop, built out-of-tree by ninja)
 test/         compiler unit/IR/negative test suites (ninja test_host)
 examples/     example programs
-tests/        expected outputs and C FFI hosts (ninja test / ninja asan_test)
+tests/        end-to-end programs, package workspaces, C hosts and proof checks
+proofs/       Lean model and bounds-check preservation theorem
 .okf/         OKF knowledge bundle: design, decisions, roadmap
 tools/        build helpers
 ```
