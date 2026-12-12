@@ -4,14 +4,12 @@ Run from the repository root on an idle host with Git, Python 3, Ninja,
 `pgrep` and the stock OCaml 5.5 toolchain available.
 
 ```sh
-ninja -j1 build/bin/occ
-python3 tools/runtime-bench.py sandmark
-python3 tools/runtime-bench.py js_of_ocaml
-python3 tools/runtime-bench.py domainslib
-python3 tools/runtime-bench.py batteries
+ninja -j1 toolchain
+python3 tools/runtime-bench.py all
 ```
 
-The runner fetches pinned sources into `build/runtime-bench`. Each compiler
+Select one project with `sandmark`, `js_of_ocaml`, `domainslib`, `batteries`
+or `containers` in place of `all`. The runner fetches pinned sources into `build/runtime-bench`. Each compiler
 gets a fresh directory containing the same bytes. These single-threaded
 workloads use `ocamlopt -O3` and `occ build --release --single-thread-rc`.
 Both retain language bounds checks and assertions. Build time is excluded.
@@ -25,6 +23,8 @@ and timings. The comparison uses the ratio of median elapsed times, including
 process startup. Child CPU time includes user and system time. Use
 `--pairs N` to change the sample count. The runner serializes sessions and
 checks for active compiler and benchmark processes before each invocation.
+It writes one CSV per session, where pair zero is the excluded warmup.
+The complete run checks that the OCamlCC executable hash stays the same.
 
 ## Measurements
 
@@ -84,3 +84,25 @@ calls per variant on one million copies of 1.01. Both totals printed
 measurement. The initial two-pair probe took 1.538 s versus 0.846 s on
 stock. The compiler now keeps the named sum unboxed inside the loop,
 including when arithmetic also consumes it to compute the correction.
+
+### OCaml Containers
+
+The [find_special benchmark](https://github.com/c-cube/ocaml-containers/blob/89c581be0fbc719d33f65cedf3f6c5794e098093/benchs/run_benchs.ml)
+compares several substring searches. The runner selects the current
+[CCString.find](https://github.com/c-cube/ocaml-containers/blob/89c581be0fbc719d33f65cedf3f6c5794e098093/src/core/CCString.ml)
+implementation and all four combinations of needle lengths 100 and 1,000
+and haystack lengths 200,000 and 1,000,000. Each repeated block mismatches
+on the last character. Each case checks a miss, appends the needle for
+a positive control and sums 128 searches for the missing string. The
+expected offsets are 200,000 and 1,000,000 and each sum is −128.
+
+Both builds use upstream CCChar and CCString, omitting the unrelated
+CCString hash binding that needs C stubs. The shared driver keeps the
+current implementation's input setup and checks, replacing Benchmark's
+adaptive timing and omitting its alternative implementations. OCamlCC
+warns about an ARC cycle in the separate `make` and `delay` closures
+in CCString. The search does not use those closures.
+
+The initial two-pair probe took 2.981 s on OCamlCC versus 0.575 s on
+stock. Re-exporting a sealed leaf through `include Char` lets the
+compiler inline character equality inside the KMP loop.

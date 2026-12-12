@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build and compare pinned upstream workloads with the two native compilers."""
 import argparse
+import csv
 import fcntl
 import hashlib
 import json
@@ -89,8 +90,36 @@ let () =
     return rev, {"bench_kahan.ml": kernels + main}, ["128"]
 
 
+def containers():
+    rev = "89c581be0fbc719d33f65cedf3f6c5794e098093"
+    char, string, bench = source("c-cube/ocaml-containers", rev,
+        ["src/core/CCChar.ml", "src/core/CCString.ml", "benchs/run_benchs.ml"])
+    # The unrelated hash binding depends on GC-specific external C stubs.
+    start = string.index(b"let hash (s : string)")
+    string = string[:start] + string[string.index(b"let length =", start):]
+    start = bench.index(b"let bench_find_special ~size n =")
+    setup = bench[start:bench.index(b"    pp_pb", start)]
+
+    def line(fragment):
+        return next(s for s in bench[start:].splitlines() if fragment in s)
+
+    case = b"\n".join([setup, line(b"let cur ="), line(b"and mk_cur").replace(b"and ", b"let ", 1),
+                       line(b"assert (mk_cur"), line(b"let with_match ="), line(b"let expected =")])
+    main = case + b"""
+    assert (expected = n);
+    let total = ref 0 in
+    for _i = 1 to int_of_string Sys.argv.(1) do total := !total + mk_cur () done;
+    Printf.printf "%d %d\\n" expected !total
+
+let () =
+  List.iter (fun size -> List.iter (bench_find_special ~size) [200_000; 1_000_000])
+    [100; 1000]
+"""
+    return rev, {"CCChar.ml": char, "CCString.ml": string, "bench_find.ml": main}, ["128"]
+
+
 CASES = {"sandmark": sandmark, "js_of_ocaml": js_of_ocaml,
-         "domainslib": domainslib, "batteries": batteries}
+         "domainslib": domainslib, "batteries": batteries, "containers": containers}
 
 
 def sha(data):
@@ -107,7 +136,9 @@ def compare(name, pairs):
     out = BUILD / name / str(time.time_ns())
     out.mkdir(parents=True)
     print(out, flush=True)
-    commands = {"stock": ["ocamlopt", "-O3"], "occ": [str(OCC), "build", "--release", "--single-thread-rc"]}
+    preflight()
+    commands = {"stock": ["ocamlopt", "-O3"],
+                "occ": [str(OCC), "build", "--release", "--single-thread-rc"]}
     record = dict(project=name, revision=rev, machine=platform.platform(),
                   ocaml=run("ocamlopt", "-version").decode().strip(),
                   compiler=run("git", "rev-parse", "HEAD").decode().strip(),
@@ -121,6 +152,8 @@ def compare(name, pairs):
         cmd.extend([*sources, "-o", "../bench-" + key])
         preflight()
         run(*cmd, cwd=work)
+        if sha(OCC.read_bytes()) != record["occ_sha256"]:
+            raise RuntimeError("compiler changed during the build")
     expected = None
     for i in range(pairs + 1):
         pair = {}
@@ -145,14 +178,32 @@ def compare(name, pairs):
         else:
             record["warmup"] = pair
         (out / "results.json").write_text(json.dumps(record, indent=2) + "\n")
+    return record
+
+
+def report(record):
     for metric in ("wall", "cpu"):
-        stock, occ = (statistics.median(p[k][metric] for p in record["runs"]) for k in commands)
+        stock, occ = (statistics.median(p[k][metric] for p in record["runs"]) for k in ("stock", "occ"))
         print(f"{metric} median stock {stock:.6f} s, occ {occ:.6f} s, {100*(occ/stock-1):+.2f}%")
+
+
+def write_samples(records):
+    path = BUILD / f"samples-{time.time_ns()}.csv"
+    with path.open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["project", "pair", "first", "stock_wall_s", "occ_wall_s",
+                         "stock_cpu_s", "occ_cpu_s", "stdout_sha256"])
+        for record in records:
+            for i, pair in enumerate([record["warmup"], *record["runs"]]):
+                times = [f"{pair[k][metric]:.9f}" for metric in ("wall", "cpu")
+                         for k in ("stock", "occ")]
+                writer.writerow([record["project"], i, next(iter(pair)), *times, record["output_sha256"]])
+    print(path)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("project", choices=CASES)
+    parser.add_argument("project", choices=[*CASES, "all"])
     parser.add_argument("--pairs", type=int, default=7)
     options = parser.parse_args()
     if options.pairs < 1:
@@ -160,4 +211,11 @@ if __name__ == "__main__":
     BUILD.mkdir(exist_ok=True, parents=True)
     with (BUILD / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        compare(options.project, options.pairs)
+        records = []
+        for name in CASES if options.project == "all" else [options.project]:
+            record = compare(name, options.pairs)
+            if records and record["occ_sha256"] != records[0]["occ_sha256"]:
+                raise RuntimeError("compiler changed between projects")
+            report(record)
+            records.append(record)
+        write_samples(records)
