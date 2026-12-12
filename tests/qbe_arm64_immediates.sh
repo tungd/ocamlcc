@@ -31,6 +31,35 @@ export function d $negative_zero(d %x) {
     %a =d mul %x, d_-0.0
     ret %a
 }
+export function d $element(l %array, l %index) {
+@start
+    %offset =l shl %index, 3
+    %addr =l add %array, %offset
+    %value =d load %addr
+    ret %value
+}
+export function l $word(l %array, l %index) {
+@start
+    %offset =l shl %index, 3
+    %addr =l add %offset, %array
+    %value =l load %addr
+    ret %value
+}
+export function l $other_stride(l %array, l %index) {
+@start
+    %offset =l shl %index, 2
+    %addr =l add %array, %offset
+    %value =l load %addr
+    ret %value
+}
+export function l $shared_offset(l %array, l %index) {
+@start
+    %offset =l shl %index, 3
+    %addr =l add %array, %offset
+    %value =l load %addr
+    %result =l xor %value, %offset
+    ret %result
+}
 SSA
 for target in arm64 arm64_apple; do
     "$1" -t "$target" "$tmp/ops.ssa" > "$tmp/ops.s"
@@ -43,5 +72,10 @@ for target in arm64 arm64_apple; do
     grep -Eq 'fmov[[:space:]]+d[0-9]+, xzr' "$tmp/ops.s"
     grep -Eq 'fmov[[:space:]]+s[0-9]+, wzr' "$tmp/ops.s"
     grep -Eq 'fadd[[:space:]]+d' "$tmp/ops.s"
-    grep -Eq 'ldr[[:space:]]+d' "$tmp/ops.s"
+    grep -Eq 'ldr[[:space:]]+d[0-9]+, \[x[0-9]+\]' "$tmp/ops.s"
+    for reg in d x; do
+        test "$(grep -Ec "ldr[[:space:]]+$reg[0-9]+, \[x[0-9]+, x[0-9]+, lsl #3\]" "$tmp/ops.s")" -eq 1
+    done
+    grep -Eq 'lsl[[:space:]]+x.*, #2$' "$tmp/ops.s"
+    grep -Eq 'lsl[[:space:]]+x.*, #3$' "$tmp/ops.s"
 done

@@ -256,7 +256,7 @@ build test_qbe_arm64_long_branch: run_script tests/qbe_arm64_long_branch.sh | $b
 
 build test_qbe_arm64_immediates: run_script tests/qbe_arm64_immediates.sh | $builddir/qbe/qbe
   args = $builddir/qbe/qbe
-  label = ARM64 integer immediates
+  label = ARM64 immediates and indexed loads
 
 build test_qbe_cold_layout: run_script tests/qbe_cold_layout.sh | tests/qbe_cold_layout.ssa $builddir/qbe/qbe
   args = $builddir/qbe/qbe

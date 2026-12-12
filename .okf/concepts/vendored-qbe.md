@@ -71,6 +71,11 @@ For unboxed positive floating-point zero the selector uses `fmov` from
 the zero register. The compiler checks the bits so negative zero retains
 its sign. Arithmetic with zero still executes, including in the Batteries
 compensated sum.
+
+For 64-bit array elements the selector combines an adjacent left shift
+by three, address addition and load into one indexed `ldr`. The shifted
+offset and address must each have a single use. The allocator still sees
+both the base pointer and the index.
 `ninja -j1 test_qbe_arm64_immediates` checks both ARM64 targets.
 
 # Call boundaries and register pressure

@@ -232,6 +232,36 @@ selimm(Ins *i, Fn *fn)
 	}
 }
 
+/* Fold adjacent, single-use address arithmetic into a 64-bit load.
+ * The two address operands stay visible to the register allocator. */
+static void
+selindex(Ins *load, Fn *fn)
+{
+	Ins *add, *shl;
+	int base;
+	int64_t n;
+
+	add = load - 1;
+	shl = load - 2;
+	if (add->op != Oadd || add->cls != Kl
+	|| shl->op != Oshl || shl->cls != Kl
+	|| !req(add->to, load->arg[0])
+	|| add->to.val < Tmp0 || fn->tmp[add->to.val].nuse != 1
+	|| shl->to.val < Tmp0 || fn->tmp[shl->to.val].nuse != 1
+	|| !isconbits(fn, shl->arg[1], &n) || n != 3)
+		return;
+	if (req(add->arg[1], shl->to))
+		base = 0;
+	else if (req(add->arg[0], shl->to))
+		base = 1;
+	else
+		return;
+	load->op = Oaload8;
+	load->arg[0] = add->arg[base];
+	load->arg[1] = shl->arg[0];
+	*add = *shl = (Ins){.op = Onop};
+}
+
 static void
 sel(Ins i, Fn *fn)
 {
@@ -353,8 +383,12 @@ arm64_isel(Fn *fn)
 				fixarg(&p->arg[n], p->cls, 1, fn);
 			}
 		seljmp(b, fn);
-		for (i=&b->ins[b->nins]; i!=b->ins;)
-			sel(*--i, fn);
+		for (i=&b->ins[b->nins]; i!=b->ins;) {
+			i--;
+			if (i->op == Oload && KWIDE(i->cls) && i-b->ins >= 2)
+				selindex(i, fn);
+			sel(*i, fn);
+		}
 		idup(b, curi, &insb[NIns]-curi);
 	}
 

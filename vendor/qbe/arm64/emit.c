@@ -77,6 +77,7 @@ static struct {
 	{ Oloadsw, Kl, "ldrsw %=, %M0" },
 	{ Oloaduw, Ki, "ldr %W=, %M0" },
 	{ Oload,   Ka, "ldr %=, %M0" },
+	{ Oaload8, Ka, "ldr %=, [%L0, %L1, lsl #3]" },
 	{ Oextsb,  Ki, "sxtb %=, %W0" },
 	{ Oextub,  Ki, "uxtb %W=, %W0" },
 	{ Oextsh,  Ki, "sxth %=, %W0" },
