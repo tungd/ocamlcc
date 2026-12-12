@@ -1,6 +1,6 @@
 # Native stdlib API regressions
 
-Build with `ninja -j1` and `python3 tools/stdlib_compat.py --skip-tests`, then
+Build with `ninja` and `python3 tools/stdlib_compat.py --skip-tests`, then
 run `python3 tools/stdlib_regressions.py`. Select cases by directory name,
 for example `python3 tools/stdlib_regressions.py lexing parsing marshal_graph`.
 Use `--stock` to check the same sources with the installed OCaml compiler.
@@ -20,7 +20,7 @@ are intentionally rejected; no fixture assumes a portable native code registry.
 
 `tests/stdlib_runtime.c` also checks malformed partial-cycle cleanup,
 truncation/mutated streams, successful cycle collection, and backing-buffer
-lifetime. It is part of `ninja -j1 test` and `ninja -j1 asan_test`.
+lifetime. It is part of `ninja test` and `ninja asan_test`.
 
 Upstream standalone tests run separately with `tools/stdlib_compat.py`.
 Their original sources/references remain unchanged under `vendor/`.

@@ -76,7 +76,7 @@ For 64-bit array elements the selector combines an adjacent left shift
 by three, address addition and load into one indexed `ldr`. The shifted
 offset and address must each have a single use. The allocator still sees
 both the base pointer and the index.
-`ninja -j1 test_qbe_arm64_immediates` checks both ARM64 targets.
+`ninja test_qbe_arm64_immediates` checks both ARM64 targets.
 
 # Call boundaries and register pressure
 
@@ -112,7 +112,7 @@ longer edges it inverts the condition to skip an unconditional branch to
 the target. The longer form uses the ordinary unconditional branch's
 signed 26-bit word displacement.
 
-`ninja -j1 test_qbe_arm64_long_branch` assembles and runs both forward and
+`ninja test_qbe_arm64_long_branch` assembles and runs both forward and
 backward long edges on native ARM64. On macOS ARM64, the original emitter
 failed to assemble both edges. With the fix, the test passed and the
 unchanged four-unit Uucp reproducer built through `ocpkg` and printed `342`.

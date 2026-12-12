@@ -92,7 +92,7 @@ workspace when evaluating results from a different environment.
 
 ## Testing
 
-`ninja -j1 test_host_proof_solver_test` exercises the process protocol, timeout
+`ninja test_host_proof_solver_test` exercises the process protocol, timeout
 and cache behavior. With `OCC_Z3` set or Z3 on the path, the same target runs
 live signed-model, array, proof reuse and interactive replay examples.
 

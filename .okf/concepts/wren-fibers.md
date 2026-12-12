@@ -104,7 +104,9 @@ Cross-calls raise `Invalid_argument`: `Fiber.suspend` inside a spawned fiber or 
 
 - **Finalizer dispatch owns the fiber**: `ocamlcc_poll_finalizers` is registered `yields = false`, and `run_finalizers` (`runtime/arc.c`) sets `owns_finalizer_dispatch` on the current fiber while a callback runs. Every suspension entry point checks `owns_finalizer_dispatch` via `ocamlcc_fiber_suspend` or `ocamlcc_fiber_can_yield` and raises `Invalid_argument` rather than stranding unshadowed dispatcher frames. Pinned by `test_finalizer_no_suspend` in `tests/stdlib_runtime.c` and `test_sched_edges` in `examples/fiber_test.ml`.
 
-No OCaml 5 multicore domains and no multi-shot effects: one cooperative scheduler, explicit single-shot coroutines (`Stdlib.Fiber`, design doc §2 non-goals).
+Each OS thread runs its own cooperative scheduler with single-shot
+coroutines. The [Domainslib port](/concepts/package-catalog.md#domainslib-task-pools)
+uses this scheduler on each worker. A suspended fiber stays on its original thread.
 
 ## Descriptor deadlines and cancellation
 
@@ -119,7 +121,7 @@ Expiry or cancellation unregisters only that waiter.
 scheduler stores private, result-independent handles and wakes waiters
 after a task completes. Descriptor waiters likewise resume with a private
 completion cell that holds no reference back to the task.
-`ninja -j1 test_fiber_wait` exercises typed task completion, deadline
+`ninja test_fiber_wait` exercises typed task completion, deadline
 expiry, zero-timeout readiness, and cancellation with a second waiter
 still registered under both ARC profiles.
 
@@ -160,7 +162,7 @@ with no waiters are discarded. The scheduler retains parked waits when
 resume them later. An unbounded wait on the main fiber raises
 `Invalid_argument` if nothing can drive it forward.
 
-`ninja -j1 test_fiber_wait` covers signals, broadcasts, timeout,
+`ninja test_fiber_wait` covers signals, broadcasts, timeout,
 cancellation, and isolation between condition waiters in both ARC profiles.
 
 ## Host event loops

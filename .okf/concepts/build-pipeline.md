@@ -263,14 +263,14 @@ startup objects, and shared libraries.
 
 ```sh
 occ build --target linux-arm64 main.ml model.ml stub.c -o program-linux-arm64
-ocpkg build -j1 --target linux-amd64 --sysroot /path/to/linux-amd64-sdk
+ocpkg build --target linux-amd64 --sysroot /path/to/linux-amd64-sdk
 ```
 
-`ninja -j1 test_linux_cross` builds both Linux architectures and the host
+`ninja test_linux_cross` builds both Linux architectures and the host
 fixture, then compares stdout with `cmp` after running the Linux executables
 via Docker on OrbStack. The test exercises direct `occ`, `ocpkg` with C and
 Fiber, locked ARC Unix and Jsont packages, and reuse of the host PPX drivers.
-`OCC_LINUX_AMD64_SYSROOT=/path/to/linux-amd64-sdk ninja -j1 test_linux_cross_sysroot`
+`OCC_LINUX_AMD64_SYSROOT=/path/to/linux-amd64-sdk ninja test_linux_cross_sysroot`
 exercises target `pkg-config` resolution against zlib. The Linux container
 executes the built programs. All compilation in these tests runs locally.
 

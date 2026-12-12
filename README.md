@@ -47,13 +47,15 @@ includes the tools developers commonly pair with the stock compiler.
 | Inspect code | `ocamlopt -i` prints an inferred interface. Merlin and OCaml-LSP provide typed navigation. | `ocpkg api` shows the public interface. `context`, `impact`, `holes` and `diff` expose typed information as JSON. `ocpkg merlin` prepares editor configuration. |
 | Specify behavior | Stock OCaml treats `(*@ ... *)` as a comment. Assertions and tests run on executed paths. | `--contracts` checks interface conditions on calls across module boundaries. `ocpkg prove` checks a supported pure fragment with Z3. |
 | Manage memory | Tracing garbage collector | [Perceus-style ARC](.okf/concepts/perceus-arc.md), unique block reuse and opt-in cycle collection |
-| Run concurrent work | OCaml 5 domains support parallel execution | [Stackful fibers](.okf/concepts/wren-fibers.md) cooperate on the calling OS thread with cancellation of waits and kqueue or epoll I/O. |
+| Run concurrent work | OCaml 5 domains support parallel execution | Default ARC supports OS threads through `Domain.spawn` and [Domainslib task pools](.okf/concepts/package-catalog.md#domainslib-task-pools). [Fibers](.okf/concepts/wren-fibers.md) cooperate within each thread. |
 | Integrate with C | Stock runtime headers, value layout and GC roots | [`occ bindgen`](#usage) generates C headers and shims for supported interfaces. Review ownership and port stubs that depend on the stock GC. |
 
 When porting, check dependencies against the catalog and rebuild from source.
-Code that relies on multicore domains, GC timing or the stock C ABI needs
-review. `Sys.signal` is a stub. Ephemerons and closure serialization are
-unsupported. See [stdlib compatibility](.okf/concepts/stdlib-compatibility.md)
+Review code that relies on domain-local state, GC timing or the stock C ABI.
+The [Domain overlay](stdlib/overlay/domain.ml) shares each DLS key’s value
+across threads and reports a domain count of one. `Sys.signal` is a stub.
+Ephemerons and closure serialization are unsupported.
+See [stdlib compatibility](.okf/concepts/stdlib-compatibility.md)
 and [upstream test results](#upstream-standard-library).
 
 ## Agent workflow
@@ -62,6 +64,11 @@ First identify the workspace. In this **compiler checkout**, use
 [Ninja targets](#build). In an **application with `ocpkg.mod`**, run the
 commands below from its root. Substitute the real public symbol and manifest
 test name for `Math.midpoint` and `midpoint`.
+
+Run `ocpkg build` and `ocpkg test` directly. Let `ocpkg` schedule independent
+packages and modules in parallel. Do not wrap these commands in a compiler
+lock or wait for unrelated builds. The `--single-thread-rc` flag controls
+the runtime of the resulting program and has no effect on build parallelism.
 
 1. **Establish the baseline.** Run `ocpkg version`, `ocpkg env` and
    `ocpkg verify` to identify the tools and check the lock and vendor tree.
@@ -196,24 +203,24 @@ Run [Ninja](https://ninja-build.org) from the compiler repository root. The expo
 lets you use the local binaries after moving into an application directory.
 
 ```sh
-ninja -j1 toolchain
+ninja toolchain
 export PATH="$PWD/build/bin:$PATH"
-ninja -j1 smoke
+ninja smoke
 ```
 
 ### Tests for compiler changes
 
 | Change | Command |
 | --- | --- |
-| Host compiler, IR or driver | `ninja -j1 test_host` |
-| [Native runtime comparison with stock OCaml](docs/runtime-performance.md) | `ninja -j1 toolchain && python3 tools/runtime-bench.py all --pairs 24` |
-| Diagnostics, typed queries or review | `ninja -j1 ocpkg_check ocpkg_queries ocpkg_review` |
-| Contracts or exception traces | `ninja -j1 ocpkg_contracts test_exception_backtrace` |
-| Compiler, packages and native programs | `ninja -j1 test` |
-| Runtime memory safety | `ninja -j1 asan_test` |
-| Source and compiler proofs with Z3 | `ninja -j1 test_proofs` |
-| Lean preservation and replay with Lean 4 and Z3 | `ninja -j1 test_lean` |
-| [Self-hosted](.okf/concepts/self-hosting.md) language workflow with Z3 | `ninja -j1 test_language_bootstrap` |
+| Host compiler, IR or driver | `ninja test_host` |
+| [Native runtime comparison with stock OCaml](docs/runtime-performance.md) | `ninja toolchain && python3 tools/runtime-bench.py all --pairs 24` |
+| Diagnostics, typed queries or review | `ninja ocpkg_check ocpkg_queries ocpkg_review` |
+| Contracts or exception traces | `ninja ocpkg_contracts test_exception_backtrace` |
+| Compiler, packages and native programs | `ninja test` |
+| Runtime memory safety | `ninja asan_test` |
+| Source and compiler proofs with Z3 | `ninja test_proofs` |
+| Lean preservation and replay with Lean 4 and Z3 | `ninja test_lean` |
+| [Self-hosted](.okf/concepts/self-hosting.md) language workflow with Z3 | `ninja test_language_bootstrap` |
 
 Use `OCC_Z3` and `OCC_LEAN` to select solver and prover executables.
 Ordinary builds require neither. For a [source backtrace](.okf/concepts/exception-backtraces.md),
@@ -248,7 +255,7 @@ backing lifetime).
 
 ## Toolchain bundle
 
-`ninja -j1 dist` creates `build/dist/occ-<os>-<arch>.tar.gz`. Extract it
+`ninja dist` creates `build/dist/occ-<os>-<arch>.tar.gz`. Extract it
 to a directory of your choice and add its `bin/` directory to `PATH`.
 
 `PREFIX=/path/to/prefix ninja install` installs the same toolchain layout
@@ -286,7 +293,7 @@ source bundle carries the same inputs for cross-compilation and source-only
 installations.
 
 ```sh
-ninja -j1 stdlib_compat                 # run upstream tests and API regressions against the default archive
+ninja stdlib_compat                 # run upstream tests and API regressions against the default archive
 python3 tools/stdlib_compat.py --skip-tests
 python3 tools/stdlib_regressions.py     # generated lexer/parser and Bigarray/Marshal API tests
 python3 tools/stdlib_regressions.py --stock

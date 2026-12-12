@@ -4,7 +4,7 @@ Run from the repository root on an idle host with Git, Python 3, Ninja,
 `pgrep` and the stock OCaml 5.5 toolchain available.
 
 ```sh
-ninja -j1 toolchain
+ninja toolchain
 python3 tools/runtime-bench.py all --pairs 24
 ```
 

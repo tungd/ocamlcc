@@ -407,15 +407,15 @@ Record input sizes, iteration counts, compiler options, target, allocation
 deltas, elapsed-time distributions, and full result paths. Compare actual
 before/after results without inventing speedup or frame-time thresholds.
 
-Useful existing commands, run sequentially as applicable to the implementation:
+Use these commands to check changes to memory views.
 
 ```sh
-ninja -j1
+ninja
 python3 tools/stdlib_compat.py --skip-tests
 python3 tools/stdlib_regressions.py bigarray
 python3 tools/stdlib_regressions.py --stock bigarray
-ninja -j1 test
-ninja -j1 asan_test
+ninja test
+ninja asan_test
 ```
 
 The C runtime suite already includes Bigarray lifetime coverage.[^tests]
@@ -423,8 +423,7 @@ Extend the bindgen and runtime suites for the new public view ABI. Report
 execution coverage separately for ARM64 Linux, AMD64 Linux, ARM64 macOS, and
 AMD64 macOS; assembly generation alone does not establish native behavior.
 Record unavailable environments rather than treating them as passing.
-Do not overlap heavy builds or measurements, and verify an earlier run has
-finished before launching the next one.
+Run one performance measurement at a time.
 
 # Deferred work and timing limits
 

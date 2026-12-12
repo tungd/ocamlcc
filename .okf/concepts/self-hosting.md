@@ -47,7 +47,7 @@ tracing GC):
    emits left-to-right argument evaluation, the Stage 1 binary runs with
    `ocamlcc`'s own left-to-right semantics.
 3. **Stage 2** — `stage1` compiles the same sources into `stage2/`.
-4. **Stage 3 & fixed point (`ninja -j1 bootstrap`)** — `stage2` compiles the
+4. **Stage 3 & fixed point (`ninja bootstrap`)** — `stage2` compiles the
    same modules into `stage3/`, checks bit-for-bit `.ssa` and `.s` equality
    between `stage2` and `stage3`, and validates the Stage 2 compiler
    across `hello`, `fib`, `closures`, `exn`, `mod_main`, `fiber_test`,
@@ -126,13 +126,13 @@ sanitizer checks passed.
 
 # Native package tool
 
-`ninja -j1 bootstrap_ocpkg` uses Stage 2 `occ` to build the sibling
+`ninja bootstrap_ocpkg` uses Stage 2 `occ` to build the sibling
 `build/bootstrap/stage2/ocpkg`. It links the ARC Unix port and the
 native libcurl and file-stat adapters. `test_ppx_bootstrap` exercises
 binary AST exchange and package preprocessing with these two
 executables.[^bootstrap-ocpkg]
 
-Run `ninja -j1 test_language_bootstrap` with Z3 installed or `OCC_Z3` set.
+Run `ninja test_language_bootstrap` with Z3 installed or `OCC_Z3` set.
 It reruns the workspace diagnostics, semantic navigation, Git review,
 automated verification and executable contract tests against the self-hosted
 package tool. A new cache must fingerprint the toolchain before checking

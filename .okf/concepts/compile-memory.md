@@ -46,7 +46,7 @@ Build and measure each candidate sequentially on the same machine. Keep the
 prepared fixture for all candidates and use a new output directory per run.
 
 ```sh
-ninja -j1 toolchain bootstrap_ocpkg
+ninja toolchain bootstrap_ocpkg
 python3 tools/compile-memory.py prepare build/compile-memory/fixture
 python3 tools/compile-memory.py run build/compile-memory/fixture build/compile-memory/before
 # Build the next compiler with the same Ninja command, then run:

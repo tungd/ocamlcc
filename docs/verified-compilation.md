@@ -38,7 +38,7 @@ result fits. Ordered witnesses can use earlier equalities. For example,
 build. The same witness fails on the embedded target. This matters even
 when the wrapped index is known to compare less than the array length.
 
-Run `ninja -j1 test_host_bounds_test` for positive and negative examples,
+Run `ninja test_host_bounds_test` for positive and negative examples,
 including tampered proofs, overflows, and generated native and embedded code.
 
 ## Scope

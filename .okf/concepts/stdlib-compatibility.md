@@ -59,7 +59,7 @@ invalid inputs to `Uchar.of_int`, they call the original, link-stamped entry
 to preserve the exception. The materialized interface also exposes
 `Uchar.unsafe_of_int` as the upstream identity primitive. Generated Unicode
 tables can initialize scalar values without generic call and exception paths.
-`ninja -j1 test_stdlib_opt` verifies the conversion emits no call and preserves
+`ninja test_stdlib_opt` verifies the conversion emits no call and preserves
 the scalar value.
 
 # Build and test
@@ -117,7 +117,7 @@ returns or raises. Input and output seeks share the descriptor seek code.
 Digest's MD5 and BLAKE2b implementations share one adapter for byte
 slices, channels, files, and hexadecimal conversion.
 
-Run `ninja -j1 stdlib_compat` to link the upstream tests against the default
+Run `ninja stdlib_compat` to link the upstream tests against the default
 archive and the ARC runtime. `build/stdlib_compat/report.md` records module and
 test outcomes. The runner preserves invalid UTF-8 bytes in its command logs
 and reports a test failure if the output differs from the reference.[^runner]
@@ -127,7 +127,7 @@ and reports a test failure if the output differs from the reference.[^runner]
 ARC Unix exposes process channels with the stock APIs `open_process_args_in`
 and `open_process_args_full`. Their close functions close the pipes and reap
 the registered child. The package also exports local time, hostname, and
-TCP_NODELAY for Atlas. `ninja -j1 ocpkg_arc_unix` covers child I/O, exit status
+TCP_NODELAY for Atlas. `ninja ocpkg_arc_unix` covers child I/O, exit status
 and local time in both reference-counting modes.
 
 `ocpkg add arc-unix` provides POSIX `Unix` descriptors, sockets, process
@@ -194,7 +194,7 @@ caller's signal mask during the callback, including when launching children.
 The scope restores previous signal actions and closes the descriptor on
 exit, including on exceptions. Other platforms report `ENOSYS`.
 
-`ninja -j1 ocpkg_arc_unix` exercises a close-on-exec pipe, nonblocking reads,
+`ninja ocpkg_arc_unix` exercises a close-on-exec pipe, nonblocking reads,
 offset byte transfers, end of file, file creation and append, native
 descriptor adoption, duplication, and inheritance flags. The package
 fixture also checks Unix-domain and loopback connections, listener and
@@ -379,8 +379,8 @@ counted as passing. GC, domains, and OS-specific behavior may differ under ARC.
 `python3 tools/stdlib_regressions.py` runs repository API fixtures against the
 compatibility archive; `--stock` checks the same fixtures with host OCaml.
 Generated sources, commands, executables, and outputs stay under
-`build/stdlib_regressions/`. Core regression commands are `ninja -j1 test`, `ninja -j1 asan_test`, and
-`dune runtest -j1`.[^runtime]
+`build/stdlib_regressions/`. Core regression commands are `ninja test`, `ninja asan_test`, and
+`dune runtest`.[^runtime]
 
 [^runner]: Native compilation and test orchestration in the compatibility runner.
 [^upstream]: Vendored source identity and test inventory.
@@ -394,8 +394,8 @@ Generated sources, commands, executables, and outputs stay under
 constructed cycle, every truncation of a valid stream, payload-byte mutations,
 successful cycle collection, and a Bigarray view after its owner is dropped.
 Both native and ASan/UBSan runs pass with the original live-object count restored.
-The test is integrated into `ninja -j1 test` and `ninja -j1 asan_test`.
-`ninja -j1 stdlib_compat` builds the compatibility archive, records the upstream
+The test is integrated into `ninja test` and `ninja asan_test`.
+`ninja stdlib_compat` builds the compatibility archive, records the upstream
 matrix, and runs repository API regressions. The default compiler/driver still
 uses the smaller original `stdlib/` archive unless given the compatibility
 CMI/archive paths explicitly; 72/72 describes the compatibility build.

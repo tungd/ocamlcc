@@ -68,7 +68,7 @@ collector's trial map uses the same pointer hash.
 - **Per-thread magazines in the default runtime.** A thread can cache up to 16 small slots per size class, including slots from different slabs. Local hits use a thread-local pointer and bypass the shared lock and pthread key lookup. A refill takes a batch under the lock. A spill returns half the magazine under one lock acquisition and unmaps retired slabs after unlocking. Cached slots pin their own slab until returned and are excluded from the live-object and allocation-word counters. The pthread key destructor drains the magazines at thread exit. The shared path handles threads that cannot create a cache and releases from later thread destructors. Native tests check reuse across slabs and reclamation after thread exit.
 - **Optional single-thread ARC.** `occ build --single-thread-rc` selects
   inline ARC and the matching runtime. A host executable can link
-  `build/rt-single/libocamlrt_st.a` from `ninja -j1 single_thread_runtime`.
+  `build/rt-single/libocamlrt_st.a` from `ninja single_thread_runtime`.
   The driver builds the same profile from runtime sources when it needs
   target objects. The first OS thread to enter through a generated binding,
   the mutator gate, module initialization, or standalone collection owns

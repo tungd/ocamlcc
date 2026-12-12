@@ -127,8 +127,8 @@ compiler settings for assertions.
   proof cache, compiler and runtime. [Compiler checks](verified-compilation.md)
   cover individual transformations with their own assumptions.
 
-Run `ninja -j1 test_proofs` with Z3 for the workspace examples, compiler
-checks and [ownership rules](ownership-proofs.md). Add `ninja -j1 test_lean`
+Run `ninja test_proofs` with Z3 for the workspace examples, compiler
+checks and [ownership rules](ownership-proofs.md). Add `ninja test_lean`
 with Lean 4 available to check the interactive bridge and the bounds theorem.
 The [integration tests](../tests/ocpkg/prove.py) include failing examples
 and checks that unrelated edits reuse proofs.

@@ -4,7 +4,7 @@ Run the [symbolic checks](../tests/ownership_proofs.smt2) with Z3 on
 `PATH`, or set `OCC_Z3` to a local solver executable.
 
 ```sh
-ninja -j1 test_ownership_proofs
+ninja test_ownership_proofs
 ```
 
 Each pair of queries asks Z3 for a counterexample. The first must return

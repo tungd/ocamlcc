@@ -6,7 +6,7 @@ sources and `runtime/embedded` into a static archive, and the firmware owns
 startup and UART output.
 
 ```sh
-ninja -j1 test_embedded_library
+ninja test_embedded_library
 ```
 
 This generates the C sources and headers under `build/embedded_prototype/stateful/`

@@ -93,7 +93,7 @@ The command preserves hand-written files and reports a conflict if two
 different scopes occupy the same source directory.
 
 Use a matching OCaml version and `dot-merlin-reader`, and start OCaml-LSP
-with `--fallback-read-dot-merlin`. `ninja -j1 ocpkg_merlin_editor` runs
+with `--fallback-read-dot-merlin`. `ninja ocpkg_merlin_editor` runs
 Merlin diagnostics and OCaml-LSP hover against a multi-module workspace
 consuming a wrapped path library, locked Jsont, and a native PPX.
 
@@ -147,7 +147,7 @@ ARM64. LeakSanitizer was disabled in that run.
 # SQLite row callbacks
 
 The SQLite port supplies nullable and non-null row values and column headers
-as separate OCaml arguments. `ninja -j1 ocpkg_sqlite3_callbacks` exercises
+as separate OCaml arguments. `ninja ocpkg_sqlite3_callbacks` exercises
 both callback forms against the system SQLite library.
 It also covers failed and empty SQL preparation, preparation of remaining
 SQL, and normal execution after a preparation error.
@@ -155,7 +155,7 @@ SQL, and normal execution after a preparation error.
 # WebAuthn dependency overlay
 
 The default catalog provides Mirage Crypto 2.4.1, including EC and the Unix
-RNG port. `ninja -j1 ocpkg_mirage_ec` exercises entropy and P-256 signing.
+RNG port. `ninja ocpkg_mirage_ec` exercises entropy and P-256 signing.
 
 `tools/stage-webauthn.py` adds WebAuthn 0.2.0 and its pinned dependencies to a
 consumer's local snapshot. It uses the host toolchain to stage Yojson, Endian,
@@ -181,7 +181,7 @@ and a Cstruct 6.3.0 port. Cstruct's Bigarray stubs use the ARC leaf headers
 and package-owned symbols. The original license, opam metadata, and
 applied FFI patch are included in the port's tree digest.
 
-`ninja -j1 ocpkg_network_packages` checks immediate Int63 values, integer
+`ninja ocpkg_network_packages` checks immediate Int63 values, integer
 wraparound, unaligned endian operations, overlapping packet blits,
 Digestif's existing SHA-256 implementation on a Bigarray view, and Encore's
 encoder and Angstrom decoder. Repeating the packet and codec operations
@@ -310,7 +310,7 @@ Linux targets, `ocpkg` searches the SDK's multiarch `usr/lib`, `usr/lib`,
 and `usr/share` pkg-config directories. It sets `PKG_CONFIG_SYSROOT_DIR` and
 clears `PKG_CONFIG_PATH` for those subprocesses. A cross build without a
 sysroot can provide a target `PKG_CONFIG` executable or `PKG_CONFIG_LIBDIR`.
-`ninja -j1 ocpkg_pkg_config` builds and runs against a real C library.
+`ninja ocpkg_pkg_config` builds and runs against a real C library.
 
 ## Cross-compiling Linux workspaces
 
@@ -391,7 +391,7 @@ and source install carry the headers under `lib/occ/rt-src/caml`. The package
 fingerprint includes those headers.
 
 With `MIRAGE_CRYPTO_SOURCE` pointing at the unpacked Mirage Crypto 2.4.1
-source, `ninja -j1 ocpkg_mirage_leaf` compares unchanged P-256 C stubs
+source, `ninja ocpkg_mirage_leaf` compares unchanged P-256 C stubs
 against stock OCaml in both ARC profiles.
 
 The Unix leaf adapter wraps a three-argument C call through
@@ -456,7 +456,7 @@ the result alive through subsequent lookups in the same call.
 Marshal supports the built-in custom kinds.
 
 With `ZARITH_SOURCE` set to the unpacked Zarith 1.14 source directory and
-GMP available through `pkg-config`, `ninja -j1 ocpkg_zarith` packages the
+GMP available through `pkg-config`, `ninja ocpkg_zarith` packages the
 original OCaml and C sources with generated entry-point wrappers. It checks
 GMP exponentiation, alias and tuple ownership, comparison, hashing, and
 exceptions. A loop checks that temporary ARC object counts return to
@@ -522,7 +522,7 @@ and interfaces as text. The upstream Lwt/Mirage consumer suite remains
 outside that coverage. The checked-in evidence files preserve the source
 and toolchain identities from their historical runs.
 
-`ninja -j1 ocpkg_catalog` vendors and tests the public APIs of Astring,
+`ninja ocpkg_catalog` vendors and tests the public APIs of Astring,
 Base64, Bytesrw, Fmt, Jsonm, Logs, Re, and Uutf. It passed on macOS ARM64
 and Ubuntu 24.04 ARM64. The Fmt and Logs recipes cover their core libraries.
 The review also passed `ocpkg_test` and `dist_smoke` on both hosts. On macOS,
@@ -552,14 +552,14 @@ upstream test-framework adaptation. No package or upstream test body was edited.
 ## Native port regression tests
 
 The tree-sitter port and its JSON grammar are exercised together by
-`ninja -j1 ocpkg_tree_sitter`. The smoke covers language metadata, parsing,
+`ninja ocpkg_tree_sitter`. The smoke covers language metadata, parsing,
 and query-based highlighting through both wrapped package interfaces.
 The relocated toolchain smoke exercises the same check after vendoring from
 the bundle's local ports.
 
 The default snapshot includes the Mirage Crypto 2.4.1 core, EC, and RNG
 packages. The Unix RNG ports Tterm's leaf-call adapter for OS entropy.
-`ninja -j1 ocpkg_mirage_ec` covers the Unix RNG and P-256 key generation,
+`ninja ocpkg_mirage_ec` covers the Unix RNG and P-256 key generation,
 public-key serialization, signing and verification.
 
 ## Tree-sitter ARC handle regression
@@ -568,13 +568,13 @@ Native C and header compilation inputs may keep relative subdirectories. This
 preserves grammar-specific include paths and allows multiple parsers with the
 same basename in one package. OCaml compilation inputs remain flat.
 
-`ninja -j1 ocpkg_tree_sitter` verifies language metadata, parsing, and query
+`ninja ocpkg_tree_sitter` verifies language metadata, parsing, and query
 highlighting through the wrapped Tree-sitter and JSON grammar packages.
 
 ## libcurl transport options
 
 The Curl port selects transfer options from the SDK version when there is no
-autoconf config header. `ninja -j1 ocpkg_curl` checks the timeouts,
+autoconf config header. `ninja ocpkg_curl` checks the timeouts,
 connect-only and no-signal options, and exercises response body and curried
 progress callbacks during a local transfer.
 The smoke also reads the response code. The SDK selects response-code and

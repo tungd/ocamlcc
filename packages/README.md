@@ -5,6 +5,10 @@ builds projects offline. The catalog pins release archives by SHA-256 and
 records the digest of each extracted source tree. The default cache lives in
 `~/.cache/ocpkg`. Set `OCPKG_CACHE` to choose another cache.
 
+Invoke `ocpkg build` and `ocpkg test` directly. The default job count comes
+from `Domain.recommended_domain_count ()`. An explicit `--jobs N` takes
+precedence over `OCPKG_JOBS`.
+
 Use `ocpkg init` to create a project. `ocpkg add NAME[@VERSION] ...` pins and
 vendors packages from the snapshot. `ocpkg remove NAME ...` drops direct
 requirements and unused vendor trees. `ocpkg upgrade [NAME ...]` refreshes
@@ -61,7 +65,7 @@ normal build. Existing hand-written `.merlin` files are preserved.
 Use Merlin and OCaml-LSP built for the OCaml version used by `occ` (5.5
 for the current toolchain). With `dot-merlin-reader` installed, start
 OCaml-LSP with `ocamllsp --fallback-read-dot-merlin`.
-`ninja -j1 ocpkg_merlin_editor` checks both editor clients.
+`ninja ocpkg_merlin_editor` checks both editor clients.
 
 ## Native builds
 
@@ -111,18 +115,18 @@ inputs, and `--var NAME=VALUE` to set the import's filter context.
 The importer uses the selected source layout and compiler flags in place of
 upstream build scripts. Specify native C dependencies with `--pkg-config`
 and `--c-include`. Imports requiring opam substitutions, pin overrides, or
-conflict classes need a curated recipe. Run `ninja -j1 ocpkg_import_opam` to
+conflict classes need a curated recipe. Run `ninja ocpkg_import_opam` to
 verify import, vendoring, and a native run against patched sources.
 
 ## Daily-use packages
 
 The default snapshot also includes Astring, Base64, Bytesrw, Fmt, Jsonm,
-Logs, Re, and Uutf. `ninja -j1 ocpkg_catalog` vendors these packages into a
+Logs, Re, and Uutf. `ninja ocpkg_catalog` vendors these packages into a
 clean workspace, builds an executable using their public APIs, and runs its
 manifest test. Fmt and Logs include their core libraries.
 
 Optint 0.3.0, Cstruct 6.3.0, Digestif 1.3.1, and Encore 0.8.1 are
-available in the default snapshot. `ninja -j1 ocpkg_network_packages`
+available in the default snapshot. `ninja ocpkg_network_packages`
 checks immediate integers, binary packet access, a SHA-256 digest over
 a Cstruct view, and an Encore encoding and parsing round trip under ARC.
 
@@ -137,7 +141,7 @@ recipe compiles the upstream sources and stages `realpath.unix.ml` as
 Build the checkout tools and run the native integration:
 
 ```sh
-ninja -j1
+ninja
 sh tests/ocpkg/crunch_native.sh build/bin/ocpkg build/crunch
 ```
 

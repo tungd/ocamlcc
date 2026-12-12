@@ -95,9 +95,9 @@ exception converter registry for the statically linked ARC driver.[^catalog]
 # Verification
 
 ```sh
-ninja -j1 toolchain
-OCPKG_JOBS=1 ninja -j1 test
-OCPKG_JOBS=1 ninja -j1 test_ppx_bootstrap
+ninja toolchain
+ninja test
+ninja test_ppx_bootstrap
 ```
 
 On macOS with the iPhoneOS SDK, the optional cross-build check compares
@@ -105,7 +105,7 @@ the cached host driver recorded by both builds and checks the iOS
 archive for the rewritten output.
 
 ```sh
-OCPKG_JOBS=1 sh tests/ocpkg/ppx.sh build/bin/ocpkg --ios-cross
+sh tests/ocpkg/ppx.sh build/bin/ocpkg --ios-cross
 ```
 
 The compiler fixture covers binary AST exchange with an `occ`-compiled
@@ -114,7 +114,7 @@ executable. The Jsont package fixture guards against host `ocamlc`,
 deriving, a JSON round trip, warm cache reuse, symbol isolation, and source
 locations in deriver errors.[^ppxlib-tests]
 
-`ninja -j1 test_linux_cross` checks that the macOS, Linux amd64, and Linux
+`ninja test_linux_cross` checks that the macOS, Linux amd64, and Linux
 arm64 builds record the same set of host PPX driver paths in their depfiles.
 The Linux executables run the Jsont round trip in OrbStack, and the test
 compares their output byte-for-byte with the host build.[^linux-cross-test]

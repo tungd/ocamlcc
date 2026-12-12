@@ -81,7 +81,7 @@ that work independently of the editor, coding agent or model.
 
 ## Implementation plan and evidence
 
-| Priority | Implementation | Reproduce with `ninja -j1` |
+| Priority | Implementation | Reproduce with `ninja` |
 | --- | --- | --- |
 | 1 | Structured diagnostics, missing match cases and [native exception backtraces](exception-backtraces.md) including replay and fiber boundaries. | `ocpkg_check test_exception_backtrace` |
 | 2 | Typed navigation[^semantic-tooling], constructor and field references, expression holes and suggestions. | `ocpkg_queries test_host_semantic_index_test` |

@@ -20,7 +20,7 @@ width. It does not validate block facts, edge reachability, removal of
 branches or the later code generator.
 
 ```sh
-ninja -j1 test_host_sccp_validation_test
+ninja test_host_sccp_validation_test
 ```
 
 The [host regression](../test/sccp_validation_test.ml) drives the real
