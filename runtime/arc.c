@@ -52,7 +52,7 @@ static void drain_foreign_releases(void)
         arc_release(owner);
         arc_mutator_leave(entered);
     }
-    ocamlcc_set_exn(saved_exn);
+    ocamlcc_reraise(saved_exn);
     foreign_release_depth--;
 }
 
@@ -200,9 +200,8 @@ int64_t ocamlcc_exn_slot;
 
 int64_t ocamlcc_get_exn(void) { return ocamlcc_exn_slot; }
 
-void ocamlcc_set_exn(int64_t exn)
+void ocamlcc_reraise(int64_t exn)
 {
-    if (exn != 0) ocamlcc_trace_reset();
     bool was_active = ocamlcc_exn_slot != 0;
     ocamlcc_exn_slot = exn;
     if (was_active != (exn != 0))
@@ -257,13 +256,18 @@ static __attribute__((noinline)) void set_thread_exception(int64_t exn)
     }
 }
 
-void ocamlcc_set_exn(int64_t exn)
+void ocamlcc_reraise(int64_t exn)
 {
-    if (exn != 0) ocamlcc_trace_reset();
     if (exn != 0 || atomic_load_explicit(&ocamlcc_exn_active, memory_order_relaxed) != 0u)
         set_thread_exception(exn);
 }
 #endif
+
+void ocamlcc_set_exn(int64_t exn)
+{
+    if (exn != 0) ocamlcc_trace_reset();
+    ocamlcc_reraise(exn);
+}
 
 static size_t exn_append_bytes(char *buf, size_t cap, size_t pos,
                                const char *src, size_t len)

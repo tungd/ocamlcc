@@ -513,8 +513,6 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
       | ( "caml_string_lessequal" | "caml_bytes_lessequal" ), args -> ccall "caml_lessequal" args
       | ( "caml_string_greaterthan" | "caml_bytes_greaterthan" ), args -> ccall "caml_greaterthan" args
       | ( "caml_string_greaterequal" | "caml_bytes_greaterequal" ), args -> ccall "caml_greaterequal" args
-      | "caml_restore_raw_backtrace", [ ex; bt ] ->
-          conv_expr env ex (fun _ -> conv_expr env bt (fun _ -> emit_cexpr (Atom (Int 0))))
       | sym, args when pd.Primitive.prim_arity = List.length args -> (
           (* C externals: [caml_*] primitives must be registered with their
              C ABI in [Ccalls] (unknown ones are rejected — they are

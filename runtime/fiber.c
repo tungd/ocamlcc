@@ -179,8 +179,17 @@ static ArcPointerSet trace_sites;
 
 void ocamlcc_trace_reset(void)
 {
-    if (current_fiber != NULL)
+    if (current_fiber != NULL) {
         current_fiber->trace.next = current_fiber->trace.base;
+        current_fiber->skip_trace = 0;
+    }
+}
+
+void ocamlcc_raise_notrace(int64_t exn)
+{
+    if (atomic_load_explicit(&trace_enabled, memory_order_relaxed))
+        arc_fiber_current()->skip_trace = 1;
+    ocamlcc_reraise(exn);
 }
 
 int64_t caml_record_backtrace(int64_t enabled)
@@ -201,8 +210,9 @@ void ocamlcc_trace_caller(uintptr_t site)
 {
     if (!atomic_load_explicit(&trace_enabled, memory_order_relaxed) || !ocamlcc_get_exn())
         return;
-    FiberShadowStack *trace = &arc_fiber_current()->trace;
-    *push_shadow_slots(trace, 1) = site | 1u;
+    Fiber *fiber = arc_fiber_current();
+    if (!fiber->skip_trace)
+        *push_shadow_slots(&fiber->trace, 1) = site | 1u;
 }
 
 int64_t caml_get_exception_raw_backtrace(int64_t unit)
@@ -222,12 +232,41 @@ int64_t caml_get_exception_raw_backtrace(int64_t unit)
     return (int64_t)(uintptr_t)entries;
 }
 
+static bool known_site(uintptr_t site)
+{
+    return site > 1 && trace_sites.capacity &&
+        trace_sites.keys[pointer_set_slot(&trace_sites, site)] == site;
+}
+
+int64_t caml_restore_raw_backtrace(int64_t exn, int64_t backtrace)
+{
+    (void)exn;
+    if (!atomic_load_explicit(&trace_enabled, memory_order_relaxed))
+        return 1;
+    uint64_t *entries = (uint64_t *)(uintptr_t)backtrace;
+    size_t count = ((ArcHeader *)entries)[-1].byte_size / sizeof(*entries);
+    ocamlcc_trace_reset();
+    if (count == 0)
+        return 1;
+    uint64_t *copy = push_shadow_slots(&arc_fiber_current()->trace, count);
+    pal_memcpy(copy, entries, count * sizeof(*entries));
+    arc_lock(&trace_lock);
+    for (size_t i = 0; i < count; ++i) {
+        if (!known_site(copy[i] - 1u)) {
+            arc_unlock(&trace_lock);
+            ocamlcc_raise_invalid_arg_oob();
+            return 1;
+        }
+    }
+    arc_unlock(&trace_lock);
+    return 1;
+}
+
 int64_t caml_convert_raw_backtrace_slot(int64_t entry)
 {
     uintptr_t site = (uintptr_t)entry - 1u;
     arc_lock(&trace_lock);
-    bool valid = site > 1 && trace_sites.capacity &&
-        trace_sites.keys[pointer_set_slot(&trace_sites, site)] == site;
+    bool valid = known_site(site);
     arc_unlock(&trace_lock);
     if (!valid) {
         ocamlcc_raise_invalid_arg_oob();
@@ -406,7 +445,7 @@ static void fiber_swap_to(Fiber *next)
 {
     Fiber *prev = arc_fiber_current();
     prev->exn_slot = ocamlcc_get_exn();
-    ocamlcc_set_exn(next->exn_slot);
+    ocamlcc_reraise(next->exn_slot);
     current_fiber = next;
     next->state = FIBER_RUNNING;
     pal_ctx_swap(&prev->ctx, &next->ctx);
@@ -494,8 +533,15 @@ static int64_t fiber_resume_owned(Fiber *f, int64_t send_val)
             arc_release_val(f->result);
             f->result = 0;
         }
+        /* The exception crossed a fiber boundary. Move its captured frames
+         * before releasing this last reference to the child stack. */
+        Fiber *parent = arc_fiber_current();
+        FiberShadowStack previous = parent->trace;
+        parent->trace = f->trace;
+        parent->skip_trace = f->skip_trace;
+        f->trace = previous;
         arc_release(f);
-        ocamlcc_set_exn(ex);
+        ocamlcc_reraise(ex);
         return 1;
     }
 

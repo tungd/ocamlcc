@@ -37,6 +37,7 @@ let table =
 
   add 1 ["caml_get_exception_raw_backtrace"];
   add ~raises:true 1 ["caml_convert_raw_backtrace_slot"];
+  add ~raises:true ~immediate:true 2 ["caml_restore_raw_backtrace"];
   add ~immediate:true 1 ["caml_record_backtrace"; "caml_backtrace_status"];
 
   add 1

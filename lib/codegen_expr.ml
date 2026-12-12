@@ -841,10 +841,15 @@ let rec compile_aexpr hooks b (tail : bool) (e : Anf.aexpr) : t =
         with_shadow_stack b (fun () -> shadow_pop b n_vals n_reuse);
       compile_aexpr hooks b tail body
   | Unwind -> emit_unwind b
-  | Raise (_, site, a) ->
+  | Raise (kind, site, a) ->
       emit_loc b site;
       let v = compile_atom hooks b a in
-      call_value b "ocamlcc_set_exn" v;
+      let set_exn = match kind with
+        | Lambda.Raise_regular -> "ocamlcc_set_exn"
+        | Raise_reraise -> "ocamlcc_reraise"
+        | Raise_notrace -> "ocamlcc_raise_notrace"
+      in
+      call_value b set_exn v;
       Option.iter (call_value b "ocamlcc_trace_caller") (trace_site b ~is_raise:true site);
       emit_unwind b
   | CheckExn (exception_kind, on_err, on_ok) ->

@@ -51,6 +51,7 @@ typedef struct Fiber {
     int64_t       result;        /* owned return / yield / resume payload */
     int64_t       exn_slot;      /* saved per-fiber ocamlcc_exn_slot */
     int64_t       pending_exn;   /* owned uncaught exception on FIBER_DONE */
+    int           skip_trace;   /* raise_notrace silences caller sites too */
     int           owns_finalizer_dispatch; /* set during an unreleased callback */
     FiberState    state;
     FiberSuspension suspension;

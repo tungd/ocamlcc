@@ -26,3 +26,37 @@ cat actual
 grep -Eq '^Raised at .*origin.ml", line 3, characters 16-26$' actual
 grep -Eq '^Called from .*main.ml", line 2, characters 2-21$' actual
 grep -Eq '^Called from .*main.ml", line 5, characters 13-23$' actual
+
+cat > replay.ml <<'ML'
+let reraised n =
+  try Origin.raise_here n with Origin.Stop as ex -> raise ex
+
+let snapshot f =
+  try ignore (f ()); failwith "expected Stop" with Origin.Stop ->
+    Printexc.get_raw_backtrace ()
+
+let () =
+  Printexc.record_backtrace false;
+  assert (Printexc.raw_backtrace_length (snapshot (fun () -> Origin.raise_here 0)) = 0);
+  Printexc.record_backtrace true;
+  assert (Printexc.raw_backtrace_length (snapshot (fun () -> raise_notrace Origin.Stop)) = 0);
+  let bt = snapshot (fun () -> reraised 0) in
+  print_string (Printexc.raw_backtrace_to_string bt);
+  let first = Printexc.convert_raw_backtrace_slot (Printexc.get_raw_backtrace_slot bt 0) in
+  assert (Printexc.Slot.is_raise first);
+  assert (Printexc.Slot.name first = Some "Origin.raise_here");
+  ignore (snapshot (fun () -> raise Origin.Stop));
+  let replay = snapshot (fun () -> Printexc.raise_with_backtrace Origin.Stop bt) in
+  let slots = Option.get (Printexc.backtrace_slots replay) in
+  assert (Printexc.Slot.location slots.(0) = Printexc.Slot.location first);
+  let child = Fiber.create Origin.raise_here in
+  let child_bt = snapshot (fun () -> Fiber.resume child 0) in
+  let slots = Option.get (Printexc.backtrace_slots child_bt) in
+  assert (Printexc.Slot.location slots.(0) = Printexc.Slot.location first);
+  print_endline "snapshot restored"
+ML
+"$occ" build --debug --stdlib-dir "$stdlib" origin.ml replay.ml -o replay
+./replay > actual
+cat actual
+grep -q '^Re-raised at Replay.reraised' actual
+grep -q '^snapshot restored' actual
