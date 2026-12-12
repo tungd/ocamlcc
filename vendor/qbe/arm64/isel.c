@@ -197,6 +197,41 @@ callable(Ref r, Fn *fn)
 	return 0;
 }
 
+/* Keep literals which fit the instruction in the second operand.
+ * Word operations only observe the low 32 bits of the constant. */
+static int
+selimm(Ins *i, Fn *fn)
+{
+	Con *c;
+	int64_t n;
+
+	if (KBASE(i->cls) || rtype(i->arg[1]) != RCon)
+		return 0;
+	c = &fn->con[i->arg[1].val];
+	switch (i->op) {
+	case Oadd:
+	case Osub:
+		switch (imm(c, i->cls, &n)) {
+		case Inlo12:
+		case Inhi12:
+			i->op = i->op == Oadd ? Osub : Oadd;
+			/* fall through */
+		case Iplo12:
+		case Iphi12:
+			i->arg[1] = getcon(n, fn);
+			return 1;
+		default:
+			return 0;
+		}
+	case Oand:
+	case Oor:
+	case Oxor:
+		return c->type == CBits && arm64_logimm(c->bits.i, i->cls);
+	default:
+		return 0;
+	}
+}
+
 static void
 sel(Ins i, Fn *fn)
 {
@@ -226,6 +261,11 @@ sel(Ins i, Fn *fn)
 		return;
 	}
 	if (i.op != Onop) {
+		if (selimm(&i, fn)) {
+			emiti(i);
+			fixarg(&curi->arg[0], i.cls, 0, fn);
+			return;
+		}
 		emiti(i);
 		iarg = curi->arg; /* fixarg() can change curi */
 		fixarg(&iarg[0], argcls(&i, 0), 0, fn);

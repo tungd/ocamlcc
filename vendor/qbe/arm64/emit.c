@@ -229,7 +229,9 @@ emitf(char *s, Ins *i, E *e)
 				pc = &e->fn->con[r.val];
 				n = pc->bits.i;
 				assert(pc->type == CBits);
-				if (n >> 24) {
+				if (i->op == Oand || i->op == Oor || i->op == Oxor) {
+					if (k == Kw)
+						n = (uint32_t)n;
 					assert(arm64_logimm(n, k));
 					fprintf(e->f, "#%"PRIu64, n);
 				} else if (n & 0xfff000) {
