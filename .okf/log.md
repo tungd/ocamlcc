@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-13 (codex/1) — Added typed workspace queries and `[%hole]` exploration. `ocpkg impact` follows references into manifest tests. See `docs/semantic-tooling.md`.
+
 - 2026-12-13 (codex/1) — Added `ocpkg check` and `--json` diagnostics. The root workspace uses the build’s dependency order, wrapped names and PPX setup, with temporary interfaces and no root assembly or link. Enabled missing and redundant pattern warnings. [Compiler feedback](/concepts/roadmap.md#development-priorities)
 
 - 2026-12-12 (codex/1) — Updated the README, design and [roadmap](/concepts/roadmap.md) with eight development priorities. The proposed verification workflow connects interface contracts, target-specific counterexamples and proof review. Original compiler milestones and embedded results remain separate from planned work.

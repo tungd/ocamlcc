@@ -1194,7 +1194,7 @@ let test workspace options selectors args =
       in
       run 0 0 tests)
 
-let inspect workspace ?(rewrite = Fun.id) ?(interface = fun ~modname:_ _ -> ())
+let inspect workspace ?on_test ?(rewrite = Fun.id) ?(interface = fun ~modname:_ _ -> ())
     ?(implementation = fun ~modname:_ _ -> ()) () =
   protect (fun () ->
     Pkg_project.with_dependencies workspace (fun workspace ->
@@ -1205,6 +1205,21 @@ let inspect workspace ?(rewrite = Fun.id) ?(interface = fun ~modname:_ _ -> ())
         let* sources, _, _ = resolve_root_inputs workspace None in
         let manifest = workspace.manifest in
         let wrapping = if manifest.kind = Exe then Flat else manifest.wrapping in
+        let scope = package_scope packs in
         with_temp_dir "ocpkg-check-" (fun directory ->
-          Pkg_compile.inspect ~tools ~scope:(package_scope packs) ~wrapping ~exports:manifest.exports
-            ?rewriter ~sources ~directory ~rewrite ~interface ~implementation ()))))
+          let* () = Pkg_compile.inspect ~tools ~scope ~wrapping ~exports:manifest.exports
+            ?rewriter ~sources ~directory ~rewrite ~interface ~implementation () in
+          match on_test with
+          | None -> Ok ()
+          | Some visit ->
+              Result_list.iter (fun (test : test) ->
+                let* files, _, _ = resolve_root_inputs workspace (Some test) in
+                let extra = List.filter (fun path -> not (List.mem path sources)) files in
+                let name = Package_name.to_string test.name in
+                let visible = match wrapping with
+                  | Flat -> directory :: scope.visible
+                  | Wrapped _ -> Filename.concat directory "private" :: directory :: scope.visible in
+                with_temp_dir "ocpkg-test-check-" (fun directory ->
+                  Pkg_compile.inspect ~tools ~scope:{scope with visible} ~wrapping:Flat ~exports:[]
+                    ?rewriter ~sources:extra ~directory ~rewrite ~interface:(fun ~modname:_ _ -> ())
+                    ~implementation:(visit ~name) ())) manifest.tests))))

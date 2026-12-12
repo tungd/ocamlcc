@@ -27,7 +27,8 @@ ocpkg run
 
 The starter prints `Hello from OCaml!`. Edit `src/main.ml` and run `ocpkg check`
 to typecheck without linking. [Structured diagnostics](packages/README.md#check-the-workspace)
-are available with `ocpkg check --json`.
+are available with `ocpkg check --json`. Use [semantic queries](docs/semantic-tooling.md)
+to inspect signatures, trace callers, find affected tests or explore a typed hole.
 Commit `ocpkg.mod` and `ocpkg.lock` to share the dependency selection.
 
 ## What works today

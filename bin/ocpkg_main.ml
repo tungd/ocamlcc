@@ -14,6 +14,12 @@ let usage = {|Usage: ocpkg <command>
   verify                  Verify the lock and vendor tree
   query [name]            List selected packages or show a locked recipe
   check [--json]          Typecheck the workspace without linking
+  api|doc SYMBOL          Show the public signature or documentation
+  definition|references SYMBOL   Locate a definition or its uses
+  context SYMBOL          Show signature, documentation, definition and references
+  holes [FILE]            Show expected types and candidates for [%hole]
+  impact SYMBOL|FILE      List callers and affected tests
+                          All semantic queries accept --json
   merlin                  Generate editor configuration for the locked workspace
   build [options]         Compile and link the workspace offline
         [-j N|--jobs N] [--no-progress] [--debug|--release] [-g]
@@ -189,6 +195,15 @@ let run = function
   | (["check"] | ["check"; "--json"]) as args ->
       Diagnostics.run ~json:(List.mem "--json" args) (fun () ->
         with_project (fun workspace -> Workspace.inspect workspace ()))
+  | ("api" | "doc" | "context" | "definition" | "references" | "impact" | "holes" as command) :: args ->
+      let json, targets = List.partition (String.equal "--json") args in
+      let* target = match targets with
+        | [] when command = "holes" -> Ok ""
+        | [symbol] -> Ok symbol
+        | _ -> Error ("invalid arguments to " ^ command) in
+      with_project (fun workspace ->
+        let+ output = Project_query.run workspace ~json:(json <> []) command target in
+        print_endline output)
   | ["merlin"] -> with_project Workspace.merlin
   | "build" :: flags ->
       let* options, positional = build_options flags in
