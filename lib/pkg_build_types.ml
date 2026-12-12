@@ -33,6 +33,7 @@ module Workspace = struct
     single_thread : bool;
     verbose : bool;
     verify_cache : bool;
+    contracts : bool;
     emit_header : string option;
     jobs : int;
     progress : bool;

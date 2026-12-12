@@ -33,6 +33,21 @@ says nothing about whether the implementation satisfies it.
 
 ## Executable checks
 
+Use `--contracts` to check calls across module boundaries in the root project.
+
+```sh
+ocpkg build --contracts
+ocpkg run --contracts
+ocpkg test --contracts
+```
+
+Each command reads specifications from source interfaces before comments
+disappear during preprocessing. Instrumentation applies to the resulting
+implementation after any PPX expansion. The implementation cache key includes
+the paired interface source digest and path. Changing only the contract comment
+therefore invalidates the instrumented implementation. Dependencies use their
+usual builds. Omit the flag for a regular build without runtime checks.
+
 `Contracts.instrument` adds wrappers for exported functions at the end of the
 implementation. Each wrapper checks preconditions before invoking the
 implementation, calls it once, then checks postconditions on a normal return.

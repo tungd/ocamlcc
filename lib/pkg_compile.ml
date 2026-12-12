@@ -203,8 +203,45 @@ let inspect ~tools ~scope ~wrapping ~exports ?rewriter ~sources ~directory
           (fun _ impl -> implementation ~modname impl)
         |> Result.map_error (fun e -> e.Frontend.msg)) all_ocaml_steps
 
+module Contract_plan = struct
+  type entry = { specs : Contracts.t list; fields : (string * string) list }
+
+  (* Comments are absent from CMIs and prepared PPX trees. Capture their
+     source once so the unit key and generated assertions always agree. *)
+  let load ~source_path steps =
+    Result_list.fold_left (fun entries (step : Dep_graph.Step.t) ->
+      match step.kind with
+      | `Ml -> Ok entries
+      | `Mli ->
+          let filename = source_path step.path in
+          let source = read_file step.path in
+          let+ specs = Contracts.parse ~filename source in
+          if specs = [] then entries
+          else
+            let fields = ["contract_path",filename; "contracts",Sha256.to_hex (Sha256.string source)] in
+            Names.add step.modname {specs; fields} entries) Names.empty steps
+
+  let find entries (step : Dep_graph.Step.t) =
+    match step.kind with `Ml -> Names.find_opt step.modname entries | `Mli -> None
+
+  let emit entries ~parsed ~output (step : Dep_graph.Step.t) (request : Pipeline.Request.t) =
+    let input = step.path in
+    match find entries step with
+    | None -> Pipeline.compile_prepared_to ~parsed ~kind:step.kind ~input ~output request
+    | Some {specs; _} ->
+        let* ast = Ppx.Prepared.implementation parsed input in
+        let* ast = match ast with
+          | Some ast -> Ok ast
+          | None ->
+              (try Ok (Frontend.parse_file Parse.implementation ~filename:request.filename input)
+               with exn -> Error (Frontend.error_msg exn)) in
+        let* ast = Contracts.instrument specs ast in
+        let+ artifact = Pipeline.compile_file_to ~ast ~input ~output request in
+        Some artifact
+end
+
 let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
-    ?rewriter ?(source_path = Fun.id) ?(unit_renames = []) ?(held = false) ?on_event ~sources ~c_sources ~directory () =
+    ?rewriter ?(source_path = Fun.id) ?(contracts = false) ?(unit_renames = []) ?(held = false) ?on_event ~sources ~c_sources ~directory () =
   let* { Plan.layout; effective_name; parsed; dag_groups; prelude_steps; ending_steps;
          all_ocaml_steps; implementation_interfaces; include_dirs; output_dir } =
     prepare ~scope ~directory ~wrapping ~exports ~sources ~unit_renames ~source_path ~rewriter ~tools in
@@ -215,8 +252,15 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
   let summaries = Some (Export_summary.Loader.create ~archives ~exclude_units:local_units ()) in
   let runtime_flags =
     Option.to_list (Option.map (fun dir -> "-I" ^ dir) (Target.runtime_sources None)) in
-  let unit_key = artifact_key ~parsed ~rewriter ~tools ~scope
-      ~generated_aliases:layout.closed_aliases ~effective_name ~source_path in
+  let* contracts = if contracts then Contract_plan.load ~source_path all_ocaml_steps
+    else Ok Names.empty in
+  let unit_key available step =
+    let+ key = artifact_key ~parsed ~rewriter ~tools ~scope
+        ~generated_aliases:layout.closed_aliases ~effective_name ~source_path available step in
+    match Contract_plan.find contracts step with
+    | None -> key
+    | Some entry -> Build_cache.key (("unit", Sha256.to_hex key) :: entry.fields)
+  in
   let unit_output step artifact_directory ~hit =
     let modname = effective_name step in
     let file_prefix = String.uncapitalize_ascii modname in
@@ -251,8 +295,7 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
       in
       if tools.verbose then Printf.eprintf "compile %s\n%!" request.filename;
       let ssa = prefix ^ ".ssa" in
-      let* output = Pipeline.compile_prepared_to ~parsed ~kind:step.kind ~input:step.path
-          ~output:(File ssa) request in
+      let* output = Contract_plan.emit contracts ~parsed ~output:(File ssa) step request in
       match output with
       | None -> Ok ()
       | Some output ->

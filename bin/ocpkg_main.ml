@@ -24,7 +24,7 @@ let usage = {|Usage: ocpkg <command>
   build [options]         Compile and link the workspace offline
         [-j N|--jobs N] [--no-progress] [--debug|--release] [-g]
         [--target TARGET] [--sysroot DIR] [--shared|--static|--exe|--xcframework]
-        [--test NAME] [--ldflag FLAG] [--emit-header FILE] [--verify-cache]
+        [--test NAME] [--contracts] [--ldflag FLAG] [--emit-header FILE] [--verify-cache]
         [--depfile PATH] [-o PATH]
   publish [names...]      Publish package artifacts for external consumers
         [--debug|--release] [--target TARGET] [--sysroot DIR] --into DIR
@@ -161,6 +161,7 @@ let build_options args =
         else parse options target (Some selected) positional rest
     | "--emit-header" :: path :: rest ->
         parse {options with emit_header = Some path} target mode positional rest
+    | "--contracts" :: rest -> parse {options with contracts = true} target mode positional rest
     | "--verify-cache" :: rest -> parse {options with verify_cache = true} target mode positional rest
     | "--single-thread-rc" :: rest -> parse {options with single_thread = true} target mode positional rest
     | ("-v" | "--verbose") :: rest -> parse {options with verbose = true} target mode positional rest

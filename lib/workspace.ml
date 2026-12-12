@@ -7,7 +7,7 @@ include Pkg_build_types.Workspace
 let defaults = {
   product = Native {target = "host"; kind = None}; output = None; sysroot = None; depfile = None;
   test_name = None; extra_ldflags = []; single_thread = false; verbose = false;
-  verify_cache = false; emit_header = None; jobs = Pkg_parallel.default_jobs ();
+  verify_cache = false; contracts = false; emit_header = None; jobs = Pkg_parallel.default_jobs ();
   progress = true; mode = Build_mode.Release; debug_info = None;
 }
 
@@ -865,7 +865,7 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
         let cflags = Pkg_c_port.include_flags ~root:workspace.root port in
         let res =
           Pkg_compile.compile ~tools:{tools with cflags = native.cflags} ~scope ~wrapping ~exports
-            ~cache ~cflags ~unit_renames
+            ~cache ~cflags ~unit_renames ~contracts:options.contracts
             ?rewriter ~held ~on_event ~sources ~c_sources ~directory:compiled_dir ()
         in
         Option.iter (fun s ->
