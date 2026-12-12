@@ -195,3 +195,12 @@ let () =
   forbid update "$ocamlcc_Lambda_inline.weight";
   forbid update "ocamlcc_alloc_float";
   require (function_body il "opaque") "$ocamlcc_Lambda_inline.weight"
+
+let () =
+  let il = compile {|
+    let compare_key x y = x - y
+    let before x y = compare_key x y <= 0
+    let escape () = compare_key
+  |} in
+  forbid (function_body il "before") "$ocamlcc_Lambda_inline.compare_key";
+  require il "function l $ocamlcc_Lambda_inline.compare_key("

@@ -114,6 +114,13 @@ let inline_local_calls ~imports code =
     | (Always_inline | Hint_inline), _ | _, (Always_inline | Hint_inline) -> true
     | _ -> false
   in
+  let scalar_helper def =
+    match def.return, def.body with
+    | Pfloatval, _ -> true
+    | Pintval, Lprim ((Paddint | Psubint | Pmulint | Pintcomp _ | Pandint | Porint | Pxorint),
+                     [Lvar _; Lvar _], _) -> true
+    | _ -> false
+  in
   let should_inline defs def cost call =
     match def.attr.inline, call.ap_inlined with
     | Never_inline, _ | _, Never_inline -> false
@@ -128,9 +135,9 @@ let inline_local_calls ~imports code =
               | Some (Calls { count = 1; _ }) -> cost <= 64
               | Some (Calls _) -> cost <= repeated_call_limit
               (* Exporting or passing a helper as a value keeps its entry
-                 point live, but a saturated local call can still avoid a
-                 boxed float result. Charge every copy to the unit budget. *)
-              | Some Other_use -> cost <= small_body_limit && def.return = Pfloatval
+                 point live, but a saturated local call can still avoid an
+                 extra call or float box. Charge every copy to the unit budget. *)
+              | Some Other_use -> cost <= small_body_limit && scalar_helper def
               | None -> false)
           | _ -> false
         in
