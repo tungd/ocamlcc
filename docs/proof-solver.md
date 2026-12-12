@@ -42,6 +42,38 @@ After `pop` the final check uses the original assumptions. A proof obtained
 under an extra assertion applies only to that restricted case. Editing a replay
 or running an interactive session cannot mark the original obligation proved.
 
+## Continue a proof in Lean
+
+The optional [Lean bridge](../tools/proof-to-lean.py) turns a single exported
+obligation into an editable Lean 4 theorem. Use Python 3.10 or later and a
+Lean installation with `Std.Tactic.BVDecide` (tested with 4.16.0).
+For example, after exporting the [midpoint contracts](contracts.md) in
+module `Math` to a fresh directory, choose one postcondition.
+
+```sh
+ocpkg prove Math.midpoint --export proofs
+set -- proofs/Math_midpoint_ensures-*.smt2
+python3 tools/proof-to-lean.py "$1" > Replay.lean
+lean -j1 -DwarningAsError=true Replay.lean
+```
+
+The theorem quantifies over the SMT inputs and retains the intermediate
+definitions. It states that the conjunction of **all** asserted constraints,
+including the search for a violation, is false. The bridge translates
+signed arithmetic to fixed-width `BitVec` operations and read-only arrays to
+functions on bit-vector indices. `BitVec.smtSDiv` preserves SMT division by
+zero. OCaml division safety is a separate obligation. The bridge rejects
+precondition feasibility queries, which need a satisfying witness, and
+unsupported commands or terms.
+
+Start with the generated `bv_decide` tactic. If it cannot close the goal,
+open the file in a Lean editor and replace the proof after `:= by` with
+lemmas or case splits. Compare the theorem statement with a fresh translation
+before relying on an edited proof. The SHA-256 comment identifies the exact
+exported input. The translation and Lean toolchain remain trusted, including
+native evaluation via `Lean.ofReduceBool` when used by `bv_decide`. Lean
+results stay outside the `ocpkg` cache.
+
 ## Incremental proofs and trust
 
 The workspace stores successful solver receipts under `.ocpkg/cache/proof/`.
@@ -61,3 +93,9 @@ workspace when evaluating results from a different environment.
 `ninja -j1 test_host_proof_solver_test` exercises the process protocol, timeout
 and cache behavior. With `OCC_Z3` set or Z3 on the path, the same target runs
 live signed-model, array, proof reuse and interactive replay examples.
+
+With Z3 and Lean available, run
+`python3 tests/ocpkg/proof_lean.py build/bin/ocpkg`. Set `OCC_LEAN` to the
+Lean executable path if needed. The test checks real exports for both integer
+widths, rejects an incorrect implementation in Lean, and prints the axioms
+that each successful proof uses.
