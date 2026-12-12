@@ -50,3 +50,20 @@ and selected the correct receiver, index, operation and width. The compiler
 must also preserve argument evaluation and implement the same access in the
 in-bounds case. The validator does not cover arbitrary Lambda transformations,
 ARC ownership, generated machine code, or the runtime.
+
+## Mechanized checks
+
+Run `python3 tests/bounds_proofs.py` with `z3` on the executable search path
+or set `OCC_Z3` to the solver executable. The runner instantiates
+[`bounds_proofs.smt2`](../tests/bounds_proofs.smt2) for each target. Signed
+payloads are mathematical integers with explicit modulo reduction. The
+model includes range axioms, relation normalization, signed 64-bit addition,
+the path induction step, both directions of offset overflow, and the
+exceptional branch of single-element and multi-byte checks. A next-element
+example exercises the guard over a wrapping index.
+
+Every rule has a negated safety claim and a deliberately weakened or incorrect
+alternative. The solver must find the claim's negation unsatisfiable and
+produce a satisfiable result for the mutation. These checks concern the
+written model. The correspondence between the OCaml checker and the model
+remains a review obligation.
