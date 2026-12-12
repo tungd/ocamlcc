@@ -18,6 +18,7 @@ let usage = {|Usage: ocpkg <command>
   definition|references SYMBOL   Locate a definition or its uses
   context SYMBOL          Show signature, documentation, definition and references
   holes [FILE]            Show expected types and candidates for [%hole]
+  diff REV                Compare public APIs, contracts, effects and callers
   impact SYMBOL|FILE      List callers and affected tests
                           All semantic queries accept --json
   merlin                  Generate editor configuration for the locked workspace
@@ -196,7 +197,7 @@ let run = function
   | (["check"] | ["check"; "--json"]) as args ->
       Diagnostics.run ~json:(List.mem "--json" args) (fun () ->
         with_project (fun workspace -> Workspace.inspect workspace ()))
-  | ("api" | "doc" | "context" | "definition" | "references" | "impact" | "holes" as command) :: args ->
+  | ("api" | "doc" | "context" | "definition" | "references" | "impact" | "diff" | "holes" as command) :: args ->
       let json, targets = List.partition (String.equal "--json") args in
       let* target = match targets with
         | [] when command = "holes" -> Ok ""

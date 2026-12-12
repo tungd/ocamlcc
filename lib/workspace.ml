@@ -1194,7 +1194,28 @@ let test workspace options selectors args =
       in
       run 0 0 tests)
 
-let inspect workspace ?on_test ?(rewrite = Fun.id) ?(interface = fun ~modname:_ _ -> ())
+(* Historical source is read with today's toolchain and dependency scope.
+   Never follow historical package paths or run a historical build. *)
+let inspection_sources (workspace : Pkg_project.t) = function
+  | None -> Ok workspace
+  | Some root when root = workspace.root -> Ok workspace
+  | Some root ->
+      let* manifest = parse_manifest (read_file (Filename.concat root "ocpkg.mod")) in
+      let deps (m : manifest) = m.snapshot, m.requirements, m.paths, m.replacements, m.ppx in
+      let lock root =
+        let path = Filename.concat root "ocpkg.lock" in
+        if Sys.file_exists path then Some (read_file path) else None in
+      if deps manifest <> deps workspace.manifest || lock root <> lock workspace.root then
+        Error "cannot compare revisions with different dependencies or locks"
+      else
+        let tests = List.concat_map (fun (test : test) ->
+          test.entry :: Option.to_list test.source_dir) manifest.tests in
+        let* () = Result_list.iter (fun path -> let+ _ = Rel_path.of_string path in ())
+          (manifest.overlays @ manifest.source_files @ Option.to_list manifest.entry @ tests) in
+        Ok {Pkg_project.root; manifest = {manifest with c_sources = []; link_objects = [];
+          c_port = C_port.empty}}
+
+let inspect workspace ?source_root ?on_test ?(rewrite = Fun.id) ?(interface = fun ~modname:_ _ -> ())
     ?(implementation = fun ~modname:_ _ -> ()) () =
   protect (fun () ->
     Pkg_project.with_dependencies workspace (fun workspace ->
@@ -1202,6 +1223,7 @@ let inspect workspace ?on_test ?(rewrite = Fun.id) ?(interface = fun ~modname:_ 
       with_verified_toolchain ~held:false workspace options ~target:"host" (fun tools lock ->
         let* {packs; rewriter; _} =
           prepare_workspace_dependencies tools ~held:false ~apply_root:true workspace lock in
+        let* workspace = inspection_sources workspace source_root in
         let* sources, _, _ = resolve_root_inputs workspace None in
         let manifest = workspace.manifest in
         let wrapping = if manifest.kind = Exe then Flat else manifest.wrapping in

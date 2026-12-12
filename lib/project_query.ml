@@ -30,7 +30,7 @@ let record_effects index ~modname (impl : Typedtree.implementation) =
   in
   record modname [] impl.signature
 
-let index ~holes ~tests ~review workspace =
+let index ?source_root ~holes ~tests ~review workspace =
   let index = Semantic_index.create () in
   let rewrite = if holes then Semantic_index.prepare_holes else Fun.id in
   let implementation ~modname (unit : Typedtree.implementation) =
@@ -57,11 +57,15 @@ let index ~holes ~tests ~review workspace =
   in
   let on_test = if tests then Some on_test else None in
   let+ () = Misc.protect_refs [Misc.R (Clflags.keep_docs, true)] (fun () ->
-    Workspace.inspect workspace ?on_test ~rewrite
+    Workspace.inspect workspace ?source_root ?on_test ~rewrite
       ~interface ~implementation ()) in
   index
 
 let run workspace ~json command target =
+  if command = "diff" then
+    Semantic_review.run ~root:workspace.Pkg_project.root ~revision:target ~json
+      ~inspect:(fun source_root -> index ~source_root ~holes:false ~tests:true ~review:true workspace)
+  else
   let* index = index ~holes:(command = "holes") ~tests:(command = "impact")
     ~review:(command = "context") workspace in
   Semantic_index.query index ~json command target

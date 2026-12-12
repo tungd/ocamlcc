@@ -11,7 +11,9 @@ The comparison includes uncommitted edits in the workspace. It reads the
 baseline directly from Git objects into a temporary directory, so it leaves
 the working files and index untouched. It reads regular OCaml source files
 and the root `ocpkg.mod` and `ocpkg.lock`. Source symlinks are rejected.
-Both versions must typecheck for the comparison.
+Both versions must typecheck for the comparison. Both use the current
+toolchain, path packages and PPX drivers. A different snapshot, dependency
+declaration or lock file stops the comparison.
 
 ## What changed
 
