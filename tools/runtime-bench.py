@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Build and compare pinned upstream workloads with the two native compilers."""
+import argparse
+import fcntl
+import hashlib
+import json
+import platform
+import resource
+import statistics
+import subprocess
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "build/runtime-bench"
+OCC = ROOT / "build/bin/occ"
+
+
+def run(*args, cwd=ROOT, timeout=180):
+    return subprocess.check_output(args, cwd=cwd, timeout=timeout)
+
+
+def preflight():
+    deadline = time.monotonic() + 1800
+    while True:
+        check = subprocess.run(["pgrep", "-x",
+            "occ|ocpkg|ninja|ocamlopt|ocamlopt.opt|ocamlc|ocamlc.opt|llmopt|bench-occ|bench-stock"],
+            stdout=subprocess.DEVNULL, timeout=5)
+        if check.returncode == 1:
+            return
+        check.check_returncode()
+        if time.monotonic() >= deadline:
+            raise RuntimeError("another compiler or benchmark is active")
+        time.sleep(2)
+
+
+def source(repo, rev, paths):
+    cache = BUILD / repo
+    if not (cache / "HEAD").exists():
+        run("git", "init", "--quiet", "--bare", cache)
+    if subprocess.call(["git", "cat-file", "-e", rev], cwd=cache, timeout=10):
+        run("git", "fetch", "--depth=1", "--no-tags",
+            f"https://github.com/{repo}.git", rev, cwd=cache)
+    return [run("git", "show", f"{rev}:{path}", cwd=cache) for path in paths]
+
+
+def sandmark():
+    rev = "5605805954a00497ed197c930641cddd580e1507"
+    path = "benchmarks/benchmarksgame/spectralnorm2.ml"
+    ml, config = source("ocaml-bench/sandmark", rev, [path, "run_config.json"])
+    case = next(b for b in json.loads(config)["benchmarks"] if b["name"] == "spectralnorm2")
+    return rev, {"spectralnorm2.ml": ml}, [case["runs"][0]["params"]]
+
+
+def js_of_ocaml():
+    rev = "ad17201d3ee52404b616871a7842aea6218155bd"
+    ml, = source("ocsigen/js_of_ocaml", rev, ["benchmarks/sources/ml/quicksort.ml"])
+    # Both sorts validate order and multiplicities internally, then exit silently.
+    return rev, {"quicksort.ml": ml + b'\nlet () = print_int !seed;; print_newline ()\n'}, []
+
+
+CASES = {"sandmark": sandmark, "js_of_ocaml": js_of_ocaml}
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def cpu():
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+def compare(name, pairs):
+    rev, sources, args = CASES[name]()
+    out = BUILD / name / str(time.time_ns())
+    out.mkdir(parents=True)
+    print(out, flush=True)
+    commands = {"stock": ["ocamlopt", "-O3"], "occ": [str(OCC), "build", "--release", "--single-thread-rc"]}
+    record = dict(project=name, revision=rev, machine=platform.platform(),
+                  ocaml=run("ocamlopt", "-version").decode().strip(),
+                  compiler=run("git", "rev-parse", "HEAD").decode().strip(),
+                  occ_sha256=sha(OCC.read_bytes()), commands=commands, args=args,
+                  source_sha256={k: sha(v) for k, v in sources.items()}, runs=[])
+    for key, cmd in commands.items():
+        work = out / key
+        work.mkdir()
+        for file, contents in sources.items():
+            (work / file).write_bytes(contents)
+        cmd.extend([*sources, "-o", "../bench-" + key])
+        preflight()
+        run(*cmd, cwd=work)
+    expected = None
+    for i in range(pairs + 1):
+        pair = {}
+        for key in (list(commands) if i % 2 == 0 else reversed(commands)):
+            preflight()
+            before = cpu()
+            start = time.perf_counter()
+            data = run("./bench-" + key, *args, cwd=out)
+            pair[key] = dict(wall=time.perf_counter() - start, cpu=cpu() - before)
+            if not data:
+                raise ValueError("benchmark produced no checkable output")
+            if expected is None:
+                expected = data
+                record["output_sha256"] = sha(data)
+                (out / "output").write_bytes(data)
+            if data != expected:
+                (out / "mismatch").write_bytes(data)
+                raise ValueError(f"output mismatch in {key}, pair {i}")
+        print(i, pair, flush=True)
+        if i:
+            record["runs"].append(pair)
+        else:
+            record["warmup"] = pair
+        (out / "results.json").write_text(json.dumps(record, indent=2) + "\n")
+    for metric in ("wall", "cpu"):
+        stock, occ = (statistics.median(p[k][metric] for p in record["runs"]) for k in commands)
+        print(f"{metric} median stock {stock:.6f} s, occ {occ:.6f} s, {100*(occ/stock-1):+.2f}%")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", choices=CASES)
+    parser.add_argument("--pairs", type=int, default=7)
+    options = parser.parse_args()
+    if options.pairs < 1:
+        parser.error("expected at least one measured pair")
+    BUILD.mkdir(exist_ok=True, parents=True)
+    with (BUILD / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        compare(options.project, options.pairs)

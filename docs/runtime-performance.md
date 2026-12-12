@@ -1,0 +1,54 @@
+# Native runtime comparisons
+
+Run from the repository root on an idle host with Git, Python 3, Ninja,
+`pgrep` and the stock OCaml 5.5 toolchain available.
+
+```sh
+ninja -j1 build/bin/occ
+python3 tools/runtime-bench.py sandmark
+python3 tools/runtime-bench.py js_of_ocaml
+```
+
+The runner fetches pinned sources into `build/runtime-bench`. Each compiler
+gets a fresh directory containing the same bytes. These single-threaded
+workloads use `ocamlopt -O3` and `occ build --release --single-thread-rc`.
+Both retain language bounds checks and assertions. Build time is excluded.
+A warmup pair precedes seven measured pairs, alternating which binary runs
+first. The runner checks exit status and compares stdout byte for byte,
+including the warmup. A nonzero exit, empty output or mismatch stops the run.
+
+Each timestamped directory contains the sources, executables, expected output
+and `results.json` with arguments, compiler and source fingerprints, run order
+and timings. The comparison uses the ratio of median elapsed times, including
+process startup. Child CPU time includes user and system time. Use
+`--pairs N` to change the sample count. The runner serializes sessions and
+checks for active compiler and benchmark processes before each invocation.
+
+## Measurements
+
+Apple M4 Pro, macOS ARM64, stock OCaml 5.5.0. This was a shared machine,
+so host load can change between runs. Each row describes one project
+benchmark. It does not measure the project's entire test suite or build.
+
+| Upstream workload | Stock wall | OCamlCC wall | Change | Stock CPU | OCamlCC CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sandmark spectralnorm2 | 5.166 s | 3.214 s | −37.78% | 4.698 s | 2.841 s |
+
+### Sandmark
+
+[Unmodified program](https://github.com/ocaml-bench/sandmark/blob/5605805954a00497ed197c930641cddd580e1507/benchmarks/benchmarksgame/spectralnorm2.ml)
+with the dimension `5_500` from upstream's serial configuration. Every
+run printed `1.274224153`. An initial single run took 12.76 s on OCamlCC
+and 2.82 s on stock. The optimized binary includes commits `037c793` and
+`5402829`. The local matrix coefficient call now inlines despite its module
+export, removing the result allocation and ARC release in the inner loop.
+ARM64 can encode small additions and masks directly.
+
+### Js_of_ocaml
+
+[Quicksort](https://github.com/ocsigen/js_of_ocaml/blob/ad17201d3ee52404b616871a7842aea6218155bd/benchmarks/sources/ml/quicksort.ml)
+sorts two arrays of 2,000,000 integers, one with direct comparisons and
+one with a comparator helper. The deterministic generator and upstream
+sortedness and multiplicity checks run unchanged. The runner appends a
+print of the final generator state to both programs so the silent test
+also supplies comparable output.
