@@ -5,15 +5,16 @@ Run from the repository root on an idle host with Git, Python 3, Ninja,
 
 ```sh
 ninja -j1 toolchain
-python3 tools/runtime-bench.py all
+python3 tools/runtime-bench.py all --pairs 24
 ```
 
 Select one project with `sandmark`, `js_of_ocaml`, `domainslib`, `batteries`
-or `containers` in place of `all`. The runner fetches pinned sources into `build/runtime-bench`. Each compiler
-gets a fresh directory containing the same bytes. These single-threaded
-workloads use `ocamlopt -O3` and `occ build --release --single-thread-rc`.
+or `containers` in place of `all`. The runner fetches pinned sources into
+`build/runtime-bench`. Each compiler gets a fresh directory containing the
+same bytes. These single-threaded workloads use `ocamlopt -O3` and
+`occ build --release --single-thread-rc`.
 Both retain language bounds checks and assertions. Build time is excluded.
-A warmup pair precedes seven measured pairs, alternating which binary runs
+A warmup pair precedes the measured pairs, alternating which binary runs
 first. The runner checks exit status and compares stdout byte for byte,
 including the warmup. A nonzero exit, empty output or mismatch stops the run.
 
@@ -21,23 +22,53 @@ Each timestamped directory contains the sources, executables, expected output
 and `results.json` with arguments, compiler and source fingerprints, run order
 and timings. The comparison uses the ratio of median elapsed times, including
 process startup. Child CPU time includes user and system time. Use
-`--pairs N` to change the sample count. The runner serializes sessions and
-checks for active compiler and benchmark processes before each invocation.
+`--pairs N` to change the sample count (default 7). The runner serializes
+sessions and checks for active compiler and benchmark processes before each invocation.
 It writes one CSV per session, where pair zero is the excluded warmup.
 The complete run checks that the OCamlCC executable hash stays the same.
 
 ## Measurements
 
-Apple M4 Pro, macOS ARM64, stock OCaml 5.5.0. This was a shared machine,
-so host load can change between runs. Each row describes one project
-benchmark. It does not measure the project's entire test suite or build.
+On 2026-12-13 we compiled and ran one benchmark from each project on an
+Apple M4 Pro with macOS 27.2.1 and stock OCaml 5.5.0. The results cover the
+selected programs and inputs only. We did not build the full distributions.
+Change is `100 × (median OCamlCC / median stock − 1)` using unrounded
+elapsed times. Negative values mean OCamlCC ran faster.
+
+At `4817b72`, four workloads ran faster and Batteries took 1.28% longer.
+All 250 executions produced matching output within their workload. The
+[raw samples](runtime-samples-4817b72.csv) contain one warmup pair and 24
+measured pairs per workload. Each compiler ran first in 12 measured pairs.
 
 | Upstream workload | Stock wall | OCamlCC wall | Change | Stock CPU | OCamlCC CPU |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Sandmark spectralnorm2 | 5.166 s | 3.214 s | −37.78% | 4.698 s | 2.841 s |
-| Js_of_ocaml quicksort | 1.004 s | 0.898 s | −10.54% | 0.926 s | 0.868 s |
-| Domainslib fib 42 | 0.946 s | 0.765 s | −19.11% | 0.941 s | 0.760 s |
-| Batteries array Kahan pair | 1.189 s | 1.044 s | −12.26% | 1.016 s | 0.953 s |
+| Sandmark spectralnorm2 | 7.010 s | 4.210 s | −39.95% | 5.088 s | 3.050 s |
+| Js_of_ocaml quicksort | 2.418 s | 2.308 s | −4.56% | 1.098 s | 0.992 s |
+| Domainslib fib 42 | 1.644 s | 1.351 s | −17.82% | 1.114 s | 0.979 s |
+| Batteries array Kahan pair | 0.982 s | 0.995 s | +1.28% | 0.856 s | 0.859 s |
+| OCaml Containers KMP | 1.174 s | 0.952 s | −18.97% | 0.890 s | 0.740 s |
+
+The machine was shared. For example, the stock quicksort process used
+1.098 s of CPU time over 2.418 s of elapsed time at the median. Host load
+varied between runs, so differences between revisions cannot be attributed
+solely to the compiler changes.
+
+### Earlier runs
+
+Both earlier runs used the same inputs, compiler flags and output checks.
+The table shows changes in median elapsed time against the stock binary
+in each run. Follow the column links for wall and CPU times, execution
+order and output hashes, including the excluded warmup.
+
+| Workload | [`64db435` · 12 pairs](runtime-samples-64db435.csv) | [`65b91dd` · 24 pairs](runtime-samples-65b91dd.csv) |
+| --- | ---: | ---: |
+| Sandmark spectralnorm2 | −34.39% | −39.28% |
+| Js_of_ocaml quicksort | +1.03% | −2.44% |
+| Domainslib fib 42 | −13.98% | +1.89% |
+| Batteries array Kahan pair | +7.15% | +2.54% |
+| OCaml Containers KMP | −0.64% | −7.45% |
+
+## Workloads and compiler changes
 
 ### Sandmark
 
@@ -84,6 +115,14 @@ calls per variant on one million copies of 1.01. Both totals printed
 measurement. The initial two-pair probe took 1.538 s versus 0.846 s on
 stock. The compiler now keeps the named sum unboxed inside the loop,
 including when arithmetic also consumes it to compute the correction.
+
+In a seven-pair probe after unboxing, OCamlCC took 1.044 s versus 1.189 s
+for stock (−12.26%). In the first combined run the difference reversed
+to +7.15%. We then removed a repeated literal load from the second loop.
+On ARM64, `new_sum +. 0.` now gets positive zero from a register. Keeping
+the addition preserves the result for signed zero. After this change
+(`65b91dd`) the measured gap was +2.54%. The next change combined the shift,
+address addition and load in both loops into one ARM64 indexed load.
 
 ### OCaml Containers
 

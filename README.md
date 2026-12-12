@@ -206,7 +206,7 @@ ninja -j1 smoke
 | Change | Command |
 | --- | --- |
 | Host compiler, IR or driver | `ninja -j1 test_host` |
-| [Native runtime comparison](docs/runtime-performance.md) | `python3 tools/runtime-bench.py sandmark` |
+| [Native runtime comparison with stock OCaml](docs/runtime-performance.md) | `ninja -j1 toolchain && python3 tools/runtime-bench.py all --pairs 24` |
 | Diagnostics, typed queries or review | `ninja -j1 ocpkg_check ocpkg_queries ocpkg_review` |
 | Contracts or exception traces | `ninja -j1 ocpkg_contracts test_exception_backtrace` |
 | Compiler, packages and native programs | `ninja -j1 test` |
