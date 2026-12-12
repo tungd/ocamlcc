@@ -290,6 +290,9 @@ let compile_ccall hooks b sym args =
 
 let compile_scalar_operand hooks b rep = function
   | Anf.Raw_scalar id -> bound_value b id
+  | Boxed_scalar (Float f) when rep = Anf.Double_scalar && optimize b
+      && Int64.bits_of_float f = 0L ->
+      define_temp b "fzero" (fun dst -> Cast (Double, dst, Int 0L))
   | Boxed_scalar a as operand ->
       match rep with
       | Anf.Double_scalar -> load_double b (compile_atom hooks b a)

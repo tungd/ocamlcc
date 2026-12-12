@@ -16,6 +16,21 @@ export function l $step(l %x, w %y) {
     %h =l or %g, 5
     ret %h
 }
+export function d $plus_zero(d %x) {
+@start
+    %a =d add %x, d_0
+    ret %a
+}
+export function s $minus_zero(s %x) {
+@start
+    %a =s sub s_0, %x
+    ret %a
+}
+export function d $negative_zero(d %x) {
+@start
+    %a =d mul %x, d_-0.0
+    ret %a
+}
 SSA
 for target in arm64 arm64_apple; do
     "$1" -t "$target" "$tmp/ops.ssa" > "$tmp/ops.s"
@@ -25,4 +40,8 @@ for target in arm64 arm64_apple; do
     grep -Eq 'eor[[:space:]]+w.*, #2147483648$' "$tmp/ops.s"
     grep -Eq 'sub[[:space:]]+x.*, x[0-9]+$' "$tmp/ops.s"
     grep -Eq 'orr[[:space:]]+x.*, x[0-9]+$' "$tmp/ops.s"
+    grep -Eq 'fmov[[:space:]]+d[0-9]+, xzr' "$tmp/ops.s"
+    grep -Eq 'fmov[[:space:]]+s[0-9]+, wzr' "$tmp/ops.s"
+    grep -Eq 'fadd[[:space:]]+d' "$tmp/ops.s"
+    grep -Eq 'ldr[[:space:]]+d' "$tmp/ops.s"
 done

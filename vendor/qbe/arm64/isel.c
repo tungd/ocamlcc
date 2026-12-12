@@ -106,7 +106,7 @@ fixarg(Ref *pr, int k, int phi, Fn *fn)
 		if (KBASE(k) == 0 && phi)
 			return;
 		r1 = newtmp("isel", k, fn);
-		if (KBASE(k) == 0) {
+		if (KBASE(k) == 0 || (c->type == CBits && c->bits.i == 0)) {
 			emit(Ocopy, k, r1, r0, R);
 		} else {
 			n = stashbits(c->bits.i, KWIDE(k) ? 8 : 4);

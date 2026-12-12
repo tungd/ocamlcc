@@ -342,6 +342,11 @@ loadcon(Con *c, int r, int k, E *e)
 		return;
 	}
 	assert(c->type == CBits);
+	if (KBASE(k)) {
+		assert(n == 0);
+		fprintf(e->f, "\tfmov\t%s, %czr\n", rn, w ? 'x' : 'w');
+		return;
+	}
 	if (!w)
 		n = (int32_t)n;
 	if ((n | 0xffff) == -1 || arm64_logimm(n, k)) {

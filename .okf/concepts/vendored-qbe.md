@@ -60,12 +60,17 @@ the in-process library run this simplifier before instruction selection.
 ARM64 uses immediate operands for shift counts within the instruction
 width. The SSA grammar stays the same.[^signed-division]
 
-# ARM64 integer immediates
+# ARM64 immediates
 
 The selector keeps 12-bit integer add and subtract literals in the
 instruction, including the shifted form. Negative values swap add and
 subtract. AND, OR and XOR use encodable bitmasks at the operation's word
 width. Other literals still go through register allocation.
+
+For unboxed positive floating-point zero the selector uses `fmov` from
+the zero register. The compiler checks the bits so negative zero retains
+its sign. Arithmetic with zero still executes, including in the Batteries
+compensated sum.
 `ninja -j1 test_qbe_arm64_immediates` checks both ARM64 targets.
 
 # Call boundaries and register pressure

@@ -61,6 +61,8 @@ let () =
     match Pipeline.compile_source (Pipeline.Request.create ~filename:"numeric_loops.ml" ~modname:"Numeric_loops") {|
       let rec float_loop n (acc : float) =
         if n <= 0 then acc else float_loop (n - 1) (acc +. 2.)
+      let positive_zero x = x +. 0.
+      let negative_zero x = x +. (-0.)
       let rec integer_loop n (acc : int64) =
         if n <= 0 then acc else integer_loop (n - 1) (Int64.add acc 2L)
       let rec word_loop n (acc : int32) =
@@ -154,6 +156,8 @@ let () =
     | exception Not_found -> failwith (name ^ ": expected " ^ phi)
   in
   check "float_loop" " =d phi " "ocamlcc_alloc_float" 1;
+  check "positive_zero" " =d cast 0" "ocamlcc_alloc_float" 1;
+  check "negative_zero" " =d loadd " "ocamlcc_alloc_float" 1;
   check "integer_loop" " =l add " "ocamlcc_alloc_custom" 1;
   check "word_loop" " =w phi " "ocamlcc_alloc_custom" 1;
   check "array_loop" " =d phi " "ocamlcc_alloc_float" 1;
