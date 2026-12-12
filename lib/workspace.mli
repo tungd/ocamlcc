@@ -12,3 +12,10 @@ val publish : Pkg_project.t -> options -> into:string -> names:string list ->
     published; otherwise the named packages (which must be in the lock). *)
 val run : Pkg_project.t -> options -> string list -> (unit, string) result
 val test : Pkg_project.t -> options -> string list -> string list -> (unit, string) result
+
+val inspect : Pkg_project.t ->
+  ?rewrite:(Parsetree.structure -> Parsetree.structure) ->
+  ?interface:(modname:string -> Typedtree.signature -> unit) ->
+  ?implementation:(modname:string -> Typedtree.implementation -> unit) ->
+  unit -> (unit, string) result
+(** Typecheck workspace units in dependency order with temporary interfaces. *)

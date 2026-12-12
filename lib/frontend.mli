@@ -17,6 +17,25 @@ module Implementation : sig
   }
 end
 
+val with_implementation :
+  ?ast:Parsetree.structure ->
+  ?include_dirs:string list ->
+  ?hidden_include_dirs:string list ->
+  ?output_prefix:string ->
+  ?emit_cmi:bool ->
+  ?nopervasives:bool ->
+  ?nostdlib:bool ->
+  ?no_alias_deps:bool ->
+  ?nolabels:bool ->
+  ?open_modules:string list ->
+  ?source_file:string ->
+  filename:string ->
+  modname:string ->
+  string ->
+  (Unit_info.t -> Typedtree.implementation -> 'a) ->
+  ('a, error) result
+(** Visit the typed unit before Lambda lowering, with its environment active. *)
+
 val compile_unit :
   ?ast:Parsetree.structure ->
   ?include_dirs:string list ->
@@ -57,6 +76,7 @@ val compile_implementation :
     the capitalised module name implied by [filename]. *)
 
 val compile_interface :
+  ?visit:(Typedtree.signature -> unit) ->
   ?ast:Parsetree.signature ->
   ?include_dirs:string list ->
   ?hidden_include_dirs:string list ->

@@ -29,6 +29,20 @@ cached artifacts it checks. `ocpkg clean` clears local build artifacts, and
 `ocpkg clean --global` clears the shared compiled artifacts, stat index, and
 downloaded archives. `ocpkg version` prints the tool version.
 
+## Check the workspace
+
+`ocpkg check` typechecks the root sources in dependency order. It uses the
+locked dependency and PPX drivers from a normal build. Dependencies may need
+compiling on the first run. The root units write temporary interfaces only.
+The command skips root code generation, assembly and linking.
+
+`ocpkg check --json` writes one object with a `diagnostics` array on stdout.
+Each compiler diagnostic carries its severity, code, message, source location
+and related messages. Lines start at one and byte columns start at zero.
+A missing pattern produces warning 8. Redundant cases and subpatterns produce
+warnings 11 and 12. Warnings alone permit success. A syntax or type error
+stops the check and returns a nonzero exit code.
+
 ## Editor setup
 
 Run `ocpkg merlin` after vendoring, and rerun it when the manifest, lock,

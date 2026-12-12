@@ -114,8 +114,22 @@ type node =
   | Ocaml_group of Dep_graph.Step.t list * int list
   | C_unit of int * string
 
-let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
-    ?rewriter ?(source_path = Fun.id) ?(unit_renames = []) ?(held = false) ?on_event ~sources ~c_sources ~directory () =
+module Plan = struct
+  type t = {
+    layout : layout;
+    effective_name : Dep_graph.Step.t -> string;
+    parsed : Ppx.Prepared.t;
+    dag_groups : Dep_graph.Plan.group list;
+    prelude_steps : Dep_graph.Step.t list;
+    ending_steps : Dep_graph.Step.t list;
+    all_ocaml_steps : Dep_graph.Step.t list;
+    implementation_interfaces : Name_set.t;
+    include_dirs : string list;
+    output_dir : Dep_graph.Step.t -> string;
+  }
+end
+
+let prepare ~directory ~wrapping ~exports ~sources ~unit_renames ~source_path ~rewriter ~tools ~scope =
   mkdir_p directory;
   let layout, prelude, ending =
     match wrapping with
@@ -151,6 +165,49 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
   if layout.open_modules <> [] then mkdir_p private_dir;
   let private_first = if layout.open_modules = [] then [] else [private_dir] in
   let include_dirs = private_first @ (directory :: tools.Pkg_toolchain.stdlib :: scope.visible) in
+  let output_dir (step : Dep_graph.Step.t) =
+    if layout.public step.modname then directory else private_dir
+  in
+  Ok { Plan.layout; effective_name; parsed; dag_groups; prelude_steps; ending_steps;
+       all_ocaml_steps; implementation_interfaces; include_dirs; output_dir }
+
+let inspect ~tools ~scope ~wrapping ~exports ?rewriter ~sources ~directory
+    ~rewrite ~interface ~implementation () =
+  let* { Plan.layout; effective_name; parsed; all_ocaml_steps; implementation_interfaces;
+         include_dirs; output_dir; _ } =
+    prepare ~scope ~directory ~wrapping ~exports ~sources ~unit_renames:[] ~source_path:Fun.id
+      ~rewriter ~tools in
+  let hidden_include_dirs = scope.hidden in
+  Result_list.iter (fun (step : Dep_graph.Step.t) ->
+    let modname = effective_name step and filename = step.path in
+    let output_prefix = Filename.concat (output_dir step) (String.uncapitalize_ascii modname) in
+    let open_modules =
+      if List.mem step.modname layout.closed_aliases then [] else layout.open_modules in
+    let no_alias_deps = layout.open_modules <> [] in
+    let read = function None -> read_file filename | Some _ -> "" in
+    match step.kind with
+    | `Mli ->
+        let* ast = Ppx.Prepared.interface parsed filename in
+        Frontend.compile_interface ?ast ~include_dirs ~hidden_include_dirs ~output_prefix
+          ~nostdlib:true ~no_alias_deps ~open_modules ~filename ~modname
+          ~visit:(interface ~modname) (read ast)
+        |> Result.map ignore |> Result.map_error (fun e -> e.Frontend.msg)
+    | `Ml ->
+        let* ast = Ppx.Prepared.implementation parsed filename in
+        let ast = match ast with
+          | Some ast -> ast
+          | None -> Frontend.parse_file Parse.implementation ~filename filename in
+        Frontend.with_implementation ~ast:(rewrite ast) ~include_dirs ~hidden_include_dirs
+          ~output_prefix ~emit_cmi:(not (Name_set.mem step.modname implementation_interfaces))
+          ~nostdlib:true ~no_alias_deps ~open_modules ~filename ~modname ""
+          (fun _ impl -> implementation ~modname impl)
+        |> Result.map_error (fun e -> e.Frontend.msg)) all_ocaml_steps
+
+let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
+    ?rewriter ?(source_path = Fun.id) ?(unit_renames = []) ?(held = false) ?on_event ~sources ~c_sources ~directory () =
+  let* { Plan.layout; effective_name; parsed; dag_groups; prelude_steps; ending_steps;
+         all_ocaml_steps; implementation_interfaces; include_dirs; output_dir } =
+    prepare ~scope ~directory ~wrapping ~exports ~sources ~unit_renames ~source_path ~rewriter ~tools in
   let hide_dirs = scope.hidden in
   let stdlib_archive = Export_summary.find_archive tools.stdlib in
   let archives = Option.to_list stdlib_archive @ scope.archives in
@@ -160,9 +217,6 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
     Option.to_list (Option.map (fun dir -> "-I" ^ dir) (Target.runtime_sources None)) in
   let unit_key = artifact_key ~parsed ~rewriter ~tools ~scope
       ~generated_aliases:layout.closed_aliases ~effective_name ~source_path in
-  let output_dir (step : Dep_graph.Step.t) =
-    if layout.public step.modname then directory else private_dir
-  in
   let unit_output step artifact_directory ~hit =
     let modname = effective_name step in
     let file_prefix = String.uncapitalize_ascii modname in

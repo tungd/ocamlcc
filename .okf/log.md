@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-13 (codex/1) — Added `ocpkg check` and `--json` diagnostics. The root workspace uses the build’s dependency order, wrapped names and PPX setup, with temporary interfaces and no root assembly or link. Enabled missing and redundant pattern warnings. [Compiler feedback](/concepts/roadmap.md#development-priorities)
+
 - 2026-12-12 (codex/1) — Updated the README, design and [roadmap](/concepts/roadmap.md) with eight development priorities. The proposed verification workflow connects interface contracts, target-specific counterexamples and proof review. Original compiler milestones and embedded results remain separate from planned work.
 
 - 2026-12-11 (codex/1) — Cross-compiled Linux amd64 and arm64 executables on macOS ARM64. The direct `occ` and locked `ocpkg` fixtures matched their host output byte-for-byte in OrbStack. Both package targets reused the same Mach-O PPX drivers and cached all four OCaml compilation steps on repeat. The Debian amd64 SDK test resolved target zlib despite a host pkg-config decoy. Law Watch at `d2d6e36` built against the same SDK and passed its native HTTP SQLite-lock retry test. The scratch Law Watch manifest used pkg-config for ICU and libcurl with the checked-in lockfile. [Linux cross builds](/concepts/build-pipeline.md#linux-cross-builds)

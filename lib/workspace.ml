@@ -1193,3 +1193,18 @@ let test workspace options selectors args =
                 run passed (failed + 1) rest
       in
       run 0 0 tests)
+
+let inspect workspace ?(rewrite = Fun.id) ?(interface = fun ~modname:_ _ -> ())
+    ?(implementation = fun ~modname:_ _ -> ()) () =
+  protect (fun () ->
+    Pkg_project.with_dependencies workspace (fun workspace ->
+      let options = {defaults with jobs = 1; progress = false} in
+      with_verified_toolchain ~held:false workspace options ~target:"host" (fun tools lock ->
+        let* {packs; rewriter; _} =
+          prepare_workspace_dependencies tools ~held:false ~apply_root:true workspace lock in
+        let* sources, _, _ = resolve_root_inputs workspace None in
+        let manifest = workspace.manifest in
+        let wrapping = if manifest.kind = Exe then Flat else manifest.wrapping in
+        with_temp_dir "ocpkg-check-" (fun directory ->
+          Pkg_compile.inspect ~tools ~scope:(package_scope packs) ~wrapping ~exports:manifest.exports
+            ?rewriter ~sources ~directory ~rewrite ~interface ~implementation ()))))

@@ -13,6 +13,7 @@ let usage = {|Usage: ocpkg <command>
   tidy                    Canonicalize requirements and update the lock
   verify                  Verify the lock and vendor tree
   query [name]            List selected packages or show a locked recipe
+  check [--json]          Typecheck the workspace without linking
   merlin                  Generate editor configuration for the locked workspace
   build [options]         Compile and link the workspace offline
         [-j N|--jobs N] [--no-progress] [--debug|--release] [-g]
@@ -185,6 +186,9 @@ let run = function
   | ["verify"] -> with_dependencies verify
   | ["query"] -> with_dependencies (fun workspace -> query workspace None)
   | ["query"; key] -> with_dependencies (fun workspace -> query workspace (Some key))
+  | (["check"] | ["check"; "--json"]) as args ->
+      Diagnostics.run ~json:(List.mem "--json" args) (fun () ->
+        with_project (fun workspace -> Workspace.inspect workspace ()))
   | ["merlin"] -> with_project Workspace.merlin
   | "build" :: flags ->
       let* options, positional = build_options flags in

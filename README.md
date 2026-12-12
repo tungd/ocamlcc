@@ -25,7 +25,9 @@ ocpkg init my-app
 ocpkg run
 ```
 
-The starter prints `Hello from OCaml!`. Edit `src/main.ml` and run it again.
+The starter prints `Hello from OCaml!`. Edit `src/main.ml` and run `ocpkg check`
+to typecheck without linking. [Structured diagnostics](packages/README.md#check-the-workspace)
+are available with `ocpkg check --json`.
 Commit `ocpkg.mod` and `ocpkg.lock` to share the dependency selection.
 
 ## What works today

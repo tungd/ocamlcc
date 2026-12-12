@@ -8,3 +8,11 @@ val compile :
   ?held:bool -> ?on_event:(int -> event -> unit) ->
   sources:string list -> c_sources:string list ->
   directory:string -> unit -> (output, string) result
+
+val inspect :
+  tools:Pkg_toolchain.t -> scope:scope -> wrapping:Ocpkg_format.wrapping ->
+  exports:string list -> ?rewriter:Rewriter.t -> sources:string list -> directory:string ->
+  rewrite:(Parsetree.structure -> Parsetree.structure) ->
+  interface:(modname:string -> Typedtree.signature -> unit) ->
+  implementation:(modname:string -> Typedtree.implementation -> unit) ->
+  unit -> (unit, string) result

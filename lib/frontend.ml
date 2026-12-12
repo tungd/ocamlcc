@@ -74,7 +74,9 @@ let with_flags ~include_dirs ~emit_cmi ~nopervasives ~nostdlib
     (* Later -open flags shadow earlier ones. *)
     R (Clflags.open_modules, List.rev open_modules);
   ] in
+  let warnings = Warnings.backup () in
   let restore () =
+    Warnings.restore warnings;
     Typecore.reset_delayed_checks ();
     Btype.cleanup_abbrev ();
     Translmod.reset ();
@@ -83,7 +85,7 @@ let with_flags ~include_dirs ~emit_cmi ~nopervasives ~nostdlib
   in
   Fun.protect ~finally:restore (fun () ->
     Misc.protect_refs flags (fun () ->
-      ignore (Warnings.parse_options false "-a");
+      ignore (Warnings.parse_options false "-a+8+11+12");
       Compmisc.init_path ();
       f ()))
 
@@ -139,10 +141,10 @@ let with_parsed_env parse ~filename ~source ast f () =
   let parsetree = parse_source parse ~filename ~source ast in
   f parsetree (Compmisc.initial_env ())
 
-let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?(emit_cmi = false)
+let with_implementation ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?(emit_cmi = false)
     ?(nopervasives = false) ?(nostdlib = false) ?(no_alias_deps = false)
-    ?(nolabels = false) ?(open_modules = []) ~resolve_imports
-    ?source_file ~filename ~modname source : (Implementation.t, error) result =
+    ?(nolabels = false) ?(open_modules = [])
+    ?source_file ~filename ~modname source visit =
   let source_file = Option.value ~default:filename source_file in
   try
     with_flags ~include_dirs ?hidden_include_dirs ~emit_cmi ~nopervasives ~nostdlib ~no_alias_deps
@@ -154,9 +156,19 @@ let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?
             output_prefix
         in
         let unit_info = Unit_info.make ~source_file Impl prefix in
+        let impl = Typemod.type_implementation unit_info env parsetree in
+        Compile_profile.mark modname "typed";
+        Ok (visit unit_info impl)))
+  with exn -> Error { msg = error_msg exn }
+
+let compile_unit ?ast ?include_dirs ?hidden_include_dirs ?output_prefix ?(emit_cmi = false)
+    ?nopervasives ?nostdlib ?no_alias_deps ?nolabels ?open_modules ~resolve_imports
+    ?source_file ~filename ~modname source =
+  let source_file = Option.value ~default:filename source_file in
+  with_implementation ?ast ?include_dirs ?hidden_include_dirs ?output_prefix ~emit_cmi
+    ?nopervasives ?nostdlib ?no_alias_deps ?nolabels ?open_modules ~source_file
+    ~filename ~modname source (fun unit_info impl ->
         let program, nonsuspending_externals =
-          let impl = Typemod.type_implementation unit_info env parsetree in
-          Compile_profile.mark modname "typed";
           let program =
             Translmod.transl_implementation modname
               (impl.Typedtree.structure, impl.Typedtree.coercion)
@@ -184,8 +196,7 @@ let compile_unit ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?
                    Option.map (fun path -> name, path) (find_cmi name))
           else []
         in
-        Ok { Implementation.lambda = program; cmis; interface; nonsuspending_externals }))
-  with exn -> Error { msg = error_msg exn }
+        { Implementation.lambda = program; cmis; interface; nonsuspending_externals })
 
 let compile_implementation ?ast ?include_dirs ?hidden_include_dirs ?output_prefix ?emit_cmi ?nopervasives
     ?nostdlib ?no_alias_deps ?nolabels ?open_modules ~filename ~modname source =
@@ -194,7 +205,7 @@ let compile_implementation ?ast ?include_dirs ?hidden_include_dirs ?output_prefi
     ~filename ~modname source
   |> Result.map (fun (unit : Implementation.t) -> unit.lambda)
 
-let compile_interface ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix
+let compile_interface ?(visit = ignore) ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix
     ?(nopervasives = false) ?(nostdlib = false) ?(no_alias_deps = false)
     ?(nolabels = false) ?(open_modules = []) ~filename ~modname source :
     (string, error) result =
@@ -215,6 +226,7 @@ let compile_interface ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_pre
             sg.Typedtree.sig_type cmi_art
         in
         Typemod.save_signature unit_info sg env cmi;
+        visit sg;
         Ok (Unit_info.Artifact.filename cmi_art)))
   with exn -> Error { msg = error_msg exn }
 
