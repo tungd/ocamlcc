@@ -42,3 +42,53 @@
 (assert (not (safe-store 0 1)))
 (check-sat) ; witness alias-store
 (pop 1)
+
+; arc_drop_reuse consumes one root. Track a second, distinct object
+; referenced by k fields of the dropped block and by other unrelated roots.
+(push 1)
+(declare-const owners Int)
+(declare-const k Int)
+(assert (and (> owners 0) (>= k 0)))
+(define-fun after-drop () Int (- owners 1))
+(define-fun can-retire ((token Bool)) Bool
+  (let ((child-rc (- (+ outside k) (ite token k 0))))
+    (and (= token (= after-drop 0))
+         (= child-rc (+ outside (ite (> after-drop 0) k 0))))))
+(push 1)
+(assert (not (can-retire (= owners 1))))
+(check-sat) ; proof drop-reuse
+(pop 1)
+; Give out the storage token despite one surviving alias.
+(assert (not (can-retire (<= owners 2))))
+(check-sat) ; witness drop-reuse
+(pop 1)
+
+; arc_alloc_reuse_or. 0 means no token, -1 means a large allocation,
+; otherwise the capacity in bytes names the slab class. The requested
+; total includes the header. Distinct non-null tokens own disjoint slots.
+(push 1)
+(declare-const primary Int)
+(declare-const fallback Int)
+(declare-const requested Int)
+(declare-const total Int)
+(assert (and (>= primary (- 1)) (>= fallback (- 1)) (>= total 16)
+             (or (= requested (- 1)) (>= requested total))))
+(define-fun fits ((slot Int)) Bool (and (> slot 0) (= slot requested)))
+(define-fun safe-alloc ((take-p Bool) (take-f Bool) (free-p Bool) (free-f Bool)) Bool
+  (and (= (+ (bit take-p) (bit free-p)) (bit (distinct primary 0)))
+       (= (+ (bit take-f) (bit free-f)) (bit (distinct fallback 0)))
+       (<= (+ (bit take-p) (bit take-f)) 1)
+       (=> take-p (>= primary total))
+       (=> take-f (>= fallback total))))
+(define-fun alloc ((use-p Bool)) Bool
+  (safe-alloc use-p (and (not use-p) (fits fallback))
+              (and (not use-p) (distinct primary 0))
+              (and (or use-p (not (fits fallback))) (distinct fallback 0))))
+(push 1)
+(assert (not (alloc (fits primary))))
+(check-sat) ; proof alloc-reuse
+(pop 1)
+; Class equality alone incorrectly reuses large blocks.
+(assert (not (alloc (= primary requested))))
+(check-sat) ; witness alloc-reuse
+(pop 1)

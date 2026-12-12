@@ -4,7 +4,7 @@ Run the [symbolic checks](../tests/ownership_proofs.smt2) with Z3 on
 `PATH`, or set `OCC_Z3` to a local solver executable.
 
 ```sh
-python3 tests/ownership_proofs.py
+ninja -j1 test_ownership_proofs
 ```
 
 Each pair of queries asks Z3 for a counterexample. The first must return
@@ -36,6 +36,18 @@ non-immortal range.
   this reference and releases the old one. Moving the retain past the
   release preserves the final arithmetic but destroys the object when
   the field is its only owner.
+- **Block retirement.** [arc_drop_reuse](../runtime/arc.c) gives out a
+  storage token only on the last drop. For a child referenced by any
+  number of fields, only a retired block loses its outgoing references.
+  The mutation allows retirement with one surviving owner.
+- **Allocation.** [arc_alloc_reuse_or](../runtime/arc.c) tries the
+  primary token, then a fallback. Each present token must be reused or
+  freed exactly once. A reused slot must fit the requested bytes. The
+  model assumes [size_class_for](../runtime/arc_internal.h) returns the
+  capacity of a suitable slab class or a large-object marker. The
+  mutation accepts two matching large-object markers as proof of fit.
+  See `test_slab_class_boundaries` in
+  [the runtime tests](../tests/stdlib_runtime.c) for concrete boundaries.
 
 These are hand-written local preservation lemmas about the specified rules.
 They assume correct liveness, heap classification and sequential execution.
