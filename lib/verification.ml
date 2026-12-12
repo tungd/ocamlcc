@@ -6,6 +6,7 @@ let reject loc reason = raise (IR.Unsupported (loc, reason))
 
 let rec has_sort ty sort =
   match Types.get_desc ty, sort with
+  | Types.Tpoly (body, []), _ -> has_sort body sort
   | Types.Tconstr (path, [], _), Contracts.Int -> Path.same path Predef.path_int
   | Tconstr (path, [], _), Bool -> Path.same path Predef.path_bool
   | Tconstr (path, [t], _), Array s -> Path.same path Predef.path_array && has_sort t s
@@ -154,7 +155,23 @@ let rec body_value t env e =
   | Texp_let (Recursive, [binding], initial) -> loop t env binding initial
   | _ -> evaluate t env guard e
 
-let lower bits (spec : Contracts.t) impl =
+(* The public interface can specialize a polymorphic implementation,
+   including an identity function or an option payload. Check the resolved
+   signature so a locally shadowed type cannot masquerade as a builtin. *)
+let check_signature (spec : Contracts.t) signature =
+  let rec matches args ty =
+    match args, Types.get_desc ty with
+    | [], _ -> has_sort ty spec.returns
+    | (_, sort) :: rest, Tarrow (Nolabel, arg, result, _) ->
+        has_sort arg sort && matches rest result
+    | _ -> false in
+  if not (List.exists (function
+    | Types.Sig_value (id, v, Exported) when Ident.name id = spec.name ->
+        matches spec.args v.val_type
+    | _ -> false) signature)
+  then reject spec.loc "contract and resolved public type disagree"
+
+let lower bits (spec : Contracts.t) (impl : implementation) =
   let exported = List.find_map (function
     | Types.Sig_value (id, _, Exported) when Ident.name id = spec.name -> Some id
     | _ -> None) impl.structure.str_type in
@@ -167,17 +184,20 @@ let lower bits (spec : Contracts.t) impl =
           | _ -> None) bindings
     | _ -> None) impl.structure.str_items in
   match binding with
-  | Some {exp_desc=Texp_function (params, Tfunction_body body); _}
-    when List.length params = List.length spec.args ->
+  | Some {exp_desc=Texp_function (params, body); _} ->
       let t = IR.create ~bits spec in
-      let env = List.fold_left2 (fun env param ((_, sort), value) ->
-        match param.fp_arg_label, param.fp_kind with
-        | Nolabel, Tparam_pat pat when has_sort pat.pat_type sort -> bind env pat value
-        | _ -> reject param.fp_loc "parameter type or pattern outside verification fragment")
-          Ident.Map.empty params (List.combine spec.args (IR.arguments t)) in
-      if not (has_sort body.exp_type spec.returns) then reject body.exp_loc "result type mismatch";
-      let checks = IR.finish t (body_value t env body) in
-      if checks = [] then reject body.exp_loc "contract generates no obligations";
+      let rec apply env params values = match params, values with
+        | {fp_arg_label=Nolabel; fp_kind=Tparam_pat pat; _} :: rest, v :: vs ->
+            apply (bind env pat v) rest vs
+        | [], _ ->
+            (match body, values with
+             | Tfunction_body e, [] -> body_value t env e
+             | Tfunction_cases {partial=Total; cases; _}, [v] ->
+                 match_cases t env (IR.path t) v cases
+             | _ -> reject spec.loc "expected a fully applied exhaustive function")
+        | _ -> reject spec.loc "parameter outside verification fragment" in
+      let checks = IR.finish t (apply Ident.Map.empty params (IR.arguments t)) in
+      if checks = [] then reject spec.loc "contract generates no obligations";
       checks
   | _ -> reject spec.loc "expected a direct nonrecursive function binding"
 
@@ -205,7 +225,7 @@ let rec options o = function
 
 let collect workspace opts =
   let specs = Hashtbl.create 8 and work = ref [] in
-  let interface ~modname _ =
+  let interface ~modname (sg : Typedtree.signature) =
     let filename = !Location.input_name in
     match Contracts.parse ~filename (Sys_util.read_file filename) with
     | Error reason -> Location.raise_errorf "%s" reason
@@ -215,7 +235,10 @@ let collect workspace opts =
           if opts.symbol = None || opts.symbol = Some symbol then begin
             let result = ref (Error (spec.loc, "missing implementation")) in
             work := (symbol, spec, result) :: !work;
-            Hashtbl.add specs modname (spec, result)
+            try
+              check_signature spec sg.sig_type;
+              Hashtbl.add specs modname (spec, result)
+            with IR.Unsupported (loc, reason) -> result := Error (loc, reason)
           end) contracts in
   let implementation ~modname impl =
     List.iter (fun (spec, result) ->

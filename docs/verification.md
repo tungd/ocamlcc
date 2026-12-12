@@ -105,11 +105,12 @@ compiler settings for assertions.
 ## Modeled fragment and assumptions
 
 - Direct nonrecursive functions with positional arguments and concrete
-  supported types. The verifier follows resolved identifiers and compiler
-  primitives. Shadowed operators and unmodeled calls are rejected.
+  supported interface types. The interface may specialize a more general
+  implementation such as `let id x = x`. The verifier follows resolved
+  identifiers and compiler primitives. Shadowed operators and unmodeled calls are rejected.
 - Signed integers, booleans, scalar options, read-only scalar arrays,
-  immutable local bindings, conditionals and exhaustive matches with simple
-  patterns. Unsupported constructs include arbitrary effects, mutation,
+  immutable local bindings, conditionals and exhaustive `match` or `function`
+  expressions with simple patterns. Unsupported constructs include arbitrary effects, mutation,
   general recursion and foreign calls. The loop form above supports a
   single recursive binding with integer state and a direct tail call.
 - Native integers have 63 bits by default. Embedded integers have 31.

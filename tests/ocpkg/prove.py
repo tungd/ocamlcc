@@ -116,3 +116,18 @@ with tempfile.TemporaryDirectory(prefix="ocpkg-prove-") as tmp:
     impl.write_text("let ( + ) x y = x - y\nlet f x = x + 1\n")
     assert prove(fails=True)[0]["status"] == "unsupported"
     cli("prove", "Missing.f", fails=True)
+    spec.write_text("""val id : int -> int
+(*@ r = id x ensures r = x *)
+val default : int -> int option -> int
+(*@ r = default fallback x
+    ensures Option.is_some x -> r = Option.get x
+    ensures not (Option.is_some x) -> r = fallback *)
+""")
+    impl.write_text("""let id x = x
+let default fallback = function Some x -> x | None -> fallback
+""")
+    assert {o["symbol"] for o in prove()} == {"Math.id", "Math.default"}
+    # A syntactically familiar type name can hide a different public type.
+    spec.write_text("type int = A | B\nval id : int -> int\n(*@ r = id x ensures r = x *)\n")
+    impl.write_text("type int = A | B\nlet id x = x\n")
+    assert prove(fails=True)[0]["status"] == "unsupported"
