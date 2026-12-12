@@ -8,6 +8,7 @@ ninja -j1 build/bin/occ
 python3 tools/runtime-bench.py sandmark
 python3 tools/runtime-bench.py js_of_ocaml
 python3 tools/runtime-bench.py domainslib
+python3 tools/runtime-bench.py batteries
 ```
 
 The runner fetches pinned sources into `build/runtime-bench`. Each compiler
@@ -36,6 +37,7 @@ benchmark. It does not measure the project's entire test suite or build.
 | Sandmark spectralnorm2 | 5.166 s | 3.214 s | −37.78% | 4.698 s | 2.841 s |
 | Js_of_ocaml quicksort | 1.004 s | 0.898 s | −10.54% | 0.926 s | 0.868 s |
 | Domainslib fib 42 | 0.946 s | 0.765 s | −19.11% | 0.941 s | 0.760 s |
+| Batteries array Kahan pair | 1.189 s | 1.044 s | −12.26% | 1.016 s | 0.953 s |
 
 ### Sandmark
 
@@ -71,3 +73,14 @@ unchanged with each compiler. This isolates recursive call costs and says
 nothing about multicore scheduling. All runs printed `fib(42) = 433494437`.
 Before unfolding one recursive level, the seven-pair medians were 1.113 s
 on OCamlCC and 1.084 s on stock.
+
+### Batteries
+
+The runner extracts [both array Kahan functions](https://github.com/ocaml-batteries-team/batteries-included/blob/f947f6627462e8935522e987befd42eec6ba19ba/benchsuite/bench_kahan.ml)
+and the upstream array initialization verbatim. It uses the standard array
+operations inherited by BatArray and replaces adaptive timing with 128
+calls per variant on one million copies of 1.01. Both totals printed
+`129280000`. The list, enum and simple reduction cases are outside this
+measurement. The initial two-pair probe took 1.538 s versus 0.846 s on
+stock. The compiler now keeps the named sum unboxed inside the loop,
+including when arithmetic also consumes it to compute the correction.

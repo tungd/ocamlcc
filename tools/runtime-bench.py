@@ -65,7 +65,32 @@ def domainslib():
     return rev, {"fib.ml": ml}, ["42"]
 
 
-CASES = {"sandmark": sandmark, "js_of_ocaml": js_of_ocaml, "domainslib": domainslib}
+def batteries():
+    rev = "f947f6627462e8935522e987befd42eec6ba19ba"
+    ml, = source("ocaml-batteries-team/batteries-included", rev, ["benchsuite/bench_kahan.ml"])
+    # Keep both array Kahan variants and their setup. Supply one fixed work
+    # count instead of calibrating time separately with Batteries' Bench.
+    start = ml.index(b"let array_kahan ")
+    kernels = ml[start:ml.index(b"let list_fsum", start)]
+    start = ml.index(b"let array = Array.make")
+    setup = ml[start:ml.index(b"let list =", start)]
+    main = b"""
+let () =
+  %s
+  let n = int_of_string Sys.argv.(1) in
+  let run f =
+    let total = ref 0. in
+    for _i = 1 to n do total := !total +. f array done;
+    Printf.printf "%%.17g\\n" !total
+  in
+  run array_kahan;
+  run array_kahan_opt
+""" % setup
+    return rev, {"bench_kahan.ml": kernels + main}, ["128"]
+
+
+CASES = {"sandmark": sandmark, "js_of_ocaml": js_of_ocaml,
+         "domainslib": domainslib, "batteries": batteries}
 
 
 def sha(data):

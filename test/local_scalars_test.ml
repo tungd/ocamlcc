@@ -104,6 +104,22 @@ let () =
         done;
         !sum
       external observe_box : float -> unit = "numeric_observe_box"
+      let named_update n =
+        let sum = ref 0. in
+        for i = 1 to n do
+          let next = !sum +. float_of_int i in
+          ignore (int_of_float (next -. !sum));
+          sum := next
+        done;
+        int_of_float !sum
+      let observed_update n =
+        let sum = ref 0. in
+        for i = 1 to n do
+          let next = !sum +. float_of_int i in
+          observe_box next;
+          sum := next
+        done;
+        !sum
       let boxed_slot n =
         let sum = ref 0. in
         for _i = 1 to n do
@@ -149,6 +165,8 @@ let () =
   check "bigarray_slot" "ocamlcc_ba_get_int64" "ocamlcc_alloc_custom" 0;
   check "reset_slot" "storel " "ocamlcc_alloc_custom" 0;
   check "boxed_reset_slot" "storel " "ocamlcc_alloc_custom" 1;
+  check "named_update" "stored " "ocamlcc_alloc_float" 0;
+  check "observed_update" "call extern $numeric_observe_box(" "ocamlcc_alloc_float" 1;
   check "boxed_slot" "call extern $numeric_observe_box(" "ocamlcc_alloc_float" 1;
   check "boxed_loop" "call extern $numeric_observe_box(" "ocamlcc_alloc_float" 1
 

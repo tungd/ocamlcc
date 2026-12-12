@@ -1007,7 +1007,33 @@ let specialize_mutable_slots ~optimize ~byte_access code =
       | _ -> None in
     expected = Some rep
   in
+  (* A named intermediate can feed both arithmetic and the accumulator.
+     Its box is private only if all other uses consume the same scalar
+     representation. In particular, keep identity for escaping aliases. *)
+  let private_updates slot rep body =
+    let fresh = ref Ident.Set.empty in
+    let rec visit = function
+      | Llet (_, _, id, rhs, rest) ->
+          visit rhs;
+          (match producer rhs with
+          | Some (actual, Fresh) when actual = rep -> fresh := Ident.Set.add id !fresh
+          | _ -> ());
+          visit rest
+      | Lassign (id, Lvar _) when Ident.same slot id -> ()
+      | Lprim (prim, args, _) ->
+          List.iteri (fun index -> function
+            | Lvar _ when consumes rep prim index -> ()
+            | expr -> visit expr) args
+      | Lvar id -> fresh := Ident.Set.remove id !fresh
+      | (Lfunction _ | Lletrec _) as expr ->
+          fresh := Ident.Set.diff !fresh (free_variables expr)
+      | expr -> iter_head_constructor visit expr
+    in
+    visit body;
+    !fresh
+  in
   let prepare slot rep initial body =
+    let updates = lazy (private_updates slot rep body) in
     let assigns = ref false and boxed_exit = ref false and writes_literal = ref false in
     let rec visit flag ~exit expr =
       let check = visit flag ~exit:false in
@@ -1021,7 +1047,10 @@ let specialize_mutable_slots ~optimize ~byte_access code =
           | Some (written, constant) ->
               Lifthenelse (Lmutvar written, expr, Lconst constant))
       | Lassign (id, rhs) when Ident.same id slot ->
-          (match producer rhs with
+          let source = match rhs with
+            | Lvar name when optimize && Ident.Set.mem name (Lazy.force updates) -> Some (rep, Fresh)
+            | _ -> producer rhs in
+          (match source with
           | Some (actual, origin) when actual = rep ->
               assigns := true;
               if origin <> Fresh then writes_literal := true

@@ -91,6 +91,9 @@ loads and 32- or 64-bit Bytes reads. Conditional updates that select
 between fresh numeric results and literal resets can use the same slot
 when all reads are scalar. If a boxed exit exposes a literal, the
 compiler keeps the boxed path so the result preserves its identity.
+A local name for a fresh numeric update can feed both the accumulator
+and arithmetic on the same representation. An escaping use of that name
+keeps the box so callers can observe its identity.
 Bounds checks retain their original position for mutable buffer reads.
 
 The compiler can move invariant, statically in-range reads from a known
