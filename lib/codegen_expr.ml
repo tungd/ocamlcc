@@ -779,6 +779,9 @@ let emit_cases b ~prefix ~exhaustive ~fallback ~branch ~emit_arm =
   in
   go
 
+let trace_caller b id =
+  Option.iter (call_value b "ocamlcc_trace_caller") (trace_site b ~is_raise:false id)
+
 let rec compile_aexpr hooks b (tail : bool) (e : Anf.aexpr) : t =
   match e with
   | Halt a -> compile_atom hooks b a
@@ -842,6 +845,7 @@ let rec compile_aexpr hooks b (tail : bool) (e : Anf.aexpr) : t =
       emit_loc b site;
       let v = compile_atom hooks b a in
       call_value b "ocamlcc_set_exn" v;
+      Option.iter (call_value b "ocamlcc_trace_caller") (trace_site b ~is_raise:true site);
       emit_unwind b
   | CheckExn (exception_kind, on_err, on_ok) ->
       compile_check_exn hooks b exception_kind on_err (fun () -> compile_aexpr hooks b tail on_ok)
@@ -861,7 +865,10 @@ and[@inline never] compile_finalizer_poll hooks b tail id exception_kind on_err 
 
 and[@inline never] compile_checked_access hooks b tail id ce on_err on_ok =
   emit_loc b id;
-  let on_oob () = ignore (compile_aexpr hooks b tail on_err) in
+  let on_oob () =
+    trace_caller b id;
+    ignore (compile_aexpr hooks b tail on_err)
+  in
   let value = compile_cexpr ~on_oob hooks b ~tail:false ce in
   with_value b id value (fun () ->
     with_dereferenced_receiver b ce (fun () -> compile_aexpr hooks b tail on_ok))
@@ -871,6 +878,8 @@ and[@inline never] compile_let hooks b tail id ce body =
   let v = compile_bound_cexpr hooks b ~tail:false ce in
   if not (block_is_open b) then unit_const
   else with_value b id v (fun () ->
+      if Arc_analysis.operation_can_raise ~finalizers:true Ident.Map.empty Ident.Set.empty ce then
+        trace_caller b id;
       match ce, body with
       | (CreateBytes _ | MakeArrayInit _), CheckExn (_, on_err, on_ok) ->
           (* Checked allocators return a tagged failure value on error. *)

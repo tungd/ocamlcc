@@ -66,6 +66,7 @@ static void free_shadow_stack(FiberShadowStack *stack)
 
 static void fiber_free_buffers(Fiber *f)
 {
+    free_shadow_stack(&f->trace);
     fiber_drain_reuse(f);
     free_shadow_stack(&f->reuse);
     if (f->values.base != NULL) {
@@ -167,6 +168,72 @@ static inline uint64_t *push_shadow_slots(FiberShadowStack *stack, size_t count)
     uint64_t *slots = stack->next;
     stack->next += count;
     return slots;
+}
+
+/* The compiler emits immortal Printexc.Known_location blocks. Raw entries
+ * are opaque tagged integers. Only expose a descriptor through conversion
+ * after checking its membership, even if a caller forged a raw entry. */
+static _Atomic bool trace_enabled;
+static ArcSpinLock trace_lock;
+static ArcPointerSet trace_sites;
+
+void ocamlcc_trace_reset(void)
+{
+    if (current_fiber != NULL)
+        current_fiber->trace.next = current_fiber->trace.base;
+}
+
+int64_t caml_record_backtrace(int64_t enabled)
+{
+    bool record = enabled != 1;
+    if (atomic_exchange_explicit(&trace_enabled, record, memory_order_relaxed) != record)
+        ocamlcc_trace_reset();
+    return 1;
+}
+
+int64_t caml_backtrace_status(int64_t unit)
+{
+    (void)unit;
+    return tag_int(atomic_load_explicit(&trace_enabled, memory_order_relaxed));
+}
+
+void ocamlcc_trace_caller(uintptr_t site)
+{
+    if (!atomic_load_explicit(&trace_enabled, memory_order_relaxed) || !ocamlcc_get_exn())
+        return;
+    FiberShadowStack *trace = &arc_fiber_current()->trace;
+    *push_shadow_slots(trace, 1) = site | 1u;
+}
+
+int64_t caml_get_exception_raw_backtrace(int64_t unit)
+{
+    (void)unit;
+    FiberShadowStack *trace = &arc_fiber_current()->trace;
+    size_t count = trace->base == NULL ? 0 : (size_t)(trace->next - trace->base);
+    uint64_t *entries = arc_alloc_array(count, 1);
+    arc_lock(&trace_lock);
+    for (size_t i = 0; i < count; ++i) {
+        uintptr_t entry = trace->base[i];
+        if (pointer_set_insert(&trace_sites, entry - 1u, 64, false) < 0)
+            pal_abort();
+        entries[i] = entry;
+    }
+    arc_unlock(&trace_lock);
+    return (int64_t)(uintptr_t)entries;
+}
+
+int64_t caml_convert_raw_backtrace_slot(int64_t entry)
+{
+    uintptr_t site = (uintptr_t)entry - 1u;
+    arc_lock(&trace_lock);
+    bool valid = site > 1 && trace_sites.capacity &&
+        trace_sites.keys[pointer_set_slot(&trace_sites, site)] == site;
+    arc_unlock(&trace_lock);
+    if (!valid) {
+        ocamlcc_raise_invalid_arg_oob();
+        return 1;
+    }
+    return (int64_t)site;
 }
 
 static inline Fiber *shadow_fiber(void)
@@ -311,6 +378,7 @@ static void fiber_finish_destroy(Fiber *f)
 
 void fiber_collect_dead(Fiber *f, FiberValueVisitor record, void *ctx)
 {
+    free_shadow_stack(&f->trace);
     fiber_drain_reuse(f);
     fiber_visit_shadow(f, record, ctx);
     fiber_visit_fields(f, record, ctx, true);

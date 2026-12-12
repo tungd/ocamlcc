@@ -93,6 +93,8 @@ static inline int arc_trylock(ArcSpinLock *l)
 }
 
 
+ARC_PRIVATE void ocamlcc_trace_reset(void);
+
 /* Cross-file allocator and collector state. Mutator and registry access
  * follows the same lock order throughout the runtime. */
 extern ARC_PRIVATE _Atomic int64_t g_live_objects;

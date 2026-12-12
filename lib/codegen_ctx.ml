@@ -625,6 +625,23 @@ let emit_constant b constant =
 (* Shared runtime/lowering helpers                                     *)
 (* ------------------------------------------------------------------ *)
 
+(* The immutable descriptor has the layout of Printexc.Known_location.
+   Keep its source scope intact even when lowering to a shared SCC entry. *)
+let trace_site b ~is_raise id =
+  match Ident.Map.find_opt id b.locs with
+  | None | Some Debuginfo.Scoped_location.Loc_unknown -> None
+  | Some (Loc_known { loc; scopes }) ->
+      let first = loc.Location.loc_start and last = loc.loc_end in
+      let name = Debuginfo.Scoped_location.string_of_scopes scopes in
+      let name = if name <> "" then name else
+        match self b with None -> b.prefix | Some id -> b.prefix ^ "." ^ Ident.name id in
+      Some (emit_constant b (C_block (0, [
+        C_int (Bool.to_int is_raise); C_string first.pos_fname;
+        C_int first.pos_lnum; C_int (first.pos_cnum - first.pos_bol);
+        C_int (last.pos_cnum - first.pos_bol);
+        C_int last.pos_lnum; C_int (last.pos_cnum - last.pos_bol);
+        C_int 0; C_string name])))
+
 let pad_to n (vs : Qbe_il.t list) : Qbe_il.t list =
   vs @ List.init (max 0 (n - List.length vs)) (fun _ -> unit_const)
 

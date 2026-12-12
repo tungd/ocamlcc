@@ -1,6 +1,6 @@
 (**************************************************************************)
 (*                                                                        *)
-(*   Pure OCaml Callback named-value registry, Backtrace stubs, and Sys   *)
+(*   Pure OCaml Callback named-value registry, Backtrace slots, and Sys   *)
 (*   configuration / warnings helpers (--nopervasives).                   *)
 (*                                                                        *)
 (**************************************************************************)
@@ -47,22 +47,29 @@ external install_named_value_lookup : (string -> obj_t option) -> unit =
 
 let () = install_named_value_lookup lookup_named_value
 
-(* ---- Backtraces (empty stubs) ---- *)
+(* ---- Backtraces ---- *)
 
-let backtrace_enabled : bool mref = { contents = false }
+external record_backtrace : bool -> unit = "caml_record_backtrace"
+external backtrace_status : unit -> bool = "caml_backtrace_status"
+external get_exception_raw_backtrace : unit -> 'a = "caml_get_exception_raw_backtrace"
+external convert_raw_backtrace_slot : 'a -> 'b = "caml_convert_raw_backtrace_slot"
 
-let record_backtrace (b : bool) = backtrace_enabled.contents <- b
-let backtrace_status () = backtrace_enabled.contents
-let restore_raw_backtrace (_exn : exn) (_bt : 'a) = ()
-let get_exception_raw_backtrace () : 'a = cast (array_make 0 0)
 let get_current_callstack (_max_frames : int) : 'a = cast (array_make 0 0)
 let ml_debug_info_status () = 0
-let raw_backtrace_slot (_bt : 'a) (_i : int) : 'b =
-  raise (Invalid_argument "index out of bounds")
+
+let raw_backtrace_slot bt i =
+  if i < 0 || i >= array_length bt then raise (Invalid_argument "index out of bounds");
+  cast (array_unsafe_get bt i)
+
 let raw_backtrace_next_slot (_slot : 'a) : 'a option = None
-let convert_raw_backtrace (_bt : 'a) : 'b array = cast (array_make 0 0)
-let convert_raw_backtrace_slot (_slot : 'a) : 'b =
-  raise (Failure "convert_raw_backtrace_slot: unsupported")
+
+let convert_raw_backtrace bt =
+  let length = array_length bt in
+  let slots = array_make length (cast 0) in
+  for i = 0 to length - 1 do
+    array_unsafe_set slots i (convert_raw_backtrace_slot (array_unsafe_get bt i))
+  done;
+  slots
 
 (* ---- Sys configuration & warnings ---- *)
 

@@ -35,6 +35,10 @@ let table =
     List.iter (fun name -> Hashtbl.add entries name entry) names
   in
 
+  add 1 ["caml_get_exception_raw_backtrace"];
+  add ~raises:true 1 ["caml_convert_raw_backtrace_slot"];
+  add ~immediate:true 1 ["caml_record_backtrace"; "caml_backtrace_status"];
+
   add 1
     ["ocamlcc_opaque_identity"; "ocamlcc_print_int_val"; "ocamlcc_print_char_val";
      "ocamlcc_print_float_val"; "ocamlcc_print_string_val"; "ocamlcc_print_endline_val";

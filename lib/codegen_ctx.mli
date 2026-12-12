@@ -84,6 +84,7 @@ val emit_load : t -> string -> load_op -> ty -> Qbe_il.t -> Qbe_il.t
 val emit_call : t -> string -> ty -> call -> Qbe_il.t
 val emit_phi : t -> string -> ty -> (string * Qbe_il.t) list -> Qbe_il.t
 val emit_loc : t -> Ident.t -> unit
+val trace_site : t -> is_raise:bool -> Ident.t -> Qbe_il.t option
 val emit_start_alloc : t -> Qbe_il.t -> int -> unit
 val start_block : t -> string -> unit
 val close_block : t -> term -> unit
