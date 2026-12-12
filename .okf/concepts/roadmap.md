@@ -6,11 +6,35 @@ tags: [roadmap, tooling, formal-verification, runtime]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-12T17:13:57Z
+  at: 2026-12-12T17:33:00Z
 sources:
+  - id: semantic-tooling
+    resource: ../../docs/semantic-tooling.md
+    title: Typed navigation
+  - id: semantic-review
+    resource: ../../docs/semantic-review.md
+    title: Git revision review
+  - id: contracts
+    resource: ../../docs/contracts.md
+    title: Interface contracts
+  - id: verification
+    resource: ../../docs/verification.md
+    title: Typed verification
+  - id: proof-solver
+    resource: ../../docs/proof-solver.md
+    title: SMT and Lean replay
+  - id: verified-compilation
+    resource: ../../docs/verified-compilation.md
+    title: Bounds certificates and preservation
+  - id: sccp-validation
+    resource: ../../docs/sccp-validation.md
+    title: integer folds
+  - id: ownership-proofs
+    resource: ../../docs/ownership-proofs.md
+    title: ARC rules
   - id: design-doc
     resource: ../../docs/design.md
-    title: OCamlCC design and proposed verification architecture
+    title: OCamlCC design and verification architecture
   - id: bounds-test
     resource: ../../test/bounds_test.ml
     title: Native and embedded bounds-check regression cases
@@ -57,15 +81,18 @@ that work independently of the editor, coding agent or model.
 
 ## Implementation plan and evidence
 
-| Priority | Current evidence | Next work |
+| Priority | Implementation | Reproduce with `ninja -j1` |
 | --- | --- | --- |
-| 1 | `ninja -j1 ocpkg_check` exercises text and JSON diagnostics, and [debug builds](exception-backtraces.md) record source frames. | `ninja -j1 test_exception_backtrace` covers replay and fiber boundaries. |
-| 2 | `ninja -j1 ocpkg_queries test_host_semantic_index_test` exercises typed navigation, test impact and expression holes. | Variant constructors and record fields link to type declarations. |
-| 3 | `ocpkg context` reports inferred suspension, exception behavior and canonical contracts. | `ninja -j1 ocpkg_review` compares APIs, contracts and affected tests across revisions. |
-| 5 | `ninja -j1 ocpkg_contracts test_host_contracts_test` exercises interface contracts, runtime assertions and cache invalidation. | Share the contract representation with proof generation. |
-| 6 | The bounds regression below defines the target arithmetic cases. | Generate source-located obligations and solve them for both integer widths. |
-| 7 | Planned | Add proofs with explicit invariants and lemmas, incremental reuse and interactive replay. |
-| 8 | Planned | Validate optimizer decisions and formalize the corresponding compiler and runtime rules. |
+| 1 | Structured diagnostics, missing match cases and [native exception backtraces](exception-backtraces.md) including replay and fiber boundaries. | `ocpkg_check test_exception_backtrace` |
+| 2 | Typed navigation[^semantic-tooling], constructor and field references, expression holes and suggestions. | `ocpkg_queries test_host_semantic_index_test` |
+| 3 | Git revision review[^semantic-review] compares signatures, contracts, exception and suspension estimates, callers and tests. | `ocpkg_review test_host_semantic_review_test` |
+| 5 | Interface contracts[^contracts] feed runtime checks, semantic review and proof generation. | `ocpkg_contracts test_host_contracts_test` |
+| 6 | Typed verification[^verification] checks path safety and postconditions for native and embedded integers with Z3. | `ocpkg_prove` |
+| 7 | Local assertions, induction for tail-recursive loops, proof reuse and SMT and Lean replay[^proof-solver]. | `test_host_proof_solver_test ocpkg_proof_lean` |
+| 8 | Bounds certificates and preservation[^verified-compilation], integer folds[^sccp-validation] and ARC rules[^ownership-proofs]. | `test_proofs test_lean` |
+
+The optional proof targets use Z3 and Lean 4. Set `OCC_Z3` and `OCC_LEAN`
+to select their executables. The ordinary toolchain works without either.
 
 ## From a code change to a proof
 
@@ -85,12 +112,19 @@ With 31-bit signed integers, `i = 1073741823` and a one-element array make
 `i + 1` wrap to `-1073741824`. The last comparison succeeds and the index
 is negative.[^pipeline]
 
-Today the [bounds optimization](compiler-pipeline.md#bounds-checks) keeps
-the embedded check for this case. The proposed verifier would show the
-counterexample to the programmer. A repair can keep the explicit limit
-on `i` and replace the last comparison with `i < Array.length a - 1` before
-adding one. The reviewer could then see that the implementation changed
-while the property stayed intact.
+The [bounds optimization](compiler-pipeline.md#bounds-checks) retains
+the embedded check. To see the same issue at the source, put the function
+in `src/math.ml` and add this contract to `src/math.mli`.
+
+```ocaml
+val edge : int array -> int -> int
+(*@ r = edge a i ensures i < 0 -> r = 0 *)
+```
+
+`ocpkg prove Math.edge` checks every reachable read in addition to the
+postcondition. `ocpkg prove Math.edge --target embedded` reports the
+out-of-bounds input. Replacing the last comparison with
+`i < Array.length a - 1` makes the access safe on both targets.
 
 The contract also matters. A change that replaces the guard with `false`
 would satisfy index safety while returning zero for every input. A caller
@@ -100,15 +134,16 @@ assumptions a proof uses.
 
 ## What a proof covers
 
-- **Application code.** Report the property, target and assumptions alongside
-  each result. Keep runtime tests, proved obligations, counterexamples and
-  unresolved or unsupported cases distinct.
-- **Compiler transformations.** Start with translation validation, checking
-  that a particular optimization preserves behavior. A candidate is comparing
-  checked and unchecked accesses, including their exceptional paths.
-- **Compiler and runtime foundations.** Extend the argument to ownership
-  transfer, block reuse, exception cleanup, suspended fibers and native calls.
-  A source proof initially trusts the compiler, runtime and foreign contracts.
+- **Application code.** A proof covers the stated properties under its
+  preconditions and the verifier's target model. It trusts the compiler,
+  runtime, symbolic translation, solver and local proof cache.
+- **Compiler transformations.** The compiler checks numerical certificates
+  for removed bounds checks. Lean proves preservation in a pure model
+  with arithmetic, branches, bindings, division and checked reads.
+- **Runtime foundations.** Z3 checks local ownership transitions for a
+  mortal object. The connection between abstract rules and concrete code,
+  concurrent interleavings, native code generation and the complete runtime
+  remain outside these proofs.
 
 # Original compiler milestones
 
@@ -217,7 +252,15 @@ the same fixture. [Bootstrap verification](self-hosting.md#embedded-c-verificati
 | Hidden reference cycles leak under pure ARC | `Weak.t` in stdlib; warnings on cyclic `let rec`; opt-in trial-deletion collector. |
 | Shadow-stack overhead on deep call chains | Static yield-effect inference — only potentially-suspending functions spill to the shadow stack. |
 
-[^design-doc]: `docs/design.md` §6 describes the proposed verification architecture.
+[^semantic-tooling]: `docs/semantic-tooling.md`
+[^semantic-review]: `docs/semantic-review.md`
+[^contracts]: `docs/contracts.md`
+[^verification]: `docs/verification.md`
+[^proof-solver]: `docs/proof-solver.md`
+[^verified-compilation]: `docs/verified-compilation.md`
+[^sccp-validation]: `docs/sccp-validation.md`
+[^ownership-proofs]: `docs/ownership-proofs.md`
+[^design-doc]: `docs/design.md` §6 describes the verification architecture.
 [^bounds-test]: `test/bounds_test.ml` contains the `edge` and `plus_one` regression cases.
 [^pipeline]: `lib/pipeline.ml` selects 63-bit integers by default and 31 bits for embedded C.
 [^nrf52840-spec]: Nordic's product specification lists the processor and FPU.

@@ -9,8 +9,8 @@ tests and editor configuration.
 
 The [roadmap](../.okf/concepts/roadmap.md#development-priorities) connects
 everyday development tools to optional formal verification. Sections 3–5
-describe the implementation. Section 6 proposes how developers and coding
-agents could use the same compiler information to inspect changes, specify
+describe the implementation. Section 6 describes how developers and coding
+agents can use the same compiler information to inspect changes, specify
 behavior and check proofs.
 
 ## 2. Core Goals & Non-Goals
@@ -148,36 +148,34 @@ See the [driver examples](../README.md#usage) and
 The driver recognizes `android-arm64` and `android-x86_64` for NDK builds.
 Android application packaging remains separate.
 
-## 6. Proposed verification architecture
+## 6. Verification architecture
 
-The [roadmap](../.okf/concepts/roadmap.md#development-priorities) sets the
-order of work. The design below is a proposal. Ordinary builds would continue
-to work without a prover.
+The [roadmap](../.okf/concepts/roadmap.md#development-priorities) connects
+the tools below. Ordinary builds need no prover.
 
 ### 6.1 Share the typed program
 
-[Frontend.compile_unit](../lib/frontend.ml) currently typechecks a module
-and lowers it to Lambda. Before lowering, capture the resolved names, types,
-source spans and dependencies that tools need. Keep compact records per unit
-so the compiler can release each typed tree. Use the same locked dependencies
-and PPX expansion as the build.
+[Workspace.inspect](../lib/workspace.ml) prepares the locked dependencies,
+rewriters and temporary interfaces in dependency order. The frontend exposes
+each typed signature and implementation to a visitor while its typing
+environment is still available.
 
 ```text
 OCaml source and optional interface contracts
                   |
-          OCaml Typedtree
+          OCaml Typedtree   ---> semantic index and review
             /             \
-  Lambda, ANF, ARC        proposed verification IR
+  Lambda, ANF, ARC        symbolic execution
           |                       |
-    QBE or embedded C      proof obligations
+    QBE or embedded C      guarded obligations
                                   |
-                          automated or interactive provers
+                         Z3 and Lean replay
 ```
 
-The same source identities would connect diagnostics, typed holes, callers,
-semantic diffs and proof results. Existing [export summaries](../.okf/concepts/build-pipeline.md#persisted-export-summaries)
-can inform reviews of suspension and exception behavior. They are conservative
-optimization facts. A proof needs an explicit model of the operations it uses.
+[Semantic queries](semantic-tooling.md) use resolved paths and source
+locations. [Review](semantic-review.md) also uses conservative effect
+estimates from ANF. A missing estimate is unknown. Proofs use an explicit
+model of the supported operations in [Proof_ir](../lib/proof_ir.ml).
 
 ### 6.2 Specify and check a property
 
@@ -201,37 +199,34 @@ precondition, `low + (high - low) / 2` avoids the overflowing sum. The
 second postcondition specifies rounding and rules out always returning
 `low`.
 
-Start with pure functions, algebraic data types, pattern matching and
-machine integers. Model the target's width, wraparound and exceptional
-operations explicitly. The [bounds example](../.okf/concepts/roadmap.md#from-a-code-change-to-a-proof)
-shows why target selection matters. Evaluate [Why3](https://why3.org/) for
-generating verification conditions and invoking SMT solvers. Keep the
-verification intermediate representation (IR) independent of the solver.
-The proof backend remains open.
+[Verification](verification.md) lowers a pure subset of typed functions to
+guarded verification conditions. Implementation arithmetic wraps at 63 or
+31 bits. Contract arithmetic generates additional overflow checks. Array
+reads, division and option access generate safety obligations where the
+operation executes. The solver backend uses SMT-LIB with bit-vectors and
+arrays. The verifier reports a failing input, timeout or unsupported
+operation separately from a successful check.
 
 ### 6.3 Review and reuse proof results
 
-Associate each obligation with its source, property, assumptions and target.
-Show concrete counterexamples where available. A timeout leaves an open
-obligation. Mark unsupported constructs explicitly. Report runtime assertion
-results separately from proofs.
-
-A developer or agent can supply a loop invariant, lemma or interactive proof
-for an open obligation. Reuse results only when the relevant code, contracts,
-dependency assumptions, target semantics and verification tools still match.
-Show contract edits and new assumptions alongside the implementation diff so
-a reviewer can spot a weakened guarantee.
+Use `ocpkg diff HEAD` to review the public declaration and canonical
+contract alongside inferred effects and caller impact. Local assertions
+can supply lemmas and inductive invariants. The [solver](proof-solver.md)
+keys successful checks by the formula and executable fingerprints. Its
+exports support both interactive SMT sessions and editable Lean theorems.
 
 ### 6.4 Extend verification into the compiler
 
-A source proof depends on the translation to logic and on the compiler,
-runtime and foreign code honoring the modeled semantics. Start checking that
-boundary with individual transformations. For example, when
-[Bounds.remove_redundant_checks](../lib/bounds.ml) removes a check, establish
-that no reachable access lost an out-of-bounds exception. Later work includes
-constant folding, ARC ownership and reuse, cleanup on exceptions and fiber
-abandonment, and the foreign function boundary. Each proof should identify
-the remaining trusted components.
+[Bounds-check elimination](verified-compilation.md) uses replayable numerical
+certificates. A [Lean model](../proofs/Bounds.lean) proves preservation of
+values and exceptional outcomes for a pure fragment. A separate interpreter
+checks [integer constant folds](sccp-validation.md) when enabled.
+[ARC preservation checks](ownership-proofs.md) model transfers, reuse,
+exception cleanup, fiber disposal and native calls.
+
+Source proofs still trust their translation, compiler and runtime. The
+models describe selected rules. Connecting every concrete implementation
+step to these models and proving backend correctness remain open.
 
 ## 7. Key Risks & Mitigations
 
