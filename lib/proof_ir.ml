@@ -196,3 +196,11 @@ let finish t result =
   List.iter (fun (c : clause) ->
     check t c.loc "ensures" t.guard (scalar c.loc Bool (clause t c))) t.spec.ensures;
   List.rev t.checks
+
+let arbitrary_int t label = input t label Int
+
+let prove t loc kind guard condition =
+  check t loc kind guard (scalar loc Bool condition)
+
+let restrict t condition truth =
+  t.guard <- branch t t.guard condition truth

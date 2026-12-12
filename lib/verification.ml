@@ -92,6 +92,68 @@ and match_cases t env guard subject = function
         let selected = evaluate t bindings (IR.branch t guard test true) case.c_rhs in
         IR.merge t loc test selected (match_cases t env (IR.branch t guard test false) subject rest)
 
+(* A local tail-recursive loop has a single entry, a test, a recursive
+   edge and an exit. Prove the assertion once at entry and independently
+   for arbitrary inductive states. Strict signed growth of the first
+   parameter in a finite domain precludes an infinite sequence of calls. *)
+let loop t outer binding initial =
+  let id = match binding.vb_pat.pat_desc with
+    | Tpat_var (id, _, _) -> id
+    | _ -> reject binding.vb_loc "expected a loop name" in
+  let params, invariant, test, step, exit = match binding.vb_expr.exp_desc with
+    | Texp_function (params, Tfunction_body {exp_desc=Texp_sequence
+        ({exp_desc=Texp_assert (invariant, _); _},
+         {exp_desc=Texp_ifthenelse (test, step, Some exit); _}); _}) ->
+        params, invariant, test, step, exit
+    | _ -> reject binding.vb_loc "expected a loop invariant followed by if ... then loop ... else ..." in
+  let variables = List.map (fun param ->
+    match param.fp_arg_label, param.fp_kind with
+    | Nolabel, Tparam_pat ({pat_desc=Tpat_var (_, name, _); _} as pat)
+      when has_sort pat.pat_type Int -> pat, name.txt
+    | _ -> reject param.fp_loc "expected integer loop variables") params in
+  let bind_all values =
+    List.fold_left2 (fun env (pat, _) v -> bind env pat v) outer variables values in
+  let call env guard expr =
+    match expr.exp_desc with
+    | Texp_apply ({exp_desc=Texp_ident (Path.Pident f, _, _); _}, args)
+      when Ident.same id f && List.length args = List.length variables ->
+        List.map (function
+          | Asttypes.Nolabel, Arg arg -> evaluate t env guard arg
+          | _ -> reject expr.exp_loc "expected a full loop application") args
+    | _ -> reject expr.exp_loc "expected a direct tail call to the loop" in
+  let entry = IR.path t in
+  let start = call outer entry initial in
+  IR.prove t invariant.exp_loc "invariant initial" entry
+    (evaluate t (bind_all start) entry invariant);
+  let arbitrary = List.mapi (fun i (_, name) ->
+    IR.arbitrary_int t (Printf.sprintf "loop.%d.%s" i name)) variables in
+  let env = bind_all arbitrary in
+  let inv = evaluate t env entry invariant in
+  IR.restrict t inv true;
+  let condition = evaluate t env (IR.path t) test in
+  let taken = IR.branch t (IR.path t) condition true in
+  let next = call env taken step in
+  IR.prove t invariant.exp_loc "invariant step" taken
+    (evaluate t (bind_all next) taken invariant);
+  IR.prove t step.exp_loc "progress" taken
+    (IR.primitive t step.exp_loc taken "%lessthan" [List.hd arbitrary; List.hd next]);
+  IR.restrict t condition false;
+  evaluate t env (IR.path t) exit
+
+let rec body_value t env e =
+  let guard = IR.path t in
+  match e.exp_desc with
+  | Texp_sequence ({exp_desc=Texp_assert (lemma, _); _}, rest) ->
+      let claim = evaluate t env guard lemma in
+      IR.prove t lemma.exp_loc "lemma" guard claim;
+      IR.restrict t claim true;
+      body_value t env rest
+  | Texp_let (Nonrecursive, [binding], body) ->
+      let value = evaluate t env guard binding.vb_expr in
+      body_value t (bind env binding.vb_pat value) body
+  | Texp_let (Recursive, [binding], initial) -> loop t env binding initial
+  | _ -> evaluate t env guard e
+
 let lower bits (spec : Contracts.t) impl =
   let exported = List.find_map (function
     | Types.Sig_value (id, _, Exported) when Ident.name id = spec.name -> Some id
@@ -114,7 +176,7 @@ let lower bits (spec : Contracts.t) impl =
         | _ -> reject param.fp_loc "parameter type or pattern outside verification fragment")
           Ident.Map.empty params (List.combine spec.args (IR.arguments t)) in
       if not (has_sort body.exp_type spec.returns) then reject body.exp_loc "result type mismatch";
-      let checks = IR.finish t (evaluate t env (IR.path t) body) in
+      let checks = IR.finish t (body_value t env body) in
       if checks = [] then reject body.exp_loc "contract generates no obligations";
       checks
   | _ -> reject spec.loc "expected a direct nonrecursive function binding"

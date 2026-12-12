@@ -22,3 +22,8 @@ val bool : bool -> value
 val integer : t -> Location.t -> int -> value
 val primitive : t -> Location.t -> value -> string -> value list -> value
 val finish : t -> value -> obligation list
+
+(** Local induction variables are independent of the initial call. *)
+val arbitrary_int : t -> string -> value
+val prove : t -> Location.t -> string -> value -> value -> unit
+val restrict : t -> value -> bool -> unit

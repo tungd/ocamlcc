@@ -68,3 +68,26 @@ with tempfile.TemporaryDirectory(prefix="ocpkg-prove-") as tmp:
     prove()
     impl.write_text("let resolve x = match x with Some n -> n | None -> 1\n")
     assert any(o["inputs"].get("x.is_some") == "false" for o in prove(fails=True))
+    spec.write_text("""val count : int -> int
+(*@ r = count n requires n >= 0 ensures r = n *)
+""")
+    count = """let count n =
+  assert (n >= 0);
+  let rec loop i sum =
+    assert (i >= 0 && i <= n && sum = i);
+    if i < n then loop (i + 1) (sum + 1) else sum
+  in loop 0 0
+"""
+    impl.write_text(count)
+    proved = prove("--target", "embedded")
+    assert {"lemma", "invariant initial", "invariant step", "progress", "ensures"} <= {
+        o["kind"] for o in proved}, proved
+    for before, after, failure in [
+            ("sum + 1", "sum + 2", "invariant step"),
+            ("loop 0 0", "loop 0 1", "invariant initial"),
+            ("loop (i + 1) (sum + 1)", "loop i sum", "progress"),
+            ("assert (n >= 0)", "assert (n > 0)", "lemma")]:
+        impl.write_text(count.replace(before, after))
+        findings = prove(fails=True)
+        assert any(o["kind"] == failure and o["status"] == "counterexample"
+                   for o in findings), findings
