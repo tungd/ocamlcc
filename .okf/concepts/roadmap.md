@@ -1,16 +1,22 @@
 ---
 type: Concept
 title: Roadmap
-description: Development phases, deliverables, and key risks with mitigations.
-tags: [planning, roadmap, risks]
+description: Eight priorities for OCamlCC, from compiler feedback to formal verification, and the current compiler and runtime milestones.
+tags: [roadmap, tooling, formal-verification, runtime]
 status: stable
 generated:
-  by: antigravity/1
-  at: 2026-12-02T08:06:00Z
+  by: codex/1
+  at: 2026-12-12T16:57:28Z
 sources:
   - id: design-doc
-    resource: ../docs/design.md
-    title: OCaml-QBE design document
+    resource: ../../docs/design.md
+    title: OCamlCC design and proposed verification architecture
+  - id: bounds-test
+    resource: ../../test/bounds_test.ml
+    title: Native and embedded bounds-check regression cases
+  - id: pipeline
+    resource: ../../lib/pipeline.ml
+    title: Target integer widths in the shared frontend
   - id: nrf52840-spec
     resource: https://docs.nordicsemi.com/r/bundle/ps_nrf52840/page/keyfeatures_html5.html
     title: Nordic nRF52840 product specification
@@ -18,53 +24,123 @@ sources:
     resource: https://www.raspberrypi.com/products/rp2040/specifications/
     title: Raspberry Pi RP2040 specifications
   - id: cortex-m-probe
-    resource: ../tests/embedded_prototype/README.md
+    resource: ../../tests/embedded_prototype/README.md
     title: Cortex-M library prototype and reproduction commands
 ---
 
-# Phases
+# Development priorities
 
-Estimates assume solo development (~5–6 months total)[^design-doc].
+OCamlCC aims to make it practical to check that an implementation meets a
+specification, whether a developer or an AI agent wrote it. Start with ordinary
+OCaml. Add contracts where a property matters, then use proof tools when
+tests alone cannot cover the input space.
 
-| Phase | Duration | Deliverables | Status |
-|-------|----------|--------------|--------|
-| 1. Lambda → QBE MVP | 4–6 weeks | Lambda IR via compiler-libs; ANF & closure conversion; QBE SSA with self-tail-call loops; native desktop binaries. | **done** |
-| 2. Perceus ARC & allocator | 5–7 weeks | Freestanding slab allocator; dup/drop/reuse pass; zero-leak error-return exceptions; Weak.t support. | **done** (`arc_test`, `exn`, `weak_cycle`) |
-| 3. Wren fibers & I/O poller | 3–4 weeks | Fiber struct, shadow-stack lowering, deterministic fiber-drop cleanup, kqueue/epoll driver. | **done** (`fiber_test`, `fiber_io`) |
-| 4. Mobile & cross-build CLI | 3–4 weeks | Single-binary driver (`occ build --target ...`), C99 bindings, native library packaging, and cross-target QBE/toolchain orchestration. | Driver, C bindings, and in-process embedded QBE implemented (`--qbe` remains an override). Full mobile workflow remains open. |
-| 5. Core stdlib port | 3–4 weeks | Multi-module linking + ARC-native Option, Result, List, Array, Bytes, String, Buffer, Hashtbl, Printf, Weak, Fiber, Stdlib. | **done** (`mod_main`, `stdlib_test`) |
+These priorities describe planned work in order. The first three share
+infrastructure with verification, so design source locations, symbol identities
+and incremental dependency tracking with proof diagnostics in mind.[^design-doc]
+
+| Priority | Work | What a developer should be able to do |
+| --- | --- | --- |
+| 1 | Compiler feedback | Check a workspace without linking, see missing match cases, get source-level backtraces, and consume structured diagnostics in tools. |
+| 2 | Semantic tooling | Query public signatures, definitions, references and documentation. At a typed hole, see the expected type, available values and candidate expressions. |
+| 3 | Semantic review | Compare public APIs across revisions, find affected callers and tests, and see which functions may now raise or suspend. Distinguish inferred behavior from unknowns. |
+| 4 | Application platform | Format, build, run and test a project in a short edit loop. Use structured concurrency, HTTP and database libraries with the same toolchain. |
+| 5 | Formal specifications | Add optional contracts to module interfaces, run executable assertions, and review changes to contracts separately from implementation changes. |
+| 6 | Automated verification | Generate proof obligations from typed code, check target-specific arithmetic and bounds with SMT solvers, and inspect counterexamples at the source. |
+| 7 | Proof engineering | Supply invariants and lemmas, reuse unaffected proofs across edits, and take unresolved obligations into an interactive prover. |
+| 8 | Verified compilation | Check individual compiler transformations, then formalize the language fragment, ARC ownership rules and runtime behavior those checks rely on. |
+
+Model integrations, schema derivation and validation, and application-specific
+effect abstractions belong in libraries. The compiler supplies general tools
+that work independently of the editor, coding agent or model.
+
+## From a code change to a proof
+
+Consider this guard from the embedded bounds regression, written with ordinary
+array syntax.[^bounds-test]
+
+```ocaml
+let edge a i =
+  if i >= 0 && i <= 1073741823 && i + 1 < Array.length a
+  then a.(i + 1)
+  else 0
+```
+
+The property is that the index is in bounds whenever the guard succeeds.
+With 63-bit signed integers, the upper limit on `i` prevents overflow.
+With 31-bit signed integers, `i = 1073741823` and a one-element array make
+`i + 1` wrap to `-1073741824`. The last comparison succeeds and the index
+is negative.[^pipeline]
+
+Today the [bounds optimization](compiler-pipeline.md#bounds-checks) keeps
+the embedded check for this case. The proposed verifier would show the
+counterexample to the programmer. A repair can keep the explicit limit
+on `i` and replace the last comparison with `i < Array.length a - 1` before
+adding one. The reviewer could then see that the implementation changed
+while the property stayed intact.
+
+The contract also matters. A change that replaces the guard with `false`
+would satisfy index safety while returning zero for every input. A caller
+that depends on reading the next element needs a postcondition specifying
+the result. Review should surface changes to those guarantees and to the
+assumptions a proof uses.
+
+## What a proof covers
+
+- **Application code.** Report the property, target and assumptions alongside
+  each result. Keep runtime tests, proved obligations, counterexamples and
+  unresolved or unsupported cases distinct.
+- **Compiler transformations.** Start with translation validation, checking
+  that a particular optimization preserves behavior. A candidate is comparing
+  checked and unchecked accesses, including their exceptional paths.
+- **Compiler and runtime foundations.** Extend the argument to ownership
+  transfer, block reuse, exception cleanup, suspended fibers and native calls.
+  A source proof initially trusts the compiler, runtime and foreign contracts.
+
+# Original compiler milestones
+
+Older documents use phase numbers for the initial implementation. The table
+records those milestones separately from the development priorities above.
+
+| Original phase | Current implementation |
+| --- | --- |
+| 1. Lambda to QBE | [Frontend, ANF, closures and native code generation](compiler-pipeline.md) |
+| 2. ARC and allocator | [Perceus reuse, weak references and cycle collection](perceus-arc.md) |
+| 3. Fibers and I/O | [Stackful coroutines, cooperative scheduling and descriptor waits](wren-fibers.md) |
+| 4. Mobile and cross builds | [Embedded QBE, C bindings, Linux cross builds](build-pipeline.md) and iOS XCFrameworks. Full mobile packaging remains open. |
+| 5. Core standard library | [Pinned upstream sources, ARC overlays and compatibility tests](stdlib-compatibility.md) |
 
 # Compiler and runtime work
 
 1. Eligible wide native tail calls on ARM64 and AMD64 SysV or Apple now
-   reuse their incoming stack slots. [Tail calls](/concepts/tail-calls.md)
+   reuse their incoming stack slots. [Tail calls](tail-calls.md)
 2. Linux and macOS use the normal OS-backed runtime by default. The Linux
    archive probe exercises host-provided startup and platform services for
-   the planned embedded profile. [Runtime profiles](/concepts/platform-abstraction-layer.md#runtime-profiles)
+   the planned embedded profile. [Runtime profiles](platform-abstraction-layer.md#runtime-profiles)
 3. ARC now reserves its cycle trial table from the number of buffered roots.
    Collection and finalizer latency in hosted applications remains open.
-   [Trial table sizing](/concepts/perceus-arc.md#trial-table-sizing)
+   [Trial table sizing](perceus-arc.md#trial-table-sizing)
 4. QBE is now embedded in-process inside `occ` (`libqbe.a` + `Qbe_embed`),
    so a standalone `occ` binary compiles `.ml` directly to target assembly
    without an external `qbe` subprocess (`--qbe <path>` remains an override).
    A cross-build still needs a target assembler, linker, and the target
    runtime and system libraries.
-   [Build pipeline](/concepts/build-pipeline.md)
+   [Build pipeline](build-pipeline.md)
 
 Keep automatic ARC and QBE, with Bigarray as the opt-in path for contiguous
 data and reusable native buffers on ARM64 and AMD64 Linux and macOS. The
-[memory-view implementation brief](/concepts/memory-views.md) records the
+[memory-view implementation brief](memory-views.md) records the
 ownership contracts, compiler work, FFI changes, and behavioral checks.
 
 # Embedded targets
 
 The primary firmware targets are the Nordic nRF52840 (Cortex-M4 with
 FPU)[^nrf52840-spec] and Raspberry Pi RP2040 (Cortex-M0+).[^rp2040-spec]
-Both need 32-bit Arm code generation. The current QBE backends target
-64-bit architectures, and the runtime port needs a value layout and an
-allocator suited to these boards.
+The embedded backend emits C for the board SDK to compile for 32-bit
+Arm. It uses 31-bit tagged integers and an arena allocator. The QBE path
+targets 64-bit architectures.
 
-The 64-bit Linux archive exercises the [embedded library interface](/concepts/platform-abstraction-layer.md#runtime-profiles)
+The 64-bit Linux archive exercises the [embedded library interface](platform-abstraction-layer.md#runtime-profiles)
 with host-owned startup and platform services. The shared runtime keeps
 its existing ARC ownership model.
 
@@ -95,7 +171,7 @@ The port still needs general block layouts and the rest of the runtime.
 ## Stateful embedded library
 
 `occ compile-embedded` emits C and an optional header through the shared
-[compiler pipeline](/concepts/compiler-pipeline.md#embedded-c-emission).
+[compiler pipeline](compiler-pipeline.md#embedded-c-emission).
 The toolchain distribution includes the embedded runtime sources. SDK builds
 create the firmware and archive. The sensor fixture's C API creates an opaque
 handle, replaces its owned OCaml state on each sample, and releases it at
@@ -118,17 +194,19 @@ continue to own startup and I/O.
 The installed toolchain built and ran the host fixture using its packaged
 embedded runtime sources. The host fixture also passed AddressSanitizer and
 UndefinedBehaviorSanitizer checks. The self-hosted Stage 2 compiler passed
-the same fixture. [Bootstrap verification](/concepts/self-hosting.md#embedded-c-verification)
+the same fixture. [Bootstrap verification](self-hosting.md#embedded-c-verification)
 
 # Key risks
 
 | Risk | Mitigation |
 |------|------------|
-| Stack growth across wide tail calls | Self and intra-SCC backedges use phis at any arity. ARM64 and AMD64 SysV or Apple tail calls can reuse incoming stack slots. Calls requiring a larger area still use the ordinary ABI. [Tail calls](/concepts/tail-calls.md) |
+| Stack growth across wide tail calls | Self and intra-SCC backedges use phis at any arity. ARM64 and AMD64 SysV or Apple tail calls can reuse incoming stack slots. Calls requiring a larger area still use the ordinary ABI. [Tail calls](tail-calls.md) |
 | Hidden reference cycles leak under pure ARC | `Weak.t` in stdlib; warnings on cyclic `let rec`; opt-in trial-deletion collector. |
 | Shadow-stack overhead on deep call chains | Static yield-effect inference — only potentially-suspending functions spill to the shadow stack. |
 
-[^design-doc]: Phases, durations, and risk table mirror `docs/design.md` §6–§7.
+[^design-doc]: `docs/design.md` §6 describes the proposed verification architecture.
+[^bounds-test]: `test/bounds_test.ml` contains the `edge` and `plus_one` regression cases.
+[^pipeline]: `lib/pipeline.ml` selects 63-bit integers by default and 31 bits for embedded C.
 [^nrf52840-spec]: Nordic's product specification lists the processor and FPU.
 [^rp2040-spec]: Raspberry Pi's product specification lists the processor.
 [^cortex-m-probe]: The fixture README documents the SDK apps, simulator runners, and reproduction commands.

@@ -2,14 +2,13 @@
 okf_version: "0.2"
 ---
 
-# ocamlcc — Knowledge Bundle
+# OCamlCC knowledge bundle
 
-Living knowledge for the ocamlcc project: an AOT compiler backend for OCaml
-targeting vendored [QBE](/concepts/vendored-qbe.md), paired with a
-Perceus-ARC runtime, platform hooks, and Wren-style stackful fibers.
-
-Start with the canonical design document at `../docs/design.md`, then follow
-links into the concepts below.
+Start with the [roadmap](concepts/roadmap.md) for the eight development
+priorities, from compiler feedback and semantic review to optional formal
+verification. The repository
+design document at `docs/design.md` describes the native toolchain and the
+proposed verification architecture.
 
 ## Concepts
 
@@ -28,10 +27,8 @@ links into the concepts below.
 | [/concepts/arc-finalizers.md](/concepts/arc-finalizers.md) | draft | Finalizer ownership, resurrection and cycle collection. |
 | [/concepts/wren-fibers.md](/concepts/wren-fibers.md) | stable | Stackful fibers, shadow stack, and async poller (Phase 3). |
 | [/concepts/platform-abstraction-layer.md](/concepts/platform-abstraction-layer.md) | stable | Platform hooks, runtime profiles, and the Linux archive probe. |
-| [/concepts/roadmap.md](/concepts/roadmap.md) | stable | Design goals, compiler and runtime progress, and remaining work. |
-
+| [/concepts/roadmap.md](/concepts/roadmap.md) | stable | Development priorities, verification examples and original compiler milestones. |
 | [/concepts/stdlib-compatibility.md](/concepts/stdlib-compatibility.md) | stable | Upstream stdlib overlays and native test execution. |
-
 | [/concepts/package-catalog.md](/concepts/package-catalog.md) | draft | Locked package recipes, verified vendoring, incremental builds, and standalone bundles. |
 | [/concepts/self-hosting.md](/concepts/self-hosting.md) | draft | Stage 0 through Stage 3 self-hosting, fixed-point verification, and reusable Stage 2 outputs. |
 

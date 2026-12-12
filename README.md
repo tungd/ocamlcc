@@ -1,44 +1,64 @@
-# ocamlcc — OCaml to QBE with an ARC runtime
+# OCamlCC
 
-An alternative ahead-of-time (AOT) compiler backend and ARC runtime
-for OCaml. It reuses the official OCaml frontend (compiler-libs) and replaces
-the tracing GC / multicore domain runtime with:
+OCamlCC is a native OCaml toolchain for building applications and libraries.
+Write ordinary `.ml` and `.mli` files, use `ocpkg` to lock dependencies and run
+tests, and compile with `occ` to a native executable or a library with a C API.
 
-- **Perceus-style Automatic Reference Counting (ARC)** — deterministic
-  reclamation, in-place constructor reuse, zero stop-the-world pauses.
-- **Wren-style stackful fibers** — a single cooperative scheduler with
-  deterministic ARC cleanup for abandoned fibers.
-- **QBE** as the code generator (vendored at `vendor/qbe`), driven by a
-  single compiler executable, `occ`.
-- A **platform abstraction layer** (`runtime/pal.h`) for memory, timing,
-  I/O, and other target services.
+Our long-term goal is to make **formal verification part of everyday OCaml
+development**. A developer should be able to specify a property in a module
+interface, ask a coding agent to implement it, and check the result independently.
+A reviewer should see when a change weakens the specification, even if the
+function's type stays the same.
 
-See [.okf/](.okf/index.md) for the living knowledge bundle, including the
-full design and roadmap.
+[Quick start](#quick-start) · [Roadmap](.okf/concepts/roadmap.md) ·
+[Design](docs/design.md) · [Package guide](packages/README.md)
 
-## Status
+## Quick start
 
-Phases 1–5 are complete. `ninja test` runs the compiler, runtime, and
-package-manager suites.
+With the [toolchain bundle](#toolchain-bundle) on your `PATH`, create a
+directory for the project. `ocpkg init` writes to the current directory.
 
-`ocamlcc` compiles multi-module OCaml programs (`.mli` interfaces and `.ml`
-implementations) to native binaries, shared/static libraries, and iOS
-`.xcframework`s via a single CLI driver (`occ build --target <t>`) backed
-by vendored QBE 1.3 with Perceus-style Automatic Reference Counting, a
-freestanding 12-class slab allocator (returning empty 64 KB slabs to
-`pal_page_free`) + opt-in trial-deletion cycle collector
-(`ocamlcc_arc_collect` in `runtime/cycle.c`, synchronized with FFI mutator
-gates), `.mli -> .h` C99 header & FFI shim generation (`occ bindgen`,
-surfacing OCaml exceptions via `ocamlcc_error_t *`), Wren-style stackful
-fibers + cooperative `kqueue`/`epoll` async I/O poller with yield-effect
-shadow-stack lowering (`runtime/fiber.c`, `runtime/pal_ctx.S`, `Stdlib.Fiber`),
-error-return exceptions (`try ... with`), `Weak.t`, unboxed `float`/`float
-array` and boxed `Int32`/`Int64`/`Nativeint`, compiler warnings on cyclic
-non-pure mutual `let rec` closures, and an ARC-native core standard library
-built from the pinned upstream OCaml stdlib, the ARC overlay, and `Stdlib.Fiber`.
-`runtime/primitives.c` implements the native stdlib calls. `runtime/builtins.c`
-handles formatted I/O, process commands, directory enumeration, synchronization
-object allocation, and OS entropy. Unsupported OCaml features include objects/methods (`Lsend`), ephemerons, backtraces, signal handlers, and `Marshal.Closures`.
+```sh
+mkdir my-app
+cd my-app
+ocpkg init my-app
+ocpkg run
+```
+
+The starter prints `Hello from OCaml!`. Edit `src/main.ml` and run it again.
+Commit `ocpkg.mod` and `ocpkg.lock` to share the dependency selection.
+
+## What works today
+
+- **Native builds.** `occ` uses the OCaml compiler-libs frontend and an embedded
+  QBE backend. Build executables, static or shared libraries, and iOS
+  XCFrameworks. Generate C headers and shims from supported `.mli` declarations
+  with `occ bindgen`. See the [build examples](#usage).
+- **Memory and concurrency.** Perceus-style automatic reference counting (ARC)
+  reuses uniquely owned blocks and supports opt-in cycle collection. Stackful
+  fibers support cooperative tasks, cancellation of waits, and nonblocking I/O
+  with kqueue or epoll. See [ARC](.okf/concepts/perceus-arc.md) and
+  [fibers](.okf/concepts/wren-fibers.md).
+- **Project tooling.** `ocpkg` vendors pinned sources, builds offline from the
+  vendor tree, runs tests, and prepares Merlin editor configuration. Native
+  [PPX drivers](.okf/concepts/native-ppx.md) run on the host during cross builds.
+
+OCamlCC has its own runtime. Backtraces and `Sys.signal` are stubs. Ephemerons
+and closure serialization are unsupported. The [compatibility notes](.okf/concepts/stdlib-compatibility.md)
+and [upstream test results](#upstream-standard-library) describe coverage.
+
+## Roadmap
+
+The next priorities are better compiler feedback, semantic navigation for
+editors and agents, review of API and behavior changes, and a smoother
+application development workflow.
+
+Formal verification is planned. We want to start with optional interface
+contracts and automatic checks that can explain failures with concrete inputs.
+For example, a reviewer should be able to ask whether a guarded array access
+is safe with both 63-bit native integers and 31-bit embedded integers.
+The [eight priorities](.okf/concepts/roadmap.md#development-priorities) cover
+that workflow, interactive proofs, and verification of the compiler itself.
 
 ## Build
 
@@ -47,7 +67,7 @@ libcurl development headers for `ocpkg`. Ninja compiles the host executables
 with `ocamlopt`. The default build supplies a prebuilt host stdlib archive in
 `build/stdlib`. Use `--stdlib-dir` to select a prebuilt pack explicitly.
 
-The whole project is driven by [ninja](https://ninja-build.org):
+[Ninja](https://ninja-build.org) builds the toolchain and runs the test suites.
 
 ```sh
 ninja            # QBE, ARC runtime, occ, ocpkg, stdlib and examples
@@ -73,7 +93,7 @@ cooperative scheduler, abandoned-fiber shadow-stack cleanup, fiber exceptions),
 and `stdlib_runtime` (Marshal malformed-input cleanup/cycles and Bigarray
 backing lifetime).
 
-The pipeline:
+### Build pipeline
 
 1. `vendor/qbe/*.c` → `build/qbe/qbe` (host target selected by
    `tools/gen-config.sh`)
@@ -100,8 +120,9 @@ The installer defaults to the latest release and `~/.local/occ`. Add the
 installation's `bin/` directory to `PATH`.
 [GitHub releases](https://github.com/tungd/ocamlcc/releases)
 
+From the [starter project](#quick-start), add a package and rebuild.
+
 ```sh
-ocpkg init my-app
 ocpkg add cmdliner
 ocpkg build
 ocpkg run
@@ -117,9 +138,9 @@ tree, so a newer snapshot can be installed independently of a project.
 
 The pinned OCaml 5.5.0 sources and `lib-*` tests live under
 `vendor/ocaml-stdlib/`; `stdlib/overlay/` provides ARC-specific replacements.
-The default archive builds 78 modules, including the ARC helpers and
-`Stdlib.Fiber`. The generated source bundle carries the same inputs for
-cross-compilation and source-only installations.
+The default archive includes the ARC helpers and `Stdlib.Fiber`. The generated
+source bundle carries the same inputs for cross-compilation and source-only
+installations.
 
 ```sh
 ninja -j1 stdlib_compat                 # run upstream tests and API regressions against the default archive
@@ -136,9 +157,12 @@ consult the report for individual failures and skips. It skips toplevel expect
 tests, C-stub tests, and unsupported ocamltest directives. Tests execute in
 copied working directories. Repository API regressions return nonzero on failure.
 
-On macOS arm64 with OCaml 5.5.0, 68 of 77 standalone upstream tests pass,
-nine fail, and 42 additional files are skipped. All 11 repository API fixtures
-pass on both stock OCaml and ocamlcc. ARC runs ordinary and last callbacks at
+In the [recorded macOS arm64 run](.okf/concepts/stdlib-compatibility.md#verified-coverage-2026-11-17-macos-arm64--ocaml-550)
+with OCaml 5.5.0, 68 of 77 standalone upstream tests passed, nine failed,
+and the runner skipped 42 additional files. The repository API fixtures can
+run against both stock OCaml and OCamlCC.
+
+ARC runs ordinary and last callbacks at
 explicit major collections and at function or loop polls once enough allocation
 has occurred. An ordinary callback can resurrect the original object. Last
 callbacks run after its weak slots clear.
@@ -195,10 +219,10 @@ and the embedded runtime sources with the board SDK. Installed toolchains
 carry those sources under `lib/occ/embedded/`.
 [RP2040 and nRF52840 fixtures](tests/embedded_prototype/README.md)
 
-## Package companion MVP
+## Packages
 
-[`ocpkg`](packages/README.md) vendors a curated, hash-pinned package closure,
-queries its metadata, and emits Ninja rules. Its first target builds
-`ocaml-crunch` 4.1.0 with ocamlcc from upstream sources plus an explicit Unix
-adapter. See the [design and plan](.okf/concepts/package-catalog.md) and
-[macOS arm64 compatibility evidence](packages/evidence/crunch-macos-arm64.json).
+Browse the [default snapshot](packages/snapshots/default.snap) or read the
+[package catalog design](.okf/concepts/package-catalog.md). The
+[Crunch integration](packages/README.md#crunch-410) shows how an upstream
+OCaml application builds with a small Unix adapter. Its [recorded results](packages/evidence/crunch-macos-arm64.json)
+cover macOS arm64.

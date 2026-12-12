@@ -1,48 +1,44 @@
-# OCaml-QBE (ARC & Fiber Runtime) — Project Design Document
+# OCamlCC design
 
 ## 1. Executive Summary
 
-OCaml-QBE is an alternative ahead-of-time (AOT) compiler backend and
-ARC runtime for OCaml built on top of QBE (v1.3+). By reusing OCaml's
-official frontend (compiler-libs) and replacing the tracing garbage collector
-and multicore domain runtime with Perceus-style Automatic Reference Counting
-(ARC) and Wren-style stackful coroutines, the project enables deterministic
-memory management, single-binary Go-style cross-compilation, and first-class
-native library packaging for mobile (iOS and Android) and desktop platforms.
+OCamlCC compiles OCaml applications and libraries to native code. The
+`occ` driver combines the official OCaml frontend, a Perceus-style ARC
+pass and QBE. The `ocpkg` tool manages project dependencies, builds,
+tests and editor configuration.
+
+The [roadmap](../.okf/concepts/roadmap.md#development-priorities) connects
+everyday development tools to optional formal verification. Sections 3–5
+describe the implementation. Section 6 proposes how developers and coding
+agents could use the same compiler information to inspect changes, specify
+behavior and check proofs.
 
 ## 2. Core Goals & Non-Goals
 
 ### Goals
 
-1. **Zero Tracing GC**: Deterministic memory reclamation via compile-time
-   Perceus reference counting with in-place constructor reuse and zero
-   stop-the-world pauses.
-2. **Single-Binary Cross-Compilation**: Embed QBE's multi-target code
-   generators (arm64_apple, arm64, amd64_sysv, rv64, plus QBE 1.3's PIC and
-   Windows ABI support) inside one compiler executable — eliminating
-   per-target opam switches.
-3. **Mobile-First Shared Libraries (KMP-Style)**: Emit clean static/dynamic
-   libraries (.xcframework on iOS/macOS, .so/.a on Android) paired with
-   auto-generated C headers (.h) for direct Swift and Kotlin/JNI interop
-   without tagged-pointer boxing overhead.
-4. **Lightweight Cooperative Concurrency**: Implement Wren-style stackful
-   fibers with deterministic ARC cleanup when suspended fibers are abandoned,
-   avoiding heavy external event loops like libuv.
-5. **Normal and Embedded Runtime Profiles**: Use the platform C runtime,
-   operating system services, and the OCaml Stdlib for normal Linux and macOS
-   programs and libraries. For embedded libraries and future firmware builds,
-   use the core ARC runtime behind platform hooks supplied by the host or board.
+1. **Keep ordinary OCaml useful on its own.** Reuse OCaml syntax, type
+   inference, modules and interfaces. Let projects adopt contracts one
+   module at a time.
+2. **Make changes reviewable.** Expose source locations, public signatures,
+   callers and inferred behavior to editors and command-line tools.
+3. **Check the intended behavior.** Make specifications, assumptions and
+   outstanding proof obligations visible independently of implementation
+   changes.
+4. **Build native applications and libraries.** Use ARC for memory management,
+   stackful fibers for cooperative tasks, and C bindings for native hosts.
+   Keep target SDKs and system libraries explicit in cross builds.
+5. **Support hosted and embedded execution.** Use OS services for Linux and
+   macOS. Let a board SDK supply startup and I/O for the embedded C subset.
 
 ### Non-Goals
 
-- The current toolchain targets 64-bit systems. MCU backends and 32-bit
-  value layouts are future work for the embedded profile.
-- Binary compatibility with legacy opam C-stubs: breaking away from
-  caml/mlvalues.h and GC root macros (CAMLparam/CAMLlocal) is intentional to
-  enable direct C ABI interop and unboxed value layouts.
-- OCaml 5 multicore domains / multi-shot effects: concurrency is modeled via
-  a single-scheduler cooperative fiber and explicit message/channel passing
-  rather than shared-heap parallel domains.
+- Model-specific syntax, provider integrations, schema derivation, validation
+  and application-specific effect libraries belong in the package ecosystem.
+- Binary compatibility with legacy opam C stubs that depend on the upstream
+  garbage collector and its root management macros.
+- OCaml 5 multicore domains and multi-shot continuations. The Fiber scheduler
+  runs cooperative tasks on the calling OS thread.
 
 ## 3. System Architecture
 
@@ -89,109 +85,151 @@ native library packaging for mobile (iOS and Android) and desktop platforms.
 - Link directly against compiler-libs.common and compiler-libs.bytecomp
   (Typemod, Translmod) to consume typed, pattern-match-compiled
   Lambda.lambda trees.
-- Retain full support for OCaml's type system, modules, functors,
-  polymorphic variants, and GADTs at zero frontend maintenance cost.
+- Use OCaml's type system, modules, functors,
+  polymorphic variants and GADTs during typechecking. Each backend
+  supports a subset of the resulting Lambda operations.
 
 ### 4.2 Value Representation & Perceus ARC
 
-- **Immediate vs. Heap Values**: tag the least-significant bit
-  (`val & 1 == 1`) for unboxed 63-bit integers, booleans, and constant
-  constructors; even pointers (`val & 1 == 0`) point to heap-allocated ARC
-  objects.
-- **Object Header (16 bytes)**:
+The following layout applies to the hosted QBE path. The
+[embedded C backend](../.okf/concepts/compiler-pipeline.md#embedded-c-emission)
+uses 31-bit integers and a separate runtime.
 
-```c
-typedef struct {
-    uint32_t refcount;   // Atomic or non-atomic RC (0xFFFFFFFF = immortal/static)
-    uint16_t tag;        // Constructor tag or object kind (Closure, String, Array, Fiber)
-    uint16_t scan_fields;// Number of pointer fields to recursively dec_ref on drop
-    uint32_t byte_size;  // Total allocation size for slab allocator & Perceus reuse
-    uint32_t reserved;
-} ArcHeader;
-```
+The low bit distinguishes immediate values from pointers. An odd word
+encodes an integer, boolean or constant constructor. A heap object has a
+16-byte [ARC header](../runtime/arc.h) that records its reference count,
+tag, scan metadata, size and runtime bookkeeping.
 
-- **Perceus Static Reuse Analysis**: during ANF lowering, static liveness
-  analysis inserts `arc_dup` on shared variables and `arc_drop` immediately
-  after last use. When a constructor is dropped right before allocating a new
-  constructor of matching byte_size, the compiler emits a reuse token,
-  mutating the dead block in-place instead of calling the allocator.
-- **Cycle Safety**: mutable structures (ref, mutable record fields, Array,
-  Hashtbl) are statically flagged; cycles are broken explicitly via Weak.t
-  references or an optional lightweight trial-deletion cycle collector
-  invoked on explicit threshold triggers.
+The [ARC pass](../.okf/concepts/perceus-arc.md#middle-end-arc-pass) inserts
+retains and releases using liveness information. A uniquely owned block can
+supply storage for a new constructor when its layout permits reuse. Programs
+can break reference cycles with `Weak.t` or opt into trial-deletion collection.
 
-### 4.3 Zero-Leak Exception Handling
+### 4.3 Exception Handling
 
-- Rather than setjmp/longjmp stack unwinding (which bypasses arc_drop calls
-  on intermediate frames), OCaml `raise` and `try ... with` compile into an
-  implicit error return channel (a thread/fiber-local error slot checked at
-  call sites).
-- When an exception is raised, functions execute their normal epilogue
-  arc_drop sequence while propagating the error upward — guaranteeing zero
-  reference leaks on exceptional paths.
+The compiler lowers `raise` and `try ... with` to an implicit error return
+channel. Callers check the exception slot after calls that may raise. The ARC
+pass inserts releases on exceptional paths as well as normal returns. A future
+proof of this transformation must account for both paths.
 
 ### 4.4 Wren-Style Stackful Coroutines
 
 - Each Fiber is a standard ARC-managed heap object owning a contiguous shadow
   value stack (storing live heap pointers across suspension points) and a
   caller link for asymmetric yield and symmetric transfer.
-- **Suspension & Cleanup**: only functions statically reachable from
-  Fiber.yield push/pop live ARC references on the fiber's shadow stack; pure
-  functions run at full native register speed. If a suspended fiber's
-  refcount reaches zero, its destructor walks active shadow-stack slots from
-  sp down to base and invokes arc_drop on each live reference before freeing
-  the stack buffer.
-- **Pluggable Event Poller**: non-blocking I/O suspends the active fiber and
-  registers file descriptors/timers with native OS primitives (kqueue/GCD on
-  iOS/macOS, epoll/ALooper on Android/Linux).
+- **Suspension and cleanup.** Calls that may suspend need shadow roots for
+  live values. When the runtime destroys an abandoned fiber, it releases
+  the values held in those slots before freeing the stack.
+- **Event polling.** The scheduler waits for descriptor readiness with
+  kqueue on macOS and epoll on Linux.
 
 ### 4.5 Platform Abstraction Layer (pal.h)
 
-The C runtime isolates page allocation, poller operations, and context
-switching behind the PAL hooks. Native stdlib primitives call libc, libm, and
-pthreads directly for simple operations, and share the PAL descriptor calls
-with fibers. The runtime depends on these platform services.
+The [platform abstraction layer](../runtime/pal.h) provides page allocation,
+monotonic time, event polling, context switching and descriptor operations.
+Hosted standard library primitives also call libc, libm and pthreads directly.
+The [runtime profiles](../.okf/concepts/platform-abstraction-layer.md#runtime-profiles)
+describe which services the host provides.
 
-1. `pal_page_alloc` / `pal_page_free` / `pal_page_protect_none` (mmap/munmap/mprotect on POSIX; libSystem / Bionic on mobile)
-2. `pal_abort` (`abort()` / `__builtin_trap()`)
-3. `pal_monotonic_ns` (`clock_gettime`)
-4. `pal_poller_*` / `pal_poll_wait` (`epoll` / `kqueue`)
-5. `pal_memcpy` / `pal_memset`
-6. Minimal `libm` subset for floating-point intrinsics
-
-Public object sends use OCaml method tables and ordinary ARC closure application. The minimal `CamlinternalOO` overlay supports instance-variable-only construction.
-
-Unsupported OCaml language/runtime features (rejected or stubbed) include private self dispatch, full class construction, ephemerons, stack backtraces, OS signal handlers, and `Marshal.Closures`.
+The [compatibility notes](../.okf/concepts/stdlib-compatibility.md)
+describe public method dispatch, effect handlers and the limits of the
+runtime. Exception backtraces and `Sys.signal` currently use stubs.
 
 ## 5. Cross-Compilation & Mobile FFI Workflow
 
-A single CLI command drives target codegen and packaging:
+`occ bindgen` reads a typed interface and generates a C header and shim
+for supported exports. The driver can package iOS device and simulator
+libraries with the Xcode SDKs. Linux cross builds need a target toolchain
+and, for system dependencies, the corresponding libraries and headers.
 
-```sh
-# Build iOS Universal XCFramework (arm64 device + arm64/x86_64 simulator)
-ocaml-qbe build --target ios-xcframework src/core.mli src/core.ml -o build/Core.xcframework
+See the [driver examples](../README.md#usage) and
+[Linux cross builds](../.okf/concepts/build-pipeline.md#linux-cross-builds).
+The driver recognizes `android-arm64` and `android-x86_64` for NDK builds.
+Android application packaging remains separate.
 
-# Build Android JNI Shared Libraries (arm64-v8a + x86_64)
-ocaml-qbe build --target android-aar src/core.mli src/core.ml -o build/core.aar
+## 6. Proposed verification architecture
 
-# Build an OS-backed Linux executable
-occ build --target linux-amd64 src/main.ml -o build/app
+The [roadmap](../.okf/concepts/roadmap.md#development-priorities) sets the
+order of work. The design below is a proposal. Ordinary builds would continue
+to work without a prover.
+
+### 6.1 Share the typed program
+
+[Frontend.compile_unit](../lib/frontend.ml) currently typechecks a module
+and lowers it to Lambda. Before lowering, capture the resolved names, types,
+source spans and dependencies that tools need. Keep compact records per unit
+so the compiler can release each typed tree. Use the same locked dependencies
+and PPX expansion as the build.
+
+```text
+OCaml source and optional interface contracts
+                  |
+          OCaml Typedtree
+            /             \
+  Lambda, ANF, ARC        proposed verification IR
+          |                       |
+    QBE or embedded C      proof obligations
+                                  |
+                          automated or interactive provers
 ```
 
-- **Header Generation**: top-level values exported in .mli files
-  automatically emit a clean C99 header (core.h) plus arc_retain / arc_release
-  entry points, enabling direct consumption via Xcode Clang module maps
-  (Swift) and JNI / KMP cinterop (Kotlin).
+The same source identities would connect diagnostics, typed holes, callers,
+semantic diffs and proof results. Existing [export summaries](../.okf/concepts/build-pipeline.md#persisted-export-summaries)
+can inform reviews of suspension and exception behavior. They are conservative
+optimization facts. A proof needs an explicit model of the operations it uses.
 
-## 6. Development Roadmap & Estimates (~5–6 Months Solo)
+### 6.2 Specify and check a property
 
-| Phase | Duration | Key Deliverables |
-|-------|----------|------------------|
-| 1. Lambda → QBE MVP | 4–6 weeks | Extract Lambda IR via compiler-libs; ANF & closure conversion; QBE SSA emission with self-tail-call loops; native desktop binaries (leaking memory). |
-| 2. Perceus ARC & Allocator | 5–7 weeks | Freestanding C slab allocator; Perceus dup/drop/reuse pass; zero-leak error-return exceptions; Weak.t cycle support. |
-| 3. Wren Fibers & I/O Poller | 3–4 weeks | Fiber struct, shadow-stack lowering for yielding functions, deterministic fiber-drop cleanup, and kqueue/epoll async driver. |
-| 4. Mobile & Cross-Build CLI | 3–4 weeks | Embedded QBE 1.3 multi-target driver (arm64_apple, arm64, amd64_sysv, rv64); .mli → .h generator; .xcframework and Android .so packager. |
-| 5. Core Stdlib Port | 3–4 weeks | ARC-native implementations of Option, Result, List, Array, Bytes, String, Buffer, Hashtbl, and Printf. |
+A module author could state the bounds of a result in an interface. This
+example uses illustrative [Gospel](https://github.com/ocaml-gospel/gospel)-style
+comments. The current compiler does not check the contract.
+
+```ocaml
+val midpoint : int -> int -> int
+(*@ r = midpoint low high
+    requires 0 <= low <= high
+    ensures low <= r <= high
+    ensures r - low = (high - low) / 2
+*)
+```
+
+With 63-bit OCaml integers, `(low + high) / 2` returns `-1` when both arguments
+are `max_int`. The result violates the first postcondition. With the same
+precondition, `low + (high - low) / 2` avoids the overflowing sum. The
+second postcondition specifies rounding and rules out always returning
+`low`.
+
+Start with pure functions, algebraic data types, pattern matching and
+machine integers. Model the target's width, wraparound and exceptional
+operations explicitly. The [bounds example](../.okf/concepts/roadmap.md#from-a-code-change-to-a-proof)
+shows why target selection matters. Evaluate [Why3](https://why3.org/) for
+generating verification conditions and invoking SMT solvers. Keep the
+verification intermediate representation (IR) independent of the solver.
+Contract syntax and backend selection remain open.
+
+### 6.3 Review and reuse proof results
+
+Associate each obligation with its source, property, assumptions and target.
+Show concrete counterexamples where available. A timeout leaves an open
+obligation. Mark unsupported constructs explicitly. Report runtime assertion
+results separately from proofs.
+
+A developer or agent can supply a loop invariant, lemma or interactive proof
+for an open obligation. Reuse results only when the relevant code, contracts,
+dependency assumptions, target semantics and verification tools still match.
+Show contract edits and new assumptions alongside the implementation diff so
+a reviewer can spot a weakened guarantee.
+
+### 6.4 Extend verification into the compiler
+
+A source proof depends on the translation to logic and on the compiler,
+runtime and foreign code honoring the modeled semantics. Start checking that
+boundary with individual transformations. For example, when
+[Bounds.remove_redundant_checks](../lib/bounds.ml) removes a check, establish
+that no reachable access lost an out-of-bounds exception. Later work includes
+constant folding, ARC ownership and reuse, cleanup on exceptions and fiber
+abandonment, and the foreign function boundary. Each proof should identify
+the remaining trusted components.
 
 ## 7. Key Risks & Mitigations
 
