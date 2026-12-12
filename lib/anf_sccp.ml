@@ -92,10 +92,16 @@ module Exit = struct
           | Values _ | Unknown -> Unknown)
 end
 
-let rewrite_computation bits env expr =
+let rewrite_computation ~validate bits env expr =
   let use = Value.use env in
   let result original = function
-    | Some n -> Atom (Int n), Value.Integer n
+    | Some n ->
+        if validate then (
+          match Sccp_validation.check ~int_bits:bits ~before:original ~result:n with
+          | Ok () -> ()
+          | Error message ->
+              failwith (Printf.sprintf "Invalid %d-bit SCCP fold: %s" bits message));
+        Atom (Int n), Value.Integer n
     | None -> original, Value.Varying
   in
   match expr with
@@ -111,7 +117,7 @@ let rewrite_computation bits env expr =
       let ce = Unop (op, use value) in
       (match Value.atom env value with
        | Integer n -> result ce (Integer.unop bits op n)
-       | Block _ when op = Isint -> result ce (Some 0)
+       | Block _ when op = Isint -> Atom (Int 0), Value.Integer 0
        | _ -> ce, Value.Varying)
   | IntSelect (op, lhs, rhs) ->
       let ce = IntSelect (op, use lhs, use rhs) in
@@ -123,6 +129,7 @@ let rewrite_computation bits env expr =
   | expr -> expr, Value.Varying
 
 let run ?(int_bits = 63) program =
+  let validate = Sys.getenv_opt "OCC_VALIDATE_SCCP" = Some "1" in
   let rec rewrite exits env expr =
     let visit = rewrite exits env in
     let use = Value.use env in
@@ -155,11 +162,11 @@ let run ?(int_bits = 63) program =
         let body, value = rewrite exits (Value.bind id (Value.Block None) env) body in
         Let (id, Fun def, body), value
     | Let (id, ce, body) ->
-        let ce, bound = rewrite_computation int_bits env ce in
+        let ce, bound = rewrite_computation ~validate int_bits env ce in
         let body, value = rewrite exits (Value.bind id bound env) body in
         Let (id, ce, body), value
     | MutLet (id, ce, body) ->
-        let ce, _ = rewrite_computation int_bits env ce in
+        let ce, _ = rewrite_computation ~validate int_bits env ce in
         let body, value = visit body in
         MutLet (id, ce, body), value
     | LetJoin (id, first, second) ->
