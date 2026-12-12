@@ -1,0 +1,31 @@
+(** Per-workspace snapshot. Only printable facts survive the typing of a unit. *)
+type t
+val create : unit -> t
+val implementation : t -> modname:string -> Typedtree.structure -> Types.signature -> unit
+(** Supply [impl.signature] from [Typemod.type_implementation] so a companion
+    interface constrains the public surface. *)
+val interface : t -> modname:string -> Typedtree.signature -> unit
+
+type declaration = {
+  symbol : string;
+  kind : string;
+  signature : string;
+  location : Location.t;
+  doc : string option;
+}
+
+val declarations : t -> declaration list
+val query : t -> json:bool -> string -> string -> (string, string) result
+
+type reference = { symbol : string; caller : string; location : Location.t }
+val references : t -> string -> reference list
+
+val prepare_holes : Parsetree.structure -> Parsetree.structure
+(** Use only in [holes] requests. Other requests and code generation must
+    reject an unresolved [[%hole]] extension normally. *)
+
+val record_test : t -> file:string -> name:string -> unit
+
+type impact = { callers : string list; tests : string list }
+val impact : t -> string -> impact
+(** Traverse reverse references from a qualified symbol, unit or filename. *)
