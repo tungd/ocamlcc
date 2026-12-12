@@ -127,7 +127,11 @@ let inline_local_calls ~imports code =
               || (match Ident.Map.find_opt id !uses with
               | Some (Calls { count = 1; _ }) -> cost <= 64
               | Some (Calls _) -> cost <= repeated_call_limit
-              | _ -> false)
+              (* Exporting or passing a helper as a value keeps its entry
+                 point live, but a saturated local call can still avoid a
+                 boxed float result. Charge every copy to the unit budget. *)
+              | Some Other_use -> cost <= small_body_limit && def.return = Pfloatval
+              | None -> false)
           | _ -> false
         in
         small || (cost <= callback_limit

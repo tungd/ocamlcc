@@ -182,3 +182,16 @@ let () =
   forbid write "$ocamlcc_Lambda_inline.forward";
   require write "ocamlcc_Inline_provider.write";
   require write "ocamlcc_exn_active"
+
+(* Returning a float through a public binding used to force a heap box even
+   when the local caller consumed it directly in an arithmetic expression. *)
+let () =
+  let il = compile {|
+    let weight i j = 1. /. float_of_int (i * j + 1)
+    let update i j x = int_of_float (x *. weight i j)
+    let opaque i j x = int_of_float (x *. (weight [@inlined never]) i j)
+  |} in
+  let update = function_body il "update" in
+  forbid update "$ocamlcc_Lambda_inline.weight";
+  forbid update "ocamlcc_alloc_float";
+  require (function_body il "opaque") "$ocamlcc_Lambda_inline.weight"

@@ -293,6 +293,9 @@ Before ANF lowering and ARC insertion, the compiler can inline saturated
 calls to lexically known non-recursive curried functions. It uses definition
 and call-site inline hints, a size heuristic for small direct-only helpers,
 and specialization when a known closure can replace a call-only parameter.
+A local call to a helper returning a float can also inline when the helper
+escapes, including through a module export. A body of at most 24 Lambda
+nodes is eligible. Arithmetic consumers can then use the unboxed result.
 The inliner bounds expansion by depth and total copied Lambda nodes. A copy
 gets fresh variable and static exit identifiers, and strict argument bindings
 preserve evaluation order and side effects. Partial applications, unknown
