@@ -18,6 +18,7 @@ let usage = {|Usage: ocpkg <command>
   definition|references SYMBOL   Locate a definition or its uses
   context SYMBOL          Show signature, documentation, definition and references
   holes [FILE]            Show expected types and candidates for [%hole]
+  prove [Module.function] [--target native|embedded] [--export DIR] [--timeout-ms N] [--json]
   diff REV                Compare public APIs, contracts, effects and callers
   impact SYMBOL|FILE      List callers and affected tests
                           All semantic queries accept --json
@@ -206,6 +207,7 @@ let run = function
       with_project (fun workspace ->
         let+ output = Project_query.run workspace ~json:(json <> []) command target in
         print_endline output)
+  | "prove" :: args -> with_project (fun workspace -> Verification.run workspace args)
   | ["merlin"] -> with_project Workspace.merlin
   | "build" :: flags ->
       let* options, positional = build_options flags in

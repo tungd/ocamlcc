@@ -1,0 +1,166 @@
+open Result.Syntax
+open Typedtree
+module IR = Proof_ir
+
+let reject loc reason = raise (IR.Unsupported (loc, reason))
+
+let rec has_sort ty sort =
+  match Types.get_desc ty, sort with
+  | Types.Tconstr (path, [], _), Contracts.Int -> Path.same path Predef.path_int
+  | Tconstr (path, [], _), Bool -> Path.same path Predef.path_bool
+  | Tconstr (path, [t], _), Array s -> Path.same path Predef.path_array && has_sort t s
+  | Tconstr (path, [t], _), Option s -> Path.same path Predef.path_option && has_sort t s
+  | _ -> false
+
+let bind env pat v =
+  match pat.pat_desc with
+  | Tpat_var (id, _, _) -> Ident.Map.add id v env
+  | Tpat_any -> env
+  | _ -> reject pat.pat_loc "pattern binding"
+
+let rec evaluate t env guard e =
+  let loc = e.exp_loc in
+  let eval = evaluate t env guard in
+  match e.exp_desc with
+  | Texp_ident (Path.Pident id, _, _) ->
+      (match Ident.Map.find_opt id env with
+       | Some value -> value
+       | None -> reject loc ("unmodeled value " ^ Ident.name id))
+  | Texp_constant (Const_int n) -> IR.integer t loc n
+  | Texp_construct (_, c, []) when has_sort e.exp_type Bool ->
+      IR.bool (c.cstr_name = "true")
+  | Texp_let (Nonrecursive, [binding], body) ->
+      let value = eval binding.vb_expr in
+      evaluate t (bind env binding.vb_pat value) guard body
+  | Texp_ifthenelse (condition, yes, Some no) ->
+      let test = eval condition in
+      let arm truth = evaluate t env (IR.branch t guard test truth) in
+      let yes = arm true yes in
+      IR.merge t loc test yes (arm false no)
+  | Texp_apply ({exp_desc=Texp_ident (_, _, {val_kind=Val_prim p; _}); _}, args) ->
+      let name = p.prim_name in
+      let args = List.map (function
+        | Asttypes.Nolabel, Arg arg -> arg
+        | _ -> reject loc "labeled or partial application") args in
+      let values = match name, args with
+        | ("%sequand" | "%sequor"), [left; right] ->
+            let left = eval left in
+            [left; evaluate t env (IR.branch t guard left (name = "%sequand")) right]
+        | _ -> List.map eval args in
+      IR.primitive t loc guard name values
+  | Texp_apply _ -> reject loc "call without a modeled primitive"
+  | _ -> reject loc "expression outside the pure verification fragment"
+
+let lower bits (spec : Contracts.t) impl =
+  let exported = List.find_map (function
+    | Types.Sig_value (id, _, Exported) when Ident.name id = spec.name -> Some id
+    | _ -> None) impl.structure.str_type in
+  let binding = List.find_map (fun item ->
+    match item.str_desc with
+    | Tstr_value (Nonrecursive, bindings) ->
+        List.find_map (fun vb ->
+          match vb.vb_pat.pat_desc, exported with
+          | Tpat_var (id, _, _), Some export when Ident.same id export -> Some vb.vb_expr
+          | _ -> None) bindings
+    | _ -> None) impl.structure.str_items in
+  match binding with
+  | Some {exp_desc=Texp_function (params, Tfunction_body body); _}
+    when List.length params = List.length spec.args ->
+      let t = IR.create ~bits spec in
+      let env = List.fold_left2 (fun env param ((_, sort), value) ->
+        match param.fp_arg_label, param.fp_kind with
+        | Nolabel, Tparam_pat pat when has_sort pat.pat_type sort -> bind env pat value
+        | _ -> reject param.fp_loc "parameter type or pattern outside verification fragment")
+          Ident.Map.empty params (List.combine spec.args (IR.arguments t)) in
+      if not (has_sort body.exp_type spec.returns) then reject body.exp_loc "result type mismatch";
+      let checks = IR.finish t (evaluate t env (IR.path t) body) in
+      if checks = [] then reject body.exp_loc "contract generates no obligations";
+      checks
+  | _ -> reject spec.loc "expected a direct nonrecursive function binding"
+
+type options = {
+  json : bool;
+  bits : int;
+  timeout_ms : int;
+  export : string option;
+  symbol : string option;
+}
+
+let rec options o = function
+  | [] -> Ok o
+  | "--json" :: rest -> options {o with json=true} rest
+  | "--target" :: ("native" | "embedded" as target) :: rest ->
+      options {o with bits=(if target = "native" then 63 else 31)} rest
+  | "--export" :: path :: rest -> options {o with export=Some path} rest
+  | "--timeout-ms" :: n :: rest ->
+      (match int_of_string_opt n with
+       | Some n when n > 0 -> options {o with timeout_ms=n} rest
+       | _ -> Error "expected a positive timeout in milliseconds")
+  | arg :: rest when not (String.starts_with ~prefix:"-" arg) && o.symbol = None ->
+      options {o with symbol=Some arg} rest
+  | _ -> Error "expected prove [Module.function] [--target native|embedded] [--timeout-ms N] [--export DIR] [--json]"
+
+let collect workspace opts =
+  let specs = Hashtbl.create 8 and work = ref [] in
+  let interface ~modname _ =
+    let filename = !Location.input_name in
+    match Contracts.parse ~filename (Sys_util.read_file filename) with
+    | Error reason -> Location.raise_errorf "%s" reason
+    | Ok contracts ->
+        List.iter (fun (spec : Contracts.t) ->
+          let symbol = modname ^ "." ^ spec.name in
+          if opts.symbol = None || opts.symbol = Some symbol then begin
+            let result = ref (Error (spec.loc, "missing implementation")) in
+            work := (symbol, spec, result) :: !work;
+            Hashtbl.add specs modname (spec, result)
+          end) contracts in
+  let implementation ~modname impl =
+    List.iter (fun (spec, result) ->
+      result := (try Ok (lower opts.bits spec impl)
+        with IR.Unsupported (loc, reason) -> Error (loc, reason))) (Hashtbl.find_all specs modname) in
+  let* () = Workspace.inspect workspace ~interface ~implementation () in
+  if !work = [] then Error "no matching interface contracts"
+  else Ok (List.rev !work)
+
+let run workspace args =
+  let* opts = options {json=false; bits=63; timeout_ms=10000; export=None; symbol=None} args in
+  let* work = collect workspace opts in
+  let* solver = Proof_solver.create ~root:workspace.root ~timeout_ms:opts.timeout_ms ~export:opts.export in
+  let failed = ref false and results = ref [] in
+  let verify (symbol, spec, work) =
+    let report (loc : Location.t) kind status cached inputs reason =
+      if status <> "proved" then failed := true;
+      let result = if opts.json then
+        Tool_json.(object_ [
+          "symbol", string symbol; "kind", string kind; "status", string status;
+          "location", location loc; "int_bits", int opts.bits; "cached", string_of_bool cached;
+          "contract", string (Contracts.canonical spec); "reason", string reason;
+          "inputs", object_ (List.map (fun (k,v) -> k,string v) inputs)])
+        else
+          let pos = loc.loc_start in
+          let model = List.map (fun (k,v) -> k ^ "=" ^ v) inputs in
+          Printf.sprintf "%s:%d:%d %s %s (%d-bit) %s%s%s"
+            pos.pos_fname pos.pos_lnum (pos.pos_cnum - pos.pos_bol) symbol kind opts.bits status
+            (if cached then " (cached)" else "")
+            (String.concat "" (List.map ((^) " ") (if reason = "" then model else [reason]))) in
+      results := result :: !results
+    in
+    match !work with
+    | Error (loc, reason) -> report loc "implementation" "unsupported" false [] reason; Ok ()
+    | Ok checks ->
+        Sys_util.Result_list.iter (fun (c : IR.obligation) ->
+          let name = symbol ^ "-" ^ c.kind in
+          let+ outcome, cached = Proof_solver.solve solver ~name ~inputs:c.inputs ~smt:c.smt in
+          let record = report c.loc c.kind in
+          match outcome, c.feasibility with
+          | Proof_solver.Unknown reason, _ -> record "unknown" false [] reason
+          | Proved, true -> record "inconsistent" false [] "unsatisfiable preconditions"
+          | Counterexample _, true -> record "proved" false [] "satisfiable preconditions"
+          | Proved, false -> record "proved" cached [] ""
+          | Counterexample values, false -> record "counterexample" false values "") checks
+  in
+  let* () = Sys_util.Result_list.iter verify work in
+  let results = List.rev !results in
+  print_endline (if opts.json then Tool_json.(object_ ["obligations",list Fun.id results])
+    else String.concat "\n" results);
+  if !failed then Error "unresolved proof obligations" else Ok ()
