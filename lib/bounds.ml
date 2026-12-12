@@ -48,29 +48,122 @@ let add_exact x y =
   if (y >= 0L && sum >= x) || (y < 0L && sum < x) then Some sum
   else None
 
+(* The numerical checker takes only the lexical hypotheses and a pair of
+   explicit derivations. It never queries Graph, even for offset proofs. *)
+module Certificate = struct
+  module Path = Path
+  module Length = Length
+  module Symbol = Symbol
+  module Term = Term
+
+  type fact = { left : Term.t; right : Term.t; bound : int64 }
+  type goal = {
+    int_bits : int;
+    facts : fact list;
+    index : Term.t;
+    length : Term.t;
+    width : int;
+  }
+
+  type step = { destination : Symbol.t; weight : int64 }
+  type proof = { offsets : (Symbol.t * step list) list; path : step list }
+  type t = { lower : proof; upper : proof }
+
+  (* Check before addition, independently of the searcher's overflow test. *)
+  let add x y =
+    if (y > 0L && x > Int64.sub Int64.max_int y)
+       || (y < 0L && x < Int64.sub Int64.min_int y)
+    then None else Some (Int64.add x y)
+
+  let verify goal certificate =
+    (goal.int_bits = 31 || goal.int_bits = 63)
+    && List.mem goal.width [1; 2; 4; 8]
+    && (match goal.length with
+        | Term.Constant n -> n >= 0
+        | Symbol (Length _) -> true
+        | _ -> false)
+    &&
+    let half = Int64.shift_left 1L (goal.int_bits - 1) in
+    let minimum = Int64.neg half and maximum = Int64.pred half in
+    let split = function
+      | Term.Constant n ->
+          let n = Int64.of_int n in
+          if n >= minimum && n <= maximum then Some (Symbol.Zero, n) else None
+      | Symbol s -> Some (s, 0L)
+      | Sized_array _ -> None
+    in
+    (* left - right <= bound. Target constants differ by at most 2^63-1. *)
+    let relation left right bound =
+      match split left, split right with
+      | Some (target, l), Some (source, r) ->
+          Option.map (fun weight -> source, {destination = target; weight})
+            (add (Int64.sub r l) bound)
+      | _ -> None
+    in
+    let hypotheses = List.filter_map (fun {left; right; bound} ->
+      if bound = 0L || bound = -1L then relation left right bound else None) goal.facts in
+    let range source {destination; weight} =
+      (source = Symbol.Zero && weight = maximum)
+      || (destination = Symbol.Zero &&
+          weight = match source with Symbol.Length _ -> 0L | _ -> half)
+    in
+    let rec path facts source sum steps target limit =
+      match steps with
+      | [] -> source = target && sum <= limit
+      | edge :: rest ->
+          (range source edge || List.mem (source, edge) facts)
+          && match add sum edge.weight with
+             | None -> false
+             | Some sum -> path facts edge.destination sum rest target limit
+    in
+    (* Only earlier steps may justify an offset. The guard discharges the
+       overflow or underflow case before installing either equality edge. *)
+    let rec offsets facts = function
+      | [] -> Some facts
+      | ((Symbol.Offset (base, amount) as offset), steps) :: rest
+        when amount >= minimum && amount <= half ->
+          let fits =
+            if amount >= 0L then
+              path facts Zero 0L steps base (Int64.sub maximum amount)
+            else
+              path facts base 0L steps Zero (Int64.sub amount minimum)
+          in
+          if not fits then None
+          else offsets ((base, {destination = offset; weight = amount}) ::
+                        (offset, {destination = base; weight = Int64.neg amount}) ::
+                        facts) rest
+      | _ -> None
+    in
+    let proves {offsets = witnesses; path = steps} left right bound =
+      match offsets hypotheses witnesses, relation left right bound with
+      | Some facts, Some (source, {destination; weight}) ->
+          path facts source 0L steps destination weight
+      | _ -> false
+    in
+    proves certificate.lower (Term.Constant 0) goal.index 0L
+    && proves certificate.upper goal.index goal.length (Int64.of_int (-goal.width))
+end
+
 module Graph : sig
   type t
   val empty : Width.t -> t
   val constrain : t -> left:Term.t -> right:Term.t -> int64 -> t
-  val proves : t -> left:Term.t -> right:Term.t -> int64 -> bool
+  val prove : t -> left:Term.t -> right:Term.t -> int64 -> Certificate.proof option
 end = struct
   module Nodes = Map.Make (Symbol)
 
-  module Edge = struct
-    type t = { destination : Symbol.t; weight : int64 }
-  end
-
   type t = {
     width : Width.t;
-    edges : Edge.t list Nodes.t;
+    edges : Certificate.step list Nodes.t;
+    witnesses : (Symbol.t * Certificate.step list) list;
     pending : Symbol.t list;
   }
 
-  let empty width = { width; edges = Nodes.singleton Zero []; pending = [] }
+  let empty width = { width; edges = Nodes.singleton Zero []; pending = []; witnesses = [] }
 
   let insert graph source destination weight =
     let edges = Nodes.update source (fun current ->
-      Some ({ Edge.destination; weight } :: Option.value ~default:[] current)) graph.edges in
+      Some ({ Certificate.destination; weight } :: Option.value ~default:[] current)) graph.edges in
     { graph with edges }
 
   let rec ensure graph symbol =
@@ -88,34 +181,34 @@ end = struct
   (* A demand-driven shortest-path query over signed difference bounds.
      Lexical facts can be inconsistent in unreachable branches. Limiting
      paths to the number of vertices keeps negative cycles from looping. *)
-  let path_proves graph ~source ~target limit =
-    if Symbol.compare source target = 0 && limit >= 0L then true
+  let find_path graph ~source ~target limit =
+    if Symbol.compare source target = 0 && limit >= 0L then Some []
     else
       let capacity = Nodes.cardinal graph.edges in
       let queue = Queue.create () in
-      let insert_queue pending node weight hops =
-        Queue.add (node, weight, hops) queue;
+      let insert_queue pending node weight hops path =
+        Queue.add (node, weight, hops, path) queue;
         Nodes.add node weight pending
       in
       let rec search distances =
         match Queue.take_opt queue with
-        | None -> false
-        | Some (node, weight, hops) ->
-            if Symbol.compare node target = 0 && weight <= limit then true
+        | None -> None
+        | Some (node, weight, hops, path) ->
+            if Symbol.compare node target = 0 && weight <= limit then Some (List.rev path)
             else if hops >= capacity || Nodes.find_opt node distances <> Some weight
             then search distances
             else
               let outgoing = Option.value ~default:[] (Nodes.find_opt node graph.edges) in
-              let relax distances { Edge.destination; weight = edge } =
+              let relax distances ({ Certificate.destination; weight = edge } as step) =
                 match add_exact weight edge with
                 | Some next when Option.fold ~none:true
                     ~some:(fun previous -> next < previous) (Nodes.find_opt destination distances) ->
-                    insert_queue distances destination next (hops + 1)
+                    insert_queue distances destination next (hops + 1) (step :: path)
                 | _ -> distances
               in
               search (List.fold_left relax distances outgoing)
       in
-      search (insert_queue Nodes.empty source 0L 0)
+      search (insert_queue Nodes.empty source 0L 0 [])
 
   let relation graph ~left ~right limit =
     let target, left = Term.parts left and source, right = Term.parts right in
@@ -130,9 +223,9 @@ end = struct
   let offset_fits graph base amount =
     let open Width in
     if amount >= 0L then
-      path_proves graph ~source:Zero ~target:base (Int64.sub graph.width.maximum amount)
+      find_path graph ~source:Zero ~target:base (Int64.sub graph.width.maximum amount)
     else
-      path_proves graph ~source:base ~target:Zero (Int64.sub amount graph.width.minimum)
+      find_path graph ~source:base ~target:Zero (Int64.sub amount graph.width.minimum)
 
   (* An [Offset] is a symbolic wrapping operation until the incoming facts
      prove that its mathematical result fits the target integer range. *)
@@ -142,34 +235,42 @@ end = struct
           let graph = { graph with pending = unresolved } in
           pass graph [] false unresolved
       | [] -> { graph with pending = unresolved }
-      | ((Symbol.Offset (base, amount)) as offset) :: rest when offset_fits graph base amount ->
-          let graph = insert (insert graph base offset amount)
-              offset base (Int64.neg amount) in
-          pass graph unresolved true rest
+      | ((Symbol.Offset (base, amount)) as offset) :: rest ->
+          (match offset_fits graph base amount with
+           | None -> pass graph (offset :: unresolved) changed rest
+           | Some path ->
+               let graph = insert (insert graph base offset amount)
+                   offset base (Int64.neg amount) in
+               let witnesses = (offset, path) :: graph.witnesses in
+               pass {graph with witnesses} unresolved true rest)
       | offset :: rest -> pass graph (offset :: unresolved) changed rest
     in
     pass graph [] false graph.pending
 
-  let proves graph ~left ~right limit =
+  let prove graph ~left ~right limit =
     let graph, source, target, weight = relation graph ~left ~right limit in
-    match weight with
-    | None -> false
-    | Some weight ->
-        path_proves graph ~source ~target weight
-        || (graph.pending <> [] && path_proves (prove_offsets graph) ~source ~target weight)
+    Option.bind weight (fun limit ->
+      let search graph =
+        Option.map (fun path -> {Certificate.offsets = List.rev graph.witnesses; path})
+          (find_path graph ~source ~target limit)
+      in
+      match search graph with
+      | None when graph.pending <> [] -> search (prove_offsets graph)
+      | result -> result)
 end
 
-module Fact = struct
-  type t = { left : Term.t; right : Term.t; bound : int64 }
+(* Preserve the source facts separately from the searcher's edge store. *)
+type context = { graph : Graph.t; facts : Certificate.fact list }
 
-  let apply graph { left; right; bound } = Graph.constrain graph ~left ~right bound
-end
+let constrain context ({Certificate.left; right; bound} as fact) =
+  { graph = Graph.constrain context.graph ~left ~right bound;
+    facts = fact :: context.facts }
 
 module Binding = struct
   type t = {
     value : Term.t option;
-    on_true : Fact.t list;
-    on_false : Fact.t list;
+    on_true : Certificate.fact list;
+    on_false : Certificate.fact list;
   }
 end
 
@@ -207,8 +308,8 @@ let rec value int_bits bindings = function
 let comparison value cmp lhs rhs =
   match value lhs, value rhs with
   | Some lhs, Some rhs ->
-      let le left right : Fact.t = { left; right; bound = 0L } in
-      let lt left right : Fact.t = { left; right; bound = -1L } in
+      let le left right : Certificate.fact = { left; right; bound = 0L } in
+      let lt left right : Certificate.fact = { left; right; bound = -1L } in
       let equal = [le lhs rhs; le rhs lhs] in
       (match cmp with
        | Clt -> [lt lhs rhs], [le rhs lhs]
@@ -238,8 +339,8 @@ let rec edges int_bits bindings = function
   | _ -> [], []
 
 let remove_redundant_checks ?(int_bits = 63) ?(is_array_initializer = fun _ -> false)
-    ?(byte_access = fun _ -> None) code =
-  let empty = Graph.empty (Width.of_bits int_bits) in
+    ?(byte_access = fun _ -> None) ?on_validated code =
+  let empty = { graph = Graph.empty (Width.of_bits int_bits); facts = [] } in
   let bind_value bindings id rhs =
     let sized size = Some (Term.Sized_array (Path.Local id, size)) in
     match rhs with
@@ -254,11 +355,19 @@ let remove_redundant_checks ?(int_bits = 63) ?(is_array_initializer = fun _ -> f
     Ident.Map.filter (fun _ binding ->
       match binding.Binding.value with Some (Sized_array _) -> true | _ -> false)
   in
-  let proves_index value graph kind width receiver index =
+  let proves_index value {graph; facts} kind width receiver index =
     match Option.bind (value receiver) (length kind), value index with
     | Some length, Some index ->
-        Graph.proves graph ~left:(Term.Constant 0) ~right:index 0L
-        && Graph.proves graph ~left:index ~right:length (Int64.of_int (-width))
+        let goal : Certificate.goal = { int_bits; facts; index; length; width } in
+        (match Graph.prove graph ~left:(Term.Constant 0) ~right:index 0L with
+         | None -> false
+         | Some lower ->
+             match Graph.prove graph ~left:index ~right:length (Int64.of_int (-width)) with
+             | None -> false
+             | Some upper ->
+                 let proof : Certificate.t = { lower; upper } in
+                 if not (Certificate.verify goal proof) then false
+                 else (Option.iter (fun emit -> emit goal proof) on_validated; true))
     | _ -> false
   in
   let unchecked value graph op receiver index =
@@ -305,12 +414,12 @@ let remove_redundant_checks ?(int_bits = 63) ?(is_array_initializer = fun _ -> f
     | Lifthenelse (cond, yes, no) ->
         let on_true, on_false = edges int_bits bindings cond in
         Lifthenelse (visit bindings graph cond,
-                     visit bindings (List.fold_left Fact.apply graph on_true) yes,
-                     visit bindings (List.fold_left Fact.apply graph on_false) no)
+                     visit bindings (List.fold_left constrain graph on_true) yes,
+                     visit bindings (List.fold_left constrain graph on_false) no)
     | Lprim ((Psequand | Psequor as op), [lhs; rhs], loc) ->
         let on_true, on_false = edges int_bits bindings lhs in
         let next = match op with Psequand -> on_true | _ -> on_false in
-        Lprim (op, [visit bindings graph lhs; visit bindings (List.fold_left Fact.apply graph next) rhs], loc)
+        Lprim (op, [visit bindings graph lhs; visit bindings (List.fold_left constrain graph next) rhs], loc)
     | Lapply call as expr ->
         (match checked_byte_call (value int_bits bindings) graph call with
          | Some (import, primitive) ->
@@ -325,9 +434,9 @@ let remove_redundant_checks ?(int_bits = 63) ?(is_array_initializer = fun _ -> f
         let graph_in_loop =
           let lower, upper = value int_bits bindings lower, value int_bits bindings upper in
           let graph = Option.fold ~none:graph
-            ~some:(fun left -> Graph.constrain graph ~left ~right:index 0L) lower in
+            ~some:(fun left -> constrain graph {left; right = index; bound = 0L}) lower in
           Option.fold ~none:graph
-            ~some:(fun right -> Graph.constrain graph ~left:index ~right 0L) upper
+            ~some:(fun right -> constrain graph {left = index; right; bound = 0L}) upper
         in
         Lfor (id, visit bindings graph start, visit bindings graph stop, dir,
           visit bindings graph_in_loop body)
@@ -338,4 +447,4 @@ let remove_redundant_checks ?(int_bits = 63) ?(is_array_initializer = fun _ -> f
         Lletrec (defs, visit bindings graph body)
     | expr -> Lambda.shallow_map (visit bindings graph) expr
   in
-  visit Ident.Map.empty empty code
+  if int_bits = 31 || int_bits = 63 then visit Ident.Map.empty empty code else code

@@ -86,3 +86,78 @@ let () =
         (match Str.search_forward checked library.Embedded_c.source 0 with
          | _ -> ()
          | exception Not_found -> failwith "a wrapping 31-bit index lost its embedded bounds check"))
+
+(* Replay certificates outside the optimizer. Neither the search graph nor
+   the compiler's arithmetic helpers participate in validation. *)
+let certified bits =
+  let open Lambda in
+  let i = Ident.create_local "index" and a = Ident.create_local "array" in
+  let loc = Debuginfo.Scoped_location.Loc_unknown in
+  let prim op args = Lprim (op, args, loc) in
+  let constant n = Lconst (Const_int n) in
+  let length = prim (Parraylength Pintarray) [Lvar a] in
+  let last = prim Psubint [length; constant 1] in
+  let lower = prim (Pintcomp Cge) [Lvar i; constant 0] in
+  let upper = prim (Pintcomp Clt) [Lvar i; last] in
+  let next = prim (Poffsetint 1) [Lvar i] in
+  let access = prim (Parrayrefs Pintarray) [Lvar a; next] in
+  let program = Lifthenelse (prim Psequand [lower; upper], access, constant 0) in
+  let seen = ref [] in
+  let on_validated goal proof = seen := (goal, proof) :: !seen in
+  let lowered = Bounds.remove_redundant_checks ~int_bits:bits ~on_validated program in
+  match lowered, !seen with
+  | Lifthenelse (_, Lprim (Parrayrefu Pintarray, _, _), _), [certificate] -> certificate
+  | _ -> failwith "each eliminated check needs a replayable bounds certificate"
+
+let () =
+  let open Bounds.Certificate in
+  List.iter (fun bits ->
+    let goal, proof = certified bits in
+    assert (goal.int_bits = bits && goal.width = 1);
+    assert (verify goal proof);
+    assert (not (verify {goal with facts = []} proof));
+    assert (not (verify {goal with width = 4} proof));
+    assert (not (verify {goal with int_bits = 32} proof));
+    let lower = proof.lower in
+    assert (not (verify goal {proof with lower = {lower with offsets = []}}));
+    assert (not (verify goal {proof with upper = lower}));
+    let step = List.hd lower.path in
+    let forged = {step with weight = Int64.min_int} :: List.tl lower.path in
+    assert (not (verify goal {proof with lower = {lower with path = forged}}))
+  ) [31; 63]
+
+let () =
+  let open Bounds.Certificate in
+  let zero = Symbol.Zero and i = Symbol.Path (Path.Local (Ident.create_local "i")) in
+  let next = Symbol.Offset (i, 1L) in
+  let length = Term.Symbol (Length (Array, Path.Local (Ident.create_local "a"))) in
+  let facts = [
+    {left = Constant 0; right = Symbol i; bound = 0L};
+    {left = Symbol i; right = Constant 1073741823; bound = 0L};
+    {left = Symbol next; right = length; bound = -1L}
+  ] in
+  let goal = {int_bits = 63; facts; index = Symbol next; length; width = 1} in
+  let edge destination weight = {destination; weight} in
+  let proof = {
+    lower = {offsets = [next, [edge i 1073741823L]]; path = [edge i (-1L); edge zero 0L]};
+    upper = {offsets = []; path = [edge next (-1L)]}
+  } in
+  assert (verify goal proof);
+  (* The same path admits i = 2^30 - 1 on the embedded target. *)
+  assert (not (verify {goal with int_bits = 31} proof));
+
+  (* A path of valid range axioms must never wrap its running sum.
+     Otherwise going around a positive cycle would establish 0 <= i. *)
+  let half = Int64.shift_left 1L 62 in
+  let lower = {offsets = []; path = [edge zero half; edge i (Int64.pred half); edge zero half]} in
+  let upper = {offsets = []; path = [edge i 1073741823L]} in
+  let goal = {goal with facts = List.tl facts; index = Symbol i; length = Constant 1073741824} in
+  assert (not (verify goal {lower; upper}));
+
+  let direct = {offsets = []; path = []} in
+  List.iter (fun width ->
+    let goal = {goal with facts = []; index = Constant 0; length = Constant width; width} in
+    let proof = {lower = direct; upper = direct} in
+    assert (verify goal proof);
+    assert (not (verify {goal with length = Constant (width - 1)} proof))
+  ) [1;2;4;8]

@@ -1,0 +1,52 @@
+# Translation validation for bounds checks
+
+`Bounds.remove_redundant_checks` checks each proposed removal of a Lambda
+bounds check. The optimized native path uses 63-bit signed integers. The
+embedded path uses 31-bit signed integers. A missing or rejected certificate
+leaves the original checked operation in place. No solver runs during a build.
+
+## Replaying a removal
+
+The optional `on_validated` callback receives the lexical hypotheses, target,
+index, receiver length, access width and two proof paths. For example, this
+records the rewrites of an already typed Lambda expression.
+
+```ocaml
+let optimize_and_collect ~int_bits code =
+  let certificates = ref [] in
+  let on_validated goal proof =
+    certificates := (goal, proof) :: !certificates
+  in
+  let optimized = Bounds.remove_redundant_checks ~int_bits ~on_validated code in
+  optimized, List.rev !certificates
+```
+
+Call `Bounds.Certificate.verify goal proof` to replay a certificate. The
+checker reconstructs admissible edges directly from the hypotheses and
+target range. It has no access to the searcher's graph or distances.
+
+Each step from `s` to `d` with weight `w` represents `d - s <= w` over the
+mathematical values of the machine integers. A path adds inequalities.
+The checker rejects a signed 64-bit overflow while summing weights. It
+requires paths proving both `0 <= index` and `index - length <= -width`,
+where the width is 1, 2, 4 or 8 elements or bytes as appropriate.
+
+An offset such as `i + 1` denotes a wrapping operation. A proof can use
+the equality to mathematical addition only after establishing that the
+result fits. Ordered witnesses can use earlier equalities. For example,
+`i <= 1073741823` suffices to exclude overflow of `i + 1` in a native
+build. The same witness fails on the embedded target. This matters even
+when the wrapped index is known to compare less than the array length.
+
+Run `ninja -j1 test_host_bounds_test` for positive and negative examples,
+including tampered proofs, overflows, and generated native and embedded code.
+
+## Scope
+
+The argument covers the numerical precondition for replacing a checked
+access with its corresponding unchecked operation. It assumes the frontend
+and optimizer extracted valid lexical facts, identified immutable lengths,
+and selected the correct receiver, index, operation and width. The compiler
+must also preserve argument evaluation and implement the same access in the
+in-bounds case. The validator does not cover arbitrary Lambda transformations,
+ARC ownership, generated machine code, or the runtime.
