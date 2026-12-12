@@ -145,9 +145,10 @@ let () =
                    collect_then_return (Var joined))));
   let local = qbe (mutable_slot ~mixed:false) in
   check "immediate mutable slot and read" 0 local;
-  (* Module initialization releases the exception itself before aborting. *)
+  (* The uncaught handler owns the exception, including its cleanup. *)
   if count "call extern $arc_retain_val(" local <> 0
-     || count "call extern $arc_release_val(" local <> 1
+     || count "call extern $arc_release_val(" local <> 0
+     || count "call extern $ocamlcc_uncaught_exception(" local <> 1
      || count "call extern $arc_retain(" local <> 0
      || count "call extern $arc_release(" local <> 0
   then failwith ("immediate mutable initializer, assignment and read should need no ARC\n" ^ local);
