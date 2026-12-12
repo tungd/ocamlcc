@@ -203,7 +203,47 @@ let inline_local_calls ~imports code =
           (imported_callee_and_unit imports call.ap_func)
     | _ -> false
   in
+  (* Unfold one level of small, non-tail integer recurrences. Only copy
+     calls under strict arithmetic so tail calls remain loop candidates.
+     The original entry polls and checks exceptions on the remaining calls. *)
+  let unfold { id; def } =
+    let cost = size def.body in
+    let calls = ref 0 in
+    let rec scalar ~under_op = function
+      | Lvar _ | Lconst (Const_int _) -> true
+      | Lifthenelse (cond, yes, no) ->
+          scalar ~under_op:false cond && scalar ~under_op yes && scalar ~under_op no
+      | Lprim ((Pintcomp _ | Paddint | Psubint | Pmulint | Poffsetint _
+               | Pandint | Porint | Pxorint), args, _) ->
+          List.for_all (scalar ~under_op:true) args
+      | Lapply { ap_func = Lvar fn; ap_args; ap_inlined; _ }
+        when under_op && Ident.same fn id && ap_inlined <> Never_inline
+             && List.compare_lengths ap_args def.params = 0 ->
+          incr calls;
+          List.for_all (scalar ~under_op:false) ap_args
+      | _ -> false
+    in
+    if def.kind = Curried && def.return = Pintval && def.attr.inline <> Never_inline
+       && List.for_all (fun (_, kind) -> kind = Pintval) def.params
+       && cost <= small_body_limit && scalar ~under_op:false def.body
+       && !calls > 0 && !calls <= 2 && !calls * cost <= !local_budget
+    then begin
+      local_budget := !local_budget - !calls * cost;
+      let expand = function
+        | Lapply { ap_args; _ } ->
+            let inner = copy def in
+            List.fold_right2 (fun (param, kind) arg body ->
+              Llet (Strict, kind, param, arg, body)) inner.params ap_args inner.body
+        | expr -> expr
+      in
+      map_lfunction (Lambda.map expand) def
+    end else def
+  in
   let rec visit depth defs import_aliases = function
+    | Lletrec ([binding], body) ->
+        let def = unfold binding in
+        let visit = visit depth defs import_aliases in
+        Lletrec ([{ binding with def = map_lfunction visit def }], visit body)
     | Llet (mode, kind, id, rhs, body) ->
         let def = known defs rhs in
         let defs' = match def with

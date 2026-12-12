@@ -313,6 +313,12 @@ gets fresh variable and static exit identifiers, and strict argument bindings
 preserve evaluation order and side effects. Partial applications, unknown
 callees, and functions marked `[@inline never]` keep ordinary calls.
 
+For small integer recurrences, a single recursive binding can unfold one
+level if every self-call occurs under a strict integer operation. Up to two
+calls and 24 Lambda nodes are eligible. Each copy consumes the ordinary
+unit budget. Tail recursion, effects and no-inline annotations disable the
+rewrite. The remaining calls retain their polls and exception handling.
+
 Release builds can specialize saturated calls to local functions before
 inlining. A known callback must be used only at its full arity or passed
 unchanged to another member of the recursive group. An integer argument

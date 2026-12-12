@@ -7,6 +7,7 @@ Run from the repository root on an idle host with Git, Python 3, Ninja,
 ninja -j1 build/bin/occ
 python3 tools/runtime-bench.py sandmark
 python3 tools/runtime-bench.py js_of_ocaml
+python3 tools/runtime-bench.py domainslib
 ```
 
 The runner fetches pinned sources into `build/runtime-bench`. Each compiler
@@ -34,6 +35,7 @@ benchmark. It does not measure the project's entire test suite or build.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Sandmark spectralnorm2 | 5.166 s | 3.214 s | −37.78% | 4.698 s | 2.841 s |
 | Js_of_ocaml quicksort | 1.004 s | 0.898 s | −10.54% | 0.926 s | 0.868 s |
+| Domainslib fib 42 | 0.946 s | 0.765 s | −19.11% | 0.941 s | 0.760 s |
 
 ### Sandmark
 
@@ -59,3 +61,13 @@ The optimized build inlines the exported comparator and groups eight
 integer scan steps per loop backedge. Every step still evaluates its
 short-circuit condition and performs its own bounds check. Each run
 printed the final generator state `3361672293034457344`.
+
+### Domainslib
+
+The [project README](https://github.com/ocaml-multicore/domainslib/tree/2a884868ff69c13ecef8efecca9ba1102ff11a7f)
+compares its sequential and parallel implementations at input 42. We build
+the [sequential control](https://github.com/ocaml-multicore/domainslib/blob/2a884868ff69c13ecef8efecca9ba1102ff11a7f/test/fib.ml)
+unchanged with each compiler. This isolates recursive call costs and says
+nothing about multicore scheduling. All runs printed `fib(42) = 433494437`.
+Before unfolding one recursive level, the seven-pair medians were 1.113 s
+on OCamlCC and 1.084 s on stock.

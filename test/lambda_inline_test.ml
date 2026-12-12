@@ -204,3 +204,23 @@ let () =
   |} in
   forbid (function_body il "before") "$ocamlcc_Lambda_inline.compare_key";
   require il "function l $ocamlcc_Lambda_inline.compare_key("
+
+let () =
+  let il = compile {|
+    let rec tree n = if n < 1 then 2 else tree (n - 1) + tree (n - 3)
+    let[@inline never] rec fixed n = if n < 1 then 2 else fixed (n - 1) + fixed (n - 3)
+    let rec countdown n = if n < 1 then 0 else countdown (n - 1)
+  |} in
+  let calls name =
+    let text = function_body il name in
+    let call = Str.regexp_string ("call extern $ocamlcc_Lambda_inline." ^ name ^ "(") in
+    let rec count n pos =
+      match Str.search_forward call text pos with
+      | i -> count (n + 1) (i + 1)
+      | exception Not_found -> n
+    in
+    count 0 0
+  in
+  if calls "tree" <> 4 then failwith "expected one unfolded recursive level";
+  if calls "fixed" <> 2 then failwith "ignored inline never";
+  if calls "countdown" <> 0 then failwith "lost tail loop"

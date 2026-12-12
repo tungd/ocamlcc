@@ -59,7 +59,13 @@ def js_of_ocaml():
     return rev, {"quicksort.ml": ml + b'\nlet () = print_int !seed;; print_newline ()\n'}, []
 
 
-CASES = {"sandmark": sandmark, "js_of_ocaml": js_of_ocaml}
+def domainslib():
+    rev = "2a884868ff69c13ecef8efecca9ba1102ff11a7f"
+    ml, = source("ocaml-multicore/domainslib", rev, ["test/fib.ml"])
+    return rev, {"fib.ml": ml}, ["42"]
+
+
+CASES = {"sandmark": sandmark, "js_of_ocaml": js_of_ocaml, "domainslib": domainslib}
 
 
 def sha(data):
