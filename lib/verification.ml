@@ -251,10 +251,18 @@ let run workspace args =
     match !work with
     | Error (loc, reason) -> report loc "implementation" "unsupported" false [] reason; Ok ()
     | Ok checks ->
+        (* SMT operations are total. If a guard, invariant or safety check
+           fails, later obligations cannot use the modeled result. *)
+        let prerequisite = ref None in
         Sys_util.Result_list.iter (fun (c : IR.obligation) ->
+          match !prerequisite with
+          | Some kind -> report c.loc c.kind "blocked" false [] ("unresolved " ^ kind); Ok ()
+          | None ->
           let name = symbol ^ "-" ^ c.kind in
           let+ outcome, cached = Proof_solver.solve solver ~name ~inputs:c.inputs ~smt:c.smt in
-          let record = report c.loc c.kind in
+          let record status cached inputs reason =
+            if status <> "proved" && c.kind <> "ensures" then prerequisite := Some c.kind;
+            report c.loc c.kind status cached inputs reason in
           match outcome, c.feasibility with
           | Proof_solver.Unknown reason, _ -> record "unknown" false [] reason
           | Proved, true -> record "inconsistent" false [] "unsatisfiable preconditions"

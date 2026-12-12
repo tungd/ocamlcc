@@ -11,13 +11,14 @@ type obligation = {
 
 type value =
   | Scalar of sort * string
-  | Vector of value * sort * string
+  | Vector of value * sort * string * string
   | Optional of value * value option
 type t = {
   bits : int;
   spec : Contracts.t;
   program : Buffer.t;
   mutable next : int;
+  mutable reads : int;
   mutable inputs : (string * string) list;
   mutable bindings : (string * value) list;
   mutable guard : value;
@@ -68,7 +69,11 @@ let parameter t (name, sort) =
         let length = input t (name ^ ".length") Int and data = fresh t in
         bprintf t.program "(assert (bvsge %s (_ bv0 %d)))\n(declare-const %s (Array %s %s))\n"
           (scalar t.spec.loc Int length) t.bits data (bv t.bits) (typ t element);
-        Vector (length, element, data)
+        (* Native array payloads occupy eight bytes per element and fit
+           a uint32 size. Embedded blocks store a uint16 field count. *)
+        bprintf t.program "(assert (bvsle %s (_ bv%d %d)))\n"
+          (scalar t.spec.loc Int length) (if t.bits = 31 then 65535 else 536870911) t.bits;
+        Vector (length, element, data, name)
     | _ -> input t name sort in
   name, value
 
@@ -133,7 +138,7 @@ let binary t loc ~checked guard op a b =
       result
 
 let length loc = function
-  | Vector (n, _, _) -> n
+  | Vector (n, _, _, _) -> n
   | _ -> unsupported loc "expected an array"
 
 let negate t loc a = define t Bool (sprintf "(not %s)" (scalar loc Bool a))
@@ -149,11 +154,20 @@ let primitive t loc guard name args =
   | "%boolnot", [v] -> negate t loc v
   | "%negint", [v] -> binary t loc ~checked:false guard Sub (integer t loc 0) v
   | "%array_length", [v] -> length loc v
-  | "%array_safe_get", [Vector (n, element, data); index] ->
+  | "%array_safe_get", [Vector (n, element, data, name); index] ->
       let i = scalar loc Int index in
       check t loc "bounds" guard
         (sprintf "(and (bvsge %s (_ bv0 %d)) (bvslt %s %s))" i t.bits i (scalar loc Int n));
-      define t element (sprintf "(select %s %s)" data i)
+      (* Retain selected values in scalar models, including the index
+         when it is itself computed. Array sharing stays in the SMT term. *)
+      let label = sprintf "%s.read%d" name t.reads in
+      t.reads <- t.reads + 1;
+      let observe field sort expression =
+        let value = input t (label ^ field) sort in
+        bprintf t.program "(assert (= %s %s))\n" (scalar loc sort value) expression;
+        value in
+      ignore (observe ".index" Int i);
+      observe ".value" element (sprintf "(select %s %s)" data i)
   | _, [a; b] -> binary t loc ~checked:false guard (op name) a b
   | _ -> unsupported loc ("unmodeled application " ^ name)
 
@@ -170,7 +184,13 @@ let clause t (c : clause) =
         check t loc "option access" guard (scalar loc Bool present);
         (match payload with
          | Some value -> value
-         | None -> unsupported loc "cannot infer absent payload type")
+         | None ->
+             (* A successful presence check excludes this path. The SMT
+                encoding still needs a well-sorted value in the dead arm. *)
+             match t.spec.returns with
+             | Option Int -> integer t loc 0
+             | Option Bool -> bool false
+             | _ -> unsupported loc "cannot infer absent payload type")
     | Neg x -> binary t loc ~checked:true guard Sub (integer t loc 0) (emit guard x)
     | Not x -> negate t loc (emit guard x)
     | Bin (op, a, b) ->
@@ -183,7 +203,7 @@ let clause t (c : clause) =
   in emit t.guard c.expr
 
 let create ~bits spec =
-  let t = {bits; spec; next=0; program=Buffer.create 1024; inputs=[]; bindings=[];
+  let t = {bits; spec; next=0; reads=0; program=Buffer.create 1024; inputs=[]; bindings=[];
            guard=bool true; checks=[]} in
   bprintf t.program "; %s\n(set-logic QF_AUFBV)\n" (String.escaped (canonical spec));
   t.bindings <- List.map (parameter t) spec.args;

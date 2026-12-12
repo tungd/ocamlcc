@@ -91,3 +91,28 @@ with tempfile.TemporaryDirectory(prefix="ocpkg-prove-") as tmp:
         findings = prove(fails=True)
         assert any(o["kind"] == failure and o["status"] == "counterexample"
                    for o in findings), findings
+    spec.write_text("val f : int -> int\n(*@ r = f x ensures r = 0 *)\n")
+    impl.write_text("let f x = 0 / x\n")
+    division = prove(fails=True)
+    assert [(o["kind"], o["status"]) for o in division] == [
+        ("division", "counterexample"), ("ensures", "blocked")], division
+    spec.write_text("val f : int -> int\n(*@ r = f x requires x <> x ensures r <> r *)\n")
+    impossible = prove(fails=True)
+    assert [o["status"] for o in impossible] == ["inconsistent", "blocked", "blocked"], impossible
+    spec.write_text("val f : int -> int\n(*@ r = f x ensures r = x + 1 *)\n")
+    impl.write_text("let f x = x + 1\n")
+    overflow = prove("--target", "embedded", fails=True)
+    assert overflow[0]["kind"] == "contract overflow" and overflow[0]["inputs"]["x"] == "1073741823"
+    spec.write_text("""val f : int array -> int
+(*@ r = f a requires Array.length a > 0 ensures r = 0 *)
+""")
+    impl.write_text("let f (a : int array) = a.(0)\n")
+    model = prove(fails=True)[-1]["inputs"]
+    assert int(model["a.length"]) > 0 and int(model["a.read0.value"]) != 0, model
+    spec.write_text("val f : int -> int option\n(*@ r = f x ensures Option.is_some r -> Option.get r = x *)\n")
+    impl.write_text("let f (_ : int) : int option = None\n")
+    prove()
+    spec.write_text("val f : int -> int\n(*@ r = f x ensures r = x *)\n")
+    impl.write_text("let ( + ) x y = x - y\nlet f x = x + 1\n")
+    assert prove(fails=True)[0]["status"] == "unsupported"
+    cli("prove", "Missing.f", fails=True)
