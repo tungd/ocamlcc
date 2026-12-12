@@ -31,3 +31,10 @@ with tempfile.TemporaryDirectory(prefix='queries-') as tmp:
     (root / 'test/check_count.ml').write_text('let () = assert (Model.count 2 = 3)\n')
     impact = json.loads(cli('impact', 'src/model.ml', '--json'))
     assert impact['tests'] == ['counters'] and 'Main.f' in impact['callers'], impact
+    (src/'model.mli').write_text('val count : int -> int\n(*@ r = count x ensures r >= x *)\n')
+    facts = json.loads(cli('context', 'Model.count', '--json'))
+    assert facts['effects'] == {'raises': False, 'suspends': False}, facts
+    assert 'ensures' in facts['contract'], facts
+    (src/'model.ml').write_text('let count n = if n = 0 then raise Exit else n\n')
+    facts = json.loads(cli('context', 'Model.count', '--json'))
+    assert facts['effects'] == {'raises': True, 'suspends': False}, facts

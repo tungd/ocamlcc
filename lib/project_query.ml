@@ -1,10 +1,53 @@
 open Result.Syntax
 
-let index ~holes ~tests workspace =
+let record_effects index ~modname (impl : Typedtree.implementation) =
+  let lambda = Translmod.transl_implementation modname (impl.structure, impl.coercion) in
+  let resolve =
+    match Anf.lower ~use_builtins:false ~collect_exports:true lambda with
+    | Error _ -> (fun _ -> None)
+    | Ok (program, exported) ->
+        let facts = Arc_analysis.Program_facts.analyze ~exported (Anf_sccp.run program) in
+        fun path ->
+          let open Option.Syntax in
+          let* id = List.assoc_opt path exported in
+          let* _ = Ident.Map.find_opt id facts.known_funs in
+          let suspends, _, raises = Arc_analysis.Program_facts.effects facts id in
+          Some (raises <> Anf.No_raise, suspends)
+  in
+  let rec record parent path sg =
+    Frontend.iter_signature_slots (fun item slot ->
+      Option.iter (fun slot ->
+        let path = path @ [slot] in
+        let symbol = parent ^ "." ^ Ident.name (Types.signature_item_id item) in
+        match item with
+        | Types.Sig_module (_, _, {md_type = Mty_signature children; _}, _, _) ->
+            record symbol path children
+        | Sig_value (_, v, _) when (match Types.get_desc v.val_type with Tarrow _ -> true | _ -> false) ->
+            let pair = resolve path in
+            Semantic_index.record_effects index ~symbol
+              ~raises:(Option.map fst pair) ~suspends:(Option.map snd pair)
+        | _ -> ()) slot) sg
+  in
+  record modname [] impl.signature
+
+let index ~holes ~tests ~review workspace =
   let index = Semantic_index.create () in
   let rewrite = if holes then Semantic_index.prepare_holes else Fun.id in
   let implementation ~modname (unit : Typedtree.implementation) =
-    Semantic_index.implementation index ~modname unit.structure unit.signature
+    Semantic_index.implementation index ~modname unit.structure unit.signature;
+    if review then record_effects index ~modname unit
+  in
+  let interface ~modname sg =
+    Semantic_index.interface index ~modname sg;
+    if review then begin
+      let filename = !Location.input_name in
+      match Contracts.parse ~filename (Sys_util.read_file filename) with
+      | Error reason -> Location.raise_errorf "%s" reason
+      | Ok contracts ->
+          List.iter (fun (c : Contracts.t) ->
+            Semantic_index.record_contract index ~symbol:(modname ^ "." ^ c.name)
+              (Contracts.canonical c)) contracts
+    end
   in
   let on_test ~name ~modname (unit : Typedtree.implementation) =
     let file = !Location.input_name in
@@ -15,9 +58,10 @@ let index ~holes ~tests workspace =
   let on_test = if tests then Some on_test else None in
   let+ () = Misc.protect_refs [Misc.R (Clflags.keep_docs, true)] (fun () ->
     Workspace.inspect workspace ?on_test ~rewrite
-      ~interface:(Semantic_index.interface index) ~implementation ()) in
+      ~interface ~implementation ()) in
   index
 
 let run workspace ~json command target =
-  let* index = index ~holes:(command = "holes") ~tests:(command = "impact") workspace in
+  let* index = index ~holes:(command = "holes") ~tests:(command = "impact")
+    ~review:(command = "context") workspace in
   Semantic_index.query index ~json command target

@@ -69,3 +69,13 @@ raise or suspend. JSON encodes an inferred possibility as `true`, a ruled-out
 effect as `false`, and missing information as `null`. The optional `contract`
 field gives the canonical specification for the function. A conservative
 call summary alone does not prove a contract.
+
+## Behavior at a module boundary
+
+`ocpkg context` includes the canonical interface contract and an estimate
+of whether an exported function can raise or suspend. The estimate comes
+from the compiler's ANF analysis of the definition. A positive answer is
+conservative, especially for calls through closures or across modules.
+Unknown means that the compiler could not associate an analyzed function
+with that signature slot. These summaries describe the uninstrumented
+implementation. They do not establish purity or prove a contract.
