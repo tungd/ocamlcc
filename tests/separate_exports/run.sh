@@ -64,4 +64,27 @@ grep -Fq 'call extern $ocamlcc_apply1_raw(' "$work/fallback/consumer.ssa"
 "$compiler" build --stdlib-dir "$stdlib" -I "$work/units" "$work/entry.ml" \
     "$work/units/consumer.o" "$work/units/implementation.o" -o "$work/run"
 "$work/run"
+# An include must keep its original closure and sealed implementation
+# dependency even when clients inline saturated calls to a leaf.
+cat > "$work/letters.ml" <<'ML'
+include Char
+let is_a c = equal c 'a'
+ML
+cat > "$work/use_letters.ml" <<'ML'
+let same a b = Letters.equal a b
+let () =
+  assert (Letters.equal == Char.equal);
+  assert (same 'a' 'a' && not (same 'a' 'b'))
+ML
+"$compiler" build -c --stdlib-dir "$stdlib" --work-dir "$work/letters-build" \
+    "$work/letters.ml" -o "$work/units/letters.o"
+"$compiler" build --stdlib-dir "$stdlib" -I "$work/units" --work-dir "$work/use-build" \
+    "$work/use_letters.ml" "$work/units/letters.o" -o "$work/letters-check"
+"$work/letters-check"
+grep -Fq 'call extern $ocamlcc_init_Stdlib__Char__' "$work/letters-build/letters.ssa"
+grep -Fq 'call extern $ocamlcc_init_Letters__' "$work/use-build/use_letters.ssa"
+awk '/function l \$ocamlcc_Use_letters\.same\(/ { body = 1; found = 1 }
+     /^}/ { body = 0 }
+     body && /call / { indirect = 1 }
+     END { exit !found || indirect }' "$work/use-build/use_letters.ssa"
 echo 'separate export summaries: PASS'

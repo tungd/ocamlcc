@@ -764,9 +764,14 @@ let rec fold_module_bindings add_binding env =
 (* Recover function identities from immutable Lambda blocks, including the
    conservative field reads emitted when a signature projects a submodule.
    Mutable records can change through aliases and never establish a shape. *)
-type module_value = Unknown | Known_function of Ident.t | Structure of module_value array
+type module_value =
+  | Unknown
+  | Known_function of Ident.t
+  | Structure of module_value array
+  | Global_module of Ident.t
+  | Imported_field of Ident.t * int
 
-let exported_functions code =
+let exported_functions ~imports ~inline_initializers code =
   let open Lambda in
   let rec scan env expr =
     let bind env _ id rhs =
@@ -775,24 +780,50 @@ let exported_functions code =
     in
     let env, result = fold_module_bindings bind env expr in
     match result with
+    | Lprim (Pgetglobal id, [], _) -> Global_module id
     | Lvar id -> Option.value ~default:Unknown (Ident.Map.find_opt id env)
     | Lprim (Pmakeblock (0, Immutable, _), fields, _) ->
         Structure (Array.of_list (List.map (scan env) fields))
     | Lprim (Pfield (slot, _, _), [owner], _) ->
         (match scan env owner with
         | Structure fields when slot >= 0 && slot < Array.length fields -> fields.(slot)
+        | Global_module id -> Imported_field (id, slot)
         | _ -> Unknown)
     | _ -> Unknown
   in
+  (* [include] copies closures into the published block. Keep those exact
+     values, but give a closed leaf a separate local entry for direct calls.
+     Stamp the dependency on its original provider as for a local inline. *)
+  let entries = ref [] and initializers = ref inline_initializers in
+  let forward provider slot =
+    let open Option.Syntax in
+    let name = Ident.name provider in
+    let* exports = imports name in
+    let* fn = List.assoc_opt [slot] exports in
+    let* init = fn.inline_init in
+    let* leaf = fn.inline_lambda in
+    let* _ = Lambda_leaf.encode leaf in
+    let id = Ident.create_local "reexport" in
+    entries := (id, duplicate_function leaf) :: !entries;
+    initializers := (name, init) :: !initializers;
+    Some id
+  in
   let rec gather path acc = function
+    | Imported_field (provider, slot) ->
+        (match forward provider slot with
+        | Some id -> (List.rev path, id) :: acc
+        | None -> acc)
     | Known_function id -> (List.rev path, id) :: acc
     | Structure fields ->
         let acc = ref acc in
         Array.iteri (fun i field -> acc := gather (i :: path) !acc field) fields;
         !acc
-    | Unknown -> acc
+    | Unknown | Global_module _ -> acc
   in
-  gather [] [] (scan Ident.Map.empty code)
+  let exported = gather [] [] (scan Ident.Map.empty code) in
+  let code = List.fold_left (fun body (id, def) ->
+    Llet (Strict, Pgenval, id, Lfunction def, body)) code !entries in
+  code, exported, List.sort_uniq compare !initializers
 
 let propagate_immediate_constants code =
   let open Lambda in
@@ -1166,7 +1197,9 @@ let optimize ?(optimize = true) ?(int_bits = 63) ?(byte_access = fun _ -> None)
     lift_recursive_calls ~separate_groups:optimize code
   in
   let code, scalars = specialize_mutable_slots ~optimize ~byte_access code in
-  let exported = exported_functions code in
+  let code, exported, inline_initializers =
+    let imports = if optimize && collect_exports && int_bits = 63 then imports else fun _ -> None in
+    exported_functions ~imports ~inline_initializers code in
   let bindings = module_bindings code in
   let slots = module_captures bindings exported in
   let inline_bodies, export_ids =

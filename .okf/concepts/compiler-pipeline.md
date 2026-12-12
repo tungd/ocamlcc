@@ -593,6 +593,12 @@ Direct calls and calls through immutable aliases can use a leaf inside the Lambd
 inliner's existing import budget. The caller then runs its usual bounds,
 exception, finalizer and ownership passes on the copied expression.
 
+A native module that re-exports a sealed closed leaf, for example with
+`include Char`, publishes its own direct entry. The module block retains
+the original closure, so physical equality and partial application still
+work. The re-exporting module depends on the stamped initializer of the
+original provider. A caller can then inline through the second module.
+
 The caller initializes the provider through an implementation-stamped
 symbol. It delegates to the same once-only initializer used by ordinary
 calls. An older inlined object therefore requires the provider it was built
