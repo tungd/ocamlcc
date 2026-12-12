@@ -323,7 +323,7 @@ build $host/lib/pkg_vendor.cmx | $host/lib/pkg_vendor.o: host_compile lib/pkg_ve
 build $host/lib/pkg_vendor.cmi: host_compile lib/pkg_vendor.mli | $host/lib/digest_index.cmi $host/lib/ocpkg_format.cmi
 build $host/lib/ppx.cmx | $host/lib/ppx.o: host_compile lib/ppx.ml | $host/lib/build_cache.cmi $host/lib/build_cache.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/ppx.cmi $host/lib/sha256.cmi $host/lib/sha256.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/lib/ppx.cmi: host_compile lib/ppx.mli | $host/lib/build_cache.cmi $host/lib/sha256.cmi
-build $host/lib/project_query.cmx | $host/lib/project_query.o: host_compile lib/project_query.ml | $host/lib/project_query.cmi $host/lib/semantic_index.cmi $host/lib/semantic_index.cmx $host/lib/workspace.cmi $host/lib/workspace.cmx
+build $host/lib/project_query.cmx | $host/lib/project_query.o: host_compile lib/project_query.ml | $host/lib/anf.cmi $host/lib/anf.cmx $host/lib/anf_sccp.cmi $host/lib/anf_sccp.cmx $host/lib/arc_analysis.cmi $host/lib/arc_analysis.cmx $host/lib/contracts.cmi $host/lib/contracts.cmx $host/lib/frontend.cmi $host/lib/frontend.cmx $host/lib/project_query.cmi $host/lib/semantic_index.cmi $host/lib/semantic_index.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx $host/lib/workspace.cmi $host/lib/workspace.cmx
 build $host/lib/project_query.cmi: host_compile lib/project_query.mli | $host/lib/pkg_project.cmi
 build $host/lib/qbe_embed.cmx | $host/lib/qbe_embed.o: host_compile lib/qbe_embed.ml | $host/lib/qbe_embed.cmi
 build $host/lib/qbe_embed.cmi: host_compile lib/qbe_embed.mli

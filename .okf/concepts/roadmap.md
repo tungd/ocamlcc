@@ -6,7 +6,7 @@ tags: [roadmap, tooling, formal-verification, runtime]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-12T16:57:28Z
+  at: 2026-12-12T17:13:57Z
 sources:
   - id: design-doc
     resource: ../../docs/design.md
@@ -35,7 +35,8 @@ specification, whether a developer or an AI agent wrote it. Start with ordinary
 OCaml. Add contracts where a property matters, then use proof tools when
 tests alone cannot cover the input space.
 
-These priorities describe planned work in order. The first three share
+The implementation order is **1 → 2 → 3 → 5 → 6 → 7 → 8**. Priority 4
+is deferred while work focuses on the language. The first three share
 infrastructure with verification, so design source locations, symbol identities
 and incremental dependency tracking with proof diagnostics in mind.[^design-doc]
 
@@ -53,6 +54,18 @@ and incremental dependency tracking with proof diagnostics in mind.[^design-doc]
 Model integrations, schema derivation and validation, and application-specific
 effect abstractions belong in libraries. The compiler supplies general tools
 that work independently of the editor, coding agent or model.
+
+## Implementation plan and evidence
+
+| Priority | Current evidence | Next work |
+| --- | --- | --- |
+| 1 | `ninja -j1 ocpkg_check` exercises text and JSON diagnostics, and [debug builds](exception-backtraces.md) record source frames. | Check reraises and fiber boundaries. |
+| 2 | `ninja -j1 ocpkg_queries test_host_semantic_index_test` exercises typed navigation, test impact and expression holes. | Use the index to compare revisions. |
+| 3 | `ocpkg context` reports inferred suspension, exception behavior and canonical contracts. | Compare APIs, contracts and affected tests across revisions. |
+| 5 | `ninja -j1 ocpkg_contracts test_host_contracts_test` exercises interface contracts, runtime assertions and cache invalidation. | Share the contract representation with proof generation. |
+| 6 | The bounds regression below defines the target arithmetic cases. | Generate source-located obligations and solve them for both integer widths. |
+| 7 | Planned | Add proofs with explicit invariants and lemmas, incremental reuse and interactive replay. |
+| 8 | Planned | Validate optimizer decisions and formalize the corresponding compiler and runtime rules. |
 
 ## From a code change to a proof
 

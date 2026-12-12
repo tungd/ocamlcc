@@ -46,18 +46,22 @@ Commit `ocpkg.mod` and `ocpkg.lock` to share the dependency selection.
   vendor tree, runs tests, and prepares Merlin editor configuration. Native
   [PPX drivers](.okf/concepts/native-ppx.md) run on the host during cross builds.
 
-OCamlCC has its own runtime. Backtraces and `Sys.signal` are stubs. Ephemerons
+Use [interface contracts](docs/contracts.md) with `ocpkg test --contracts` to
+check preconditions and postconditions at runtime. Debug builds can capture
+[source-level exception backtraces](.okf/concepts/exception-backtraces.md).
+
+OCamlCC has its own runtime. `Sys.signal` is a stub. Ephemerons
 and closure serialization are unsupported. The [compatibility notes](.okf/concepts/stdlib-compatibility.md)
 and [upstream test results](#upstream-standard-library) describe coverage.
 
 ## Roadmap
 
-The next priorities are better compiler feedback, semantic navigation for
-editors and agents, review of API and behavior changes, and a smoother
-application development workflow.
+The current work focuses on compiler feedback, semantic tools for editors
+and agents, review of API and behavior changes, and formal verification.
+Application frameworks and library development are deferred.
 
-Formal verification is planned. We want to start with optional interface
-contracts and automatic checks that can explain failures with concrete inputs.
+The next step beyond executable contracts is automatic verification with
+concrete counterexamples.
 For example, a reviewer should be able to ask whether a guarded array access
 is safe with both 63-bit native integers and 31-bit embedded integers.
 The [eight priorities](.okf/concepts/roadmap.md#development-priorities) cover

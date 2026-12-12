@@ -27,6 +27,7 @@ proposed verification architecture.
 | [/concepts/arc-finalizers.md](/concepts/arc-finalizers.md) | draft | Finalizer ownership, resurrection and cycle collection. |
 | [/concepts/wren-fibers.md](/concepts/wren-fibers.md) | stable | Stackful fibers, shadow stack, and async poller (Phase 3). |
 | [/concepts/platform-abstraction-layer.md](/concepts/platform-abstraction-layer.md) | stable | Platform hooks, runtime profiles, and the Linux archive probe. |
+| [Exception backtraces](concepts/exception-backtraces.md) | stable | Native source frames and the Printexc interface. |
 | [/concepts/roadmap.md](/concepts/roadmap.md) | stable | Development priorities, verification examples and original compiler milestones. |
 | [/concepts/stdlib-compatibility.md](/concepts/stdlib-compatibility.md) | stable | Upstream stdlib overlays and native test execution. |
 | [/concepts/package-catalog.md](/concepts/package-catalog.md) | draft | Locked package recipes, verified vendoring, incremental builds, and standalone bundles. |

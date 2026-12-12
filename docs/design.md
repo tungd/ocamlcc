@@ -133,7 +133,8 @@ describe which services the host provides.
 
 The [compatibility notes](../.okf/concepts/stdlib-compatibility.md)
 describe public method dispatch, effect handlers and the limits of the
-runtime. Exception backtraces and `Sys.signal` currently use stubs.
+runtime. Debug builds support [exception backtraces](../.okf/concepts/exception-backtraces.md).
+`Sys.signal` currently uses a stub.
 
 ## 5. Cross-Compilation & Mobile FFI Workflow
 
@@ -180,9 +181,10 @@ optimization facts. A proof needs an explicit model of the operations it uses.
 
 ### 6.2 Specify and check a property
 
-A module author could state the bounds of a result in an interface. This
-example uses illustrative [Gospel](https://github.com/ocaml-gospel/gospel)-style
-comments. The current compiler does not check the contract.
+A module author can specify the bounds of a result in an interface.
+The [contract parser and runtime checks](contracts.md) support this
+[Gospel](https://github.com/ocaml-gospel/gospel)-style example. A runtime
+check covers calls that actually execute.
 
 ```ocaml
 val midpoint : int -> int -> int
@@ -205,7 +207,7 @@ operations explicitly. The [bounds example](../.okf/concepts/roadmap.md#from-a-c
 shows why target selection matters. Evaluate [Why3](https://why3.org/) for
 generating verification conditions and invoking SMT solvers. Keep the
 verification intermediate representation (IR) independent of the solver.
-Contract syntax and backend selection remain open.
+The proof backend remains open.
 
 ### 6.3 Review and reuse proof results
 
