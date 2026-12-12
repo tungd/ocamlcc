@@ -66,6 +66,7 @@ static void free_shadow_stack(FiberShadowStack *stack)
 
 static void fiber_free_buffers(Fiber *f)
 {
+    free_shadow_stack(&f->callstack);
     free_shadow_stack(&f->trace);
     fiber_drain_reuse(f);
     free_shadow_stack(&f->reuse);
@@ -215,21 +216,47 @@ void ocamlcc_trace_caller(uintptr_t site)
         *push_shadow_slots(&fiber->trace, 1) = site | 1u;
 }
 
-int64_t caml_get_exception_raw_backtrace(int64_t unit)
+void ocamlcc_trace_push(uintptr_t site)
 {
-    (void)unit;
-    FiberShadowStack *trace = &arc_fiber_current()->trace;
+    *push_shadow_slots(&arc_fiber_current()->callstack, 1) = site | 1u;
+}
+
+void ocamlcc_trace_pop(void)
+{
+    FiberShadowStack *stack = &arc_fiber_current()->callstack;
+    if (stack->next == stack->base)
+        pal_abort();
+    ocamlcc_trace_caller(*--stack->next - 1u);
+}
+
+static int64_t trace_snapshot(FiberShadowStack *trace, bool reverse, size_t limit)
+{
     size_t count = trace->base == NULL ? 0 : (size_t)(trace->next - trace->base);
+    if (count > limit)
+        count = limit;
     uint64_t *entries = arc_alloc_array(count, 1);
     arc_lock(&trace_lock);
     for (size_t i = 0; i < count; ++i) {
-        uintptr_t entry = trace->base[i];
+        uintptr_t entry = reverse ? *(trace->next - i - 1) : trace->base[i];
         if (pointer_set_insert(&trace_sites, entry - 1u, 64, false) < 0)
             pal_abort();
         entries[i] = entry;
     }
     arc_unlock(&trace_lock);
     return (int64_t)(uintptr_t)entries;
+}
+
+int64_t caml_get_exception_raw_backtrace(int64_t unit)
+{
+    (void)unit;
+    size_t limit = atomic_load_explicit(&trace_enabled, memory_order_relaxed) ? SIZE_MAX : 0;
+    return trace_snapshot(&arc_fiber_current()->trace, false, limit);
+}
+
+int64_t caml_get_current_callstack(int64_t depth)
+{
+    size_t limit = depth < 1 ? 0 : (size_t)(depth >> 1);
+    return trace_snapshot(&arc_fiber_current()->callstack, true, limit);
 }
 
 static bool known_site(uintptr_t site)
@@ -417,6 +444,7 @@ static void fiber_finish_destroy(Fiber *f)
 
 void fiber_collect_dead(Fiber *f, FiberValueVisitor record, void *ctx)
 {
+    free_shadow_stack(&f->callstack);
     free_shadow_stack(&f->trace);
     fiber_drain_reuse(f);
     fiber_visit_shadow(f, record, ctx);

@@ -60,3 +60,46 @@ ML
 cat actual
 grep -q '^Re-raised at Replay.reraised' actual
 grep -q '^snapshot restored' actual
+
+cat > uncaught.ml <<'ML'
+let () =
+  assert (Printexc.backtrace_status ());
+  ignore (Origin.raise_here 0)
+ML
+"$occ" build --debug --stdlib-dir "$stdlib" origin.ml uncaught.ml -o uncaught
+status=0
+OCAMLRUNPARAM=b ./uncaught 2>actual || status=$?
+cat actual
+test "$status" = 2
+grep -q '^Fatal error: exception Origin.Stop' actual
+grep -q '^Raised at Origin.raise_here' actual
+grep -q '^Called from Uncaught' actual
+
+cat > stack.ml <<'ML'
+let here () = let bt = Printexc.get_callstack 2 in assert (Printexc.raw_backtrace_length bt > 0); bt
+let outer () =
+  let bt = here () in
+  assert (Printexc.raw_backtrace_length bt = 2);
+  print_string (Printexc.raw_backtrace_to_string bt)
+let () =
+  Printexc.record_backtrace false;
+  assert (Printexc.raw_backtrace_length (Printexc.get_callstack 0) = 0);
+  outer ()
+ML
+"$occ" build --debug --stdlib-dir "$stdlib" stack.ml -o stack
+./stack > actual
+cat actual
+grep -q 'Stack.here in file "stack.ml", line 1' actual
+grep -q 'Stack.outer in file "stack.ml", line 3' actual
+
+# Standalone programs may have no reference to the Printexc compilation unit.
+cat > plain.ml <<'ML'
+let () = ignore (Origin.raise_here 0)
+ML
+"$occ" build --debug --single-thread-rc --stdlib-dir "$stdlib" origin.ml plain.ml -o plain
+status=0
+OCAMLRUNPARAM=b ./plain 2>actual || status=$?
+cat actual
+test "$status" = 2
+grep -q '^Raised at Origin.raise_here' actual
+grep -q '^Called from Plain' actual

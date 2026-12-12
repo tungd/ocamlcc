@@ -44,6 +44,7 @@ typedef struct Fiber {
     uint8_t      *c_stack;       /* NULL for root main-thread fiber */
     size_t        c_stack_bytes;
     FiberShadowStack values;    /* OCaml values */
+    FiberShadowStack callstack; /* active instrumented calls, outermost first */
     FiberShadowStack trace;     /* tagged immutable debug sites, innermost first */
     FiberShadowStack reuse;     /* reuse tokens cast through uintptr_t */
     struct Fiber *caller;        /* link back to resuming fiber */

@@ -54,7 +54,7 @@ external backtrace_status : unit -> bool = "caml_backtrace_status"
 external get_exception_raw_backtrace : unit -> 'a = "caml_get_exception_raw_backtrace"
 external convert_raw_backtrace_slot : 'a -> 'b = "caml_convert_raw_backtrace_slot"
 
-let get_current_callstack (_max_frames : int) : 'a = cast (array_make 0 0)
+external get_current_callstack : int -> 'a = "caml_get_current_callstack"
 let ml_debug_info_status () = 0
 
 let raw_backtrace_slot bt i =

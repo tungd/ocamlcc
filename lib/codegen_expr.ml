@@ -701,10 +701,7 @@ let emit_unwind b : t =
   (match try_handler b with
   | Some lcatch -> close_block b (Jmp lcatch)
   | None when in_initializer b ->
-      let ex = emit_call b "unex" Long { fn = Global "ocamlcc_get_exn"; args = [] } in
-      call_value b "arc_release_val" ex;
-      call_value b "ocamlcc_set_exn" (Int 0L);
-      call_void b "pal_abort" [];
+      call_void b "ocamlcc_uncaught_exception" [];
       close_block b Hlt
   | None -> close_block b (Ret (Some unit_const)));
   unit_const
@@ -880,11 +877,19 @@ and[@inline never] compile_checked_access hooks b tail id ce on_err on_ok =
 
 and[@inline never] compile_let hooks b tail id ce body =
   emit_loc b id;
+  let frame = match ce with
+    | App _ | DirectApp _ | Ccall _ | NativeCcall _ -> trace_site b ~is_raise:false id
+    | _ -> None
+  in
+  Option.iter (call_value b "ocamlcc_trace_push") frame;
   let v = compile_bound_cexpr hooks b ~tail:false ce in
   if not (block_is_open b) then unit_const
   else with_value b id v (fun () ->
-      if Arc_analysis.operation_can_raise ~finalizers:true Ident.Map.empty Ident.Set.empty ce then
-        trace_caller b id;
+      (match frame with
+       | Some _ -> call_void b "ocamlcc_trace_pop" []
+       | None ->
+           if Arc_analysis.operation_can_raise ~finalizers:true Ident.Map.empty Ident.Set.empty ce then
+             trace_caller b id);
       match ce, body with
       | (CreateBytes _ | MakeArrayInit _), CheckExn (_, on_err, on_ok) ->
           (* Checked allocators return a tagged failure value on error. *)

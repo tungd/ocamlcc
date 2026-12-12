@@ -35,7 +35,7 @@ let table =
     List.iter (fun name -> Hashtbl.add entries name entry) names
   in
 
-  add 1 ["caml_get_exception_raw_backtrace"];
+  add 1 ["caml_get_exception_raw_backtrace"; "caml_get_current_callstack"];
   add ~raises:true 1 ["caml_convert_raw_backtrace_slot"];
   add ~raises:true ~immediate:true 2 ["caml_restore_raw_backtrace"];
   add ~immediate:true 1 ["caml_record_backtrace"; "caml_backtrace_status"];

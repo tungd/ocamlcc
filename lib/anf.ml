@@ -304,6 +304,7 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
   let emit_cexpr ce = Let (id, ce, k ()) in
   let box rep computation =
     let raw = Ident.create_local "scalar" in
+    record_lambda_loc env raw lam;
     Let (raw, computation, emit_cexpr (BoxScalar (rep, Raw_scalar raw)))
   in
   let byte_load safe (kind : Byte_load.t) bytes index =
@@ -541,6 +542,7 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
             | None -> emit_cexpr call
             | Some rep ->
                 let raw = Ident.create_local "native_result" in
+                record_lambda_loc env raw lam;
                 Let (raw, call, emit_cexpr (BoxScalar (rep, Raw_scalar raw)))))
       | _ -> raise (Unsupported (describe lam)))
   | Lprim (Pgetglobal id, [], _) -> emit_cexpr (GetGlobal (Ident.name id))

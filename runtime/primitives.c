@@ -1150,6 +1150,52 @@ void ocamlcc_run_at_exit(void)
     flush_standard_stream(STDERR_FILENO);
 }
 
+#ifndef OCAMLCC_FREESTANDING
+/* Without Printexc in the linked units there is no registered handler.
+ * These immortal blocks use the Known_location layout in Codegen_ctx. */
+static void print_uncaught_trace(void)
+{
+    FiberShadowStack *trace = &arc_fiber_current()->trace;
+    for (uint64_t *entry = trace->base; entry != trace->next; ++entry) {
+        const int64_t *site = (const int64_t *)(uintptr_t)(*entry - 1u);
+        bool first = entry == trace->base;
+        const char *action = site[0] != 1
+            ? (first ? "Raised at" : "Re-raised at")
+            : (first ? "Raised by primitive operation at" : "Called from");
+        fprintf(stderr, "%s %s in file \"%s\", line%s %d", action,
+                (const char *)(uintptr_t)site[8], (const char *)(uintptr_t)site[1],
+                site[2] == site[5] ? "" : "s", (int)(site[2] >> 1));
+        if (site[2] != site[5])
+            fprintf(stderr, "-%d", (int)(site[5] >> 1));
+        fprintf(stderr, ", characters %d-%d\n", (int)(site[3] >> 1), (int)(site[6] >> 1));
+    }
+}
+#endif
+
+_Noreturn void ocamlcc_uncaught_exception(void)
+{
+#ifdef OCAMLCC_FREESTANDING
+    pal_abort();
+#else
+    int64_t exn = ocamlcc_get_exn();
+    ocamlcc_set_exn(0);
+    const int64_t *handler = caml_named_value("Printexc.handle_uncaught_exception");
+    if (handler != NULL) {
+        /* The registered handler snapshots the trace before running at_exit.
+         * The closure application consumes both the closure and the exception. */
+        arc_retain_val(*handler);
+        arc_release_val(ocamlcc_apply2_raw(*handler, exn, tag_int(false)));
+    } else {
+        char message[512];
+        ocamlcc_format_exn(exn, message, sizeof(message));
+        fprintf(stderr, "Fatal error: exception %s\n", message);
+        print_uncaught_trace();
+        arc_release_val(exn);
+    }
+    exit(2);
+#endif
+}
+
 void caml_sys_exit(int64_t code_val)
 {
     ocamlcc_exit_val(code_val);
@@ -1395,6 +1441,16 @@ void ocamlcc_set_argv(int argc, char **argv)
 {
     g_argc = argc;
     g_argv = argv;
+#ifndef OCAMLCC_FREESTANDING
+    const char *params = getenv("OCAMLRUNPARAM");
+    while (params != NULL && *params != 0) {
+        if (*params == 'b')
+            caml_record_backtrace(tag_int(params[1] != '=' || params[2] != '0'));
+        params = strchr(params, ',');
+        if (params != NULL)
+            params++;
+    }
+#endif
 }
 
 int64_t ocamlcc_sys_is_win32(int64_t ignored)

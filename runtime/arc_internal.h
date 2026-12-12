@@ -93,7 +93,8 @@ static inline int arc_trylock(ArcSpinLock *l)
 }
 
 
-ARC_PRIVATE void ocamlcc_trace_reset(void);
+ARC_PRIVATE int64_t caml_record_backtrace(int64_t enabled);
+void ocamlcc_trace_reset(void);
 void ocamlcc_reraise(int64_t exn);
 
 /* Cross-file allocator and collector state. Mutator and registry access
