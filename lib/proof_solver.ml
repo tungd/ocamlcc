@@ -19,9 +19,14 @@ let create ~root ~timeout_ms ~export =
   | Some solver ->
       Sys_util.io_result (fun () ->
         Unix.access solver [Unix.X_OK];
-        let solver = Sys_util.absolute_path solver in
-        let* solver_hash = Sha256.file solver in
-        let+ verifier_hash = Sha256.file (Sys_util.executable_path ()) in
+        let solver = Sys_util.realpath_or_self (Sys_util.absolute_path solver) in
+        let verifier = Sys_util.realpath_or_self (Sys_util.executable_path ()) in
+        let* cache = Target.cache_dir () in
+        let+ solver_hash, verifier_hash =
+          Digest_index.with_index ~cache ~workspace:root ~verify:false (fun index ->
+            let* solver_hash = Digest_index.file index solver in
+            let+ verifier_hash = Digest_index.file index verifier in
+            solver_hash, verifier_hash) in
         let fingerprint = Sha256.to_hex solver_hash ^ Sha256.to_hex verifier_hash in
         let cache = Filename.concat root ".ocpkg/cache/proof" in
         {solver; timeout_ms; cache; fingerprint; export})

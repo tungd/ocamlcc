@@ -78,7 +78,9 @@ results stay outside the `ocpkg` cache.
 
 The workspace stores successful solver receipts under `.ocpkg/cache/proof/`.
 The key combines SHA-256 fingerprints of the solver and verifier executables
-with the exact verification script. Each receipt must match its key. Changing
+with the exact verification script. The package digest index reuses
+executable hashes when the file identity, size, modification time and change
+time match. Each receipt must match its key. Changing
 the query or either executable triggers a fresh solve. The cache excludes
 counterexamples, timeouts, unknown results and failed invocations.
 `ocpkg clean` clears the workspace cache.

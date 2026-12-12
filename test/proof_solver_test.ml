@@ -9,6 +9,9 @@ let safe = {|
 
 let () =
   let initial = Sys.getenv_opt "OCC_Z3" in
+  let cache = Filename.temp_dir "solver-cache-" "" in
+  at_exit (fun () -> Sys_util.rm_rf cache);
+  Unix.putenv "OCC_CACHE" cache;
   Sys_util.with_temp_dir "mock solver-" (fun root ->
     let exe = Filename.concat root "z3" in
     Unix.putenv "OCC_Z3" exe;
@@ -19,6 +22,9 @@ let () =
       solve solver ~name:"Range.safe" ~inputs:[] ~smt:safe
     in
     assert (require (run "echo unsat") = (Proved,false));
+    (* Fingerprinting both binaries should reuse the package digest index.
+       Replacing the solver must still invalidate the successful receipt. *)
+    assert (Sys.file_exists (Filename.concat cache "stat-index"));
     assert (require (run "echo unknown") = (Unknown "solver returned unknown",false));
     assert (require (run "echo unknown") = (Unknown "solver returned unknown",false));
     assert (Result.is_error (run "echo unsat; exit 7"));
