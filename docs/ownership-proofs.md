@@ -48,6 +48,28 @@ non-immortal range.
   mutation accepts two matching large-object markers as proof of fit.
   See `test_slab_class_boundaries` in
   [the runtime tests](../tests/stdlib_runtime.c) for concrete boundaries.
+- **Unwind.** [Arc_pass.unwind_cleanup](../lib/arc_pass.ml) releases
+  ordinary owners, same-frame borrowed owners and mutable slots leaving
+  scope. References kept for a handler and the transferred exception
+  survive, even if they all alias. The mutation forgets the same-frame
+  owners. The concrete [mutable-slot tests](../test/arc_mutlet_test.ml)
+  exercise scope exits.
+- **Suspended fibers.** [Arc_views.rewrite_reuse](../lib/arc_views.ml)
+  extends a shadow batch with open tokens. After return, shadow entries
+  disappear without releasing values. An error frees the tokens before
+  unwinding. If the fiber is abandoned,
+  [fiber_free_buffers](../runtime/fiber.c) drains the roots and tokens.
+  The mutation misses the exceptional token pop. The
+  [runtime tests](../tests/stdlib_runtime.c) exercise both resumption
+  and abandonment of a real batch.
+- **Native calls.** [ANF lowering](../lib/anf.ml) consults registered
+  suspension effects before declaration attributes. Assuming truthful
+  effects, a call which switches fibers has shadow protection and one
+  which raises gets an exception check in a non-tail position. Returning
+  a borrowed argument as an owned result requires a retain, as in
+  [ocamlcc_opaque_identity](../runtime/arc.c). The mutation infers no
+  suspension from `[@@noalloc]`. See the [code generation checks](../test/native_ffi_test.ml)
+  and [native abandonment fixture](../tests/native_ffi/main.ml).
 
 These are hand-written local preservation lemmas about the specified rules.
 They assume correct liveness, heap classification and sequential execution.

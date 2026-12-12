@@ -92,3 +92,81 @@
 (assert (not (alloc (= primary requested))))
 (check-sat) ; witness alloc-reuse
 (pop 1)
+
+; Arc_pass.unwind_cleanup. Counts are for disjoint source slots, which
+; may all alias one object. The exception has already been transferred.
+(push 1)
+(declare-const locals Int)
+(declare-const frame-borrows Int)
+(declare-const muts Int)
+(declare-const saved-vars Int)
+(declare-const saved-muts Int)
+(declare-const in-exn Bool)
+(assert (and (>= locals 0) (>= frame-borrows 0) (>= muts 0)
+             (<= 0 saved-vars (+ locals frame-borrows)) (<= 0 saved-muts muts)))
+(define-fun unwinds ((drop-vars Int) (drop-muts Int)) Bool
+  (let ((initial (+ outside locals frame-borrows muts (bit in-exn))))
+    (and (>= drop-vars 0) (>= drop-muts 0)
+         (= (- initial drop-vars drop-muts)
+            (+ outside saved-vars saved-muts (bit in-exn))))))
+(push 1)
+(assert (not (unwinds (- (+ locals frame-borrows) saved-vars) (- muts saved-muts))))
+(check-sat) ; proof unwind
+(pop 1)
+; Treat a same-frame borrow as if it belonged to the caller.
+(assert (not (unwinds (- locals saved-vars) (- muts saved-muts))))
+(check-sat) ; witness unwind
+(pop 1)
+
+; Arc_pass.emit_shadowed_call, Arc_views.rewrite_reuse, fiber_free_buffers.
+; Count value entries pointing at this object, and non-null reuse tokens.
+; On return pop the batch without releasing entries, including on error.
+; On abandonment the runtime drains both stacks instead of returning.
+(push 1)
+(declare-const values Int)
+(declare-const tokens Int)
+(declare-const abandon Bool)
+(declare-const error Bool)
+(assert (and (>= values 0) (>= tokens 0)))
+(define-fun shadows ((popped Int) (freed Int) (released Int)) Bool
+  (and (= (- (+ outside values) released) (+ outside (ite abandon 0 values)))
+       (= (- tokens popped (ite abandon freed 0)) 0)
+       (= (- tokens freed) (ite (or error abandon) 0 tokens))))
+(define-fun finish ((pop-error Int)) Bool
+  (shadows (ite abandon 0 (ite error pop-error tokens))
+           (ite (or abandon error) tokens 0) (ite abandon values 0)))
+(push 1)
+(assert (not (finish tokens)))
+(check-sat) ; proof shadow
+(pop 1)
+; Forget to pop token shadows on the exceptional return.
+(assert (not (finish 0)))
+(check-sat) ; witness shadow
+(pop 1)
+
+; Anf.NativeCcall and Arc_analysis.call_can_suspend. A live argument owner
+; remains with the caller. A native result alias must bring a new owner.
+(push 1)
+(declare-const registered Bool)
+(declare-const yields Bool)
+(declare-const nosuspend Bool)
+(declare-const noalloc Bool)
+(declare-const switches Bool)
+(declare-const raises Bool)
+(declare-const alias Bool)
+(assert (=> switches (ite registered yields (not nosuspend))))
+(assert (=> raises (not noalloc)))
+(assert (=> raises (not alias)))
+(define-fun protect () Bool (ite registered yields (not nosuspend)))
+(define-fun safe-native ((shadow Bool) (check-exn Bool) (retain Bool)) Bool
+  (and (=> switches shadow)
+       (=> raises check-exn)
+       (= (- (+ outside 1 (bit retain)) 1) (+ outside (bit alias)))))
+(push 1)
+(assert (not (safe-native protect (not noalloc) alias)))
+(check-sat) ; proof native
+(pop 1)
+; Incorrectly infer nosuspend from noalloc.
+(assert (not (safe-native (and protect (not noalloc)) (not noalloc) alias)))
+(check-sat) ; witness native
+(pop 1)
