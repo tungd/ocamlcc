@@ -16,6 +16,8 @@ val arguments : t -> value list
 val path : t -> value
 val branch : t -> value -> value -> bool -> value
 val merge : t -> Location.t -> value -> value -> value -> value
+val optional : value option -> value
+val option_parts : Location.t -> value -> value * value option
 val bool : bool -> value
 val integer : t -> Location.t -> int -> value
 val primitive : t -> Location.t -> value -> string -> value list -> value

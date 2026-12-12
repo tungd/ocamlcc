@@ -9,7 +9,10 @@ type obligation = {
   feasibility : bool;
 }
 
-type value = Scalar of sort * string | Vector of value * sort * string
+type value =
+  | Scalar of sort * string
+  | Vector of value * sort * string
+  | Optional of value * value option
 type t = {
   bits : int;
   spec : Contracts.t;
@@ -58,6 +61,9 @@ let input t label sort =
 
 let parameter t (name, sort) =
   let value = match sort with
+    | Option element ->
+        let present = input t (name ^ ".is_some") Bool in
+        Optional (present, Some (input t (name ^ ".value") element))
     | Array element ->
         let length = input t (name ^ ".length") Int and data = fresh t in
         bprintf t.program "(assert (bvsge %s (_ bv0 %d)))\n(declare-const %s (Array %s %s))\n"
@@ -74,15 +80,25 @@ let branch t guard condition truth =
   let test = if truth then name condition else sprintf "(not %s)" (name condition) in
   define t Bool (sprintf "(and %s %s)" (name guard) test)
 
-let merge t loc condition yes no =
+let optional payload = Optional (bool (Option.is_some payload), payload)
+let option_parts loc = function
+  | Optional (present, payload) -> present, payload
+  | _ -> unsupported loc "expected an option"
+
+let rec merge t loc condition yes no =
   match yes, no with
   | Scalar (s, y), Scalar (s', n) when s = s' ->
       define t s (sprintf "(ite %s %s %s)" (scalar loc Bool condition) y n)
+  | Optional (a, x), Optional (b, y) ->
+      let payload = match x, y with
+        | Some x, Some y -> Some (merge t loc condition x y)
+        | None, z | z, None -> z in
+      Optional (merge t loc condition a b, payload)
   | _ -> unsupported loc "conditional container result"
 
 let check ?(feasibility=false) t loc kind guard property =
   let goal = sprintf "(assert (and %s (not %s)))\n" (scalar loc Bool guard) property in
-  let smt = Buffer.contents t.program ^ goal in
+  let smt = Buffer.contents t.program ^ (if feasibility then "; feasibility\n" else "") ^ goal in
   t.checks <- {kind; loc; inputs=List.rev t.inputs; smt; feasibility} :: t.checks
 
 let binary t loc ~checked guard op a b =
@@ -148,7 +164,13 @@ let clause t (c : clause) =
     | Integer n -> integer t loc n
     | Boolean b -> bool b
     | Length x -> length loc (emit guard x)
-    | Is_some _ | Get _ -> unsupported loc "option accessor"
+    | Is_some x -> fst (option_parts loc (emit guard x))
+    | Get x ->
+        let present, payload = option_parts loc (emit guard x) in
+        check t loc "option access" guard (scalar loc Bool present);
+        (match payload with
+         | Some value -> value
+         | None -> unsupported loc "cannot infer absent payload type")
     | Neg x -> binary t loc ~checked:true guard Sub (integer t loc 0) (emit guard x)
     | Not x -> negate t loc (emit guard x)
     | Bin (op, a, b) ->

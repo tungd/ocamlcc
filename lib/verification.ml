@@ -18,6 +18,10 @@ let bind env pat v =
   | Tpat_any -> env
   | _ -> reject pat.pat_loc "pattern binding"
 
+let is_option ty = match Types.get_desc ty with
+  | Tconstr (path, [_], _) -> Path.same path Predef.path_option
+  | _ -> false
+
 let rec evaluate t env guard e =
   let loc = e.exp_loc in
   let eval = evaluate t env guard in
@@ -29,6 +33,17 @@ let rec evaluate t env guard e =
   | Texp_constant (Const_int n) -> IR.integer t loc n
   | Texp_construct (_, c, []) when has_sort e.exp_type Bool ->
       IR.bool (c.cstr_name = "true")
+  | Texp_construct (_, c, args) when is_option e.exp_type ->
+      (match c.cstr_name, args with
+       | "None", [] -> IR.optional None
+       | "Some", [v] -> IR.optional (Some (eval v))
+       | _ -> reject loc "unknown option constructor")
+  | Texp_match (subject, cases, [], Total) ->
+      let cases = List.map (fun case ->
+        match split_pattern case.c_lhs with
+        | Some pat, None -> {case with c_lhs=pat}
+        | _ -> reject loc "exception pattern") cases in
+      match_cases t env guard (eval subject) cases
   | Texp_let (Nonrecursive, [binding], body) ->
       let value = eval binding.vb_expr in
       evaluate t (bind env binding.vb_pat value) guard body
@@ -50,6 +65,32 @@ let rec evaluate t env guard e =
       IR.primitive t loc guard name values
   | Texp_apply _ -> reject loc "call without a modeled primitive"
   | _ -> reject loc "expression outside the pure verification fragment"
+
+and match_cases t env guard subject = function
+  | [] -> reject Location.none "empty match"
+  | case :: rest ->
+      let pat = case.c_lhs in
+      let loc = pat.pat_loc in
+      if case.c_guard <> None then reject loc "guarded case";
+      let test, bindings = match pat.pat_desc with
+        | Tpat_var _ | Tpat_any -> IR.bool true, bind env pat subject
+        | Tpat_construct (_, c, [], _) when has_sort pat.pat_type Bool ->
+            IR.primitive t loc guard "%equal" [subject; IR.bool (c.cstr_name = "true")], env
+        | Tpat_construct (_, c, args, _) when is_option pat.pat_type ->
+            let present, payload = IR.option_parts loc subject in
+            (match c.cstr_name, args, payload with
+             | "Some", [p], Some v -> present, bind env p v
+             | "None", [], _ -> IR.primitive t loc guard "%boolnot" [present], env
+             | _ -> reject loc "unsupported option pattern")
+        | Tpat_constant (Const_int n) ->
+            IR.primitive t loc guard "%equal" [subject; IR.integer t loc n], env
+        | _ -> reject loc "unsupported pattern" in
+      (* The frontend proved exhaustiveness. Each preceding pattern has
+         failed on the path to the final arm. *)
+      if rest = [] then evaluate t bindings guard case.c_rhs
+      else
+        let selected = evaluate t bindings (IR.branch t guard test true) case.c_rhs in
+        IR.merge t loc test selected (match_cases t env (IR.branch t guard test false) subject rest)
 
 let lower bits (spec : Contracts.t) impl =
   let exported = List.find_map (function
