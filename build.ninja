@@ -459,12 +459,23 @@ build ocpkg_network_packages: run_script tests/ocpkg/network_packages.sh | toolc
   label = tests/ocpkg/network_packages.sh
 rule check_workspace
   command = python3 $in $builddir/bin/ocpkg
-  description = CHECK workspace diagnostics
+  description = CHECK $in
 
 build ocpkg_check: check_workspace tests/ocpkg/check.py | $builddir/bin/occ $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
 
 build ocpkg_queries: check_workspace tests/ocpkg/queries.py | $builddir/bin/occ $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
 build ocpkg_contracts: run_ocpkg_test tests/ocpkg/contracts.sh | toolchain
+# Optional formal verification dependencies stay out of ordinary builds.
+rule check_rules
+  command = python3 $in
+  description = PROVE $in
+
+build test_ownership_proofs: check_rules tests/ownership_proofs.py | tests/ownership_proofs.smt2
+build test_bounds_proofs: check_rules tests/bounds_proofs.py | tests/bounds_proofs.smt2 tests/ownership_proofs.py
+build test_bounds_lean: check_rules tests/bounds_lean.py | proofs/Bounds.lean
+build ocpkg_proof_lean: check_workspace tests/ocpkg/proof_lean.py | tools/proof-to-lean.py toolchain
+build test_lean: phony test_bounds_lean ocpkg_proof_lean
+build test_proofs: phony ocpkg_prove test_host_proof_solver_test test_host_sccp_validation_test test_host_bounds_test test_ownership_proofs test_bounds_proofs
 build ocpkg_prove: check_workspace tests/ocpkg/prove.py | toolchain
 build ocpkg_review: check_workspace tests/ocpkg/review.py | toolchain
 build ocpkg_test: phony ocpkg_review ocpkg_contracts ocpkg_check ocpkg_queries ocpkg_ppx ocpkg_ppx_jsont ocpkg_merlin ocpkg_pkg_config ocpkg_network_packages ocpkg_native_cli ocpkg_workspace_incremental ocpkg_wrapped_packages ocpkg_publish ocpkg_native_library ocpkg_arc_unix ocpkg_threads ocpkg_parallel_progress ocpkg_debug_release ocpkg_domainslib ocpkg_saturn_ws_deque ocpkg_tree_sitter ocpkg_sqlite3_callbacks ocpkg_path_packages
