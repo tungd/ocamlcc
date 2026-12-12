@@ -59,9 +59,9 @@ that work independently of the editor, coding agent or model.
 
 | Priority | Current evidence | Next work |
 | --- | --- | --- |
-| 1 | `ninja -j1 ocpkg_check` exercises text and JSON diagnostics, and [debug builds](exception-backtraces.md) record source frames. | Check reraises and fiber boundaries. |
-| 2 | `ninja -j1 ocpkg_queries test_host_semantic_index_test` exercises typed navigation, test impact and expression holes. | Use the index to compare revisions. |
-| 3 | `ocpkg context` reports inferred suspension, exception behavior and canonical contracts. | Compare APIs, contracts and affected tests across revisions. |
+| 1 | `ninja -j1 ocpkg_check` exercises text and JSON diagnostics, and [debug builds](exception-backtraces.md) record source frames. | `ninja -j1 test_exception_backtrace` covers replay and fiber boundaries. |
+| 2 | `ninja -j1 ocpkg_queries test_host_semantic_index_test` exercises typed navigation, test impact and expression holes. | Variant constructors and record fields link to type declarations. |
+| 3 | `ocpkg context` reports inferred suspension, exception behavior and canonical contracts. | `ninja -j1 ocpkg_review` compares APIs, contracts and affected tests across revisions. |
 | 5 | `ninja -j1 ocpkg_contracts test_host_contracts_test` exercises interface contracts, runtime assertions and cache invalidation. | Share the contract representation with proof generation. |
 | 6 | The bounds regression below defines the target arithmetic cases. | Generate source-located obligations and solve them for both integer widths. |
 | 7 | Planned | Add proofs with explicit invariants and lemmas, incremental reuse and interactive replay. |

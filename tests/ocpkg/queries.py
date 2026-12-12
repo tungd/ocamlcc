@@ -38,3 +38,7 @@ with tempfile.TemporaryDirectory(prefix='queries-') as tmp:
     (src/'model.ml').write_text('let count n = if n = 0 then raise Exit else n\n')
     facts = json.loads(cli('context', 'Model.count', '--json'))
     assert facts['effects'] == {'raises': True, 'suspends': False}, facts
+    (src/'main.ml').write_text('let choose (n : int) = Model.count [%hole]\n')
+    holes = json.loads(cli('holes', 'src/main.ml', '--json'))['holes']
+    assert len(holes) == 1 and holes[0]['expected'] == 'int', holes
+    assert 'n' in holes[0]['candidates'], holes

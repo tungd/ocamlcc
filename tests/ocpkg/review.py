@@ -55,6 +55,8 @@ def check(tool, root):
                and c["before"] is None and "bool" in c["after"] for c in changes), changes
     assert "reset" in (src / "total.ml").read_text()
     run(root, [tool, "diff", "missing-review-revision"], fails=True)
+    (root / "ocpkg.lock").write_text((root / "ocpkg.lock").read_text() + "\n")
+    assert "different dependencies or locks" in run(root, diff, fails=True)
 
 
 with tempfile.TemporaryDirectory(prefix="ocpkg-review-test-") as tmp:

@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-13 (codex/1) — Added `ocpkg diff REV` for API, contract and inferred effect changes, with callers and tests from both versions. Updated [backtrace compatibility](/concepts/stdlib-compatibility.md) and exercised typed holes through the CLI.
+
 - 2026-12-13 (codex/1) — Added [source backtraces](/concepts/exception-backtraces.md), optional interface contract checks and inferred call effects in symbol context. Recorded the [language implementation plan](/concepts/roadmap.md#implementation-plan-and-evidence) with application development deferred.
 
 - 2026-12-13 (codex/1) — Added typed workspace queries and `[%hole]` exploration. `ocpkg impact` follows references into manifest tests. See `docs/semantic-tooling.md`.
