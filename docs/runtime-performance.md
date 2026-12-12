@@ -145,3 +145,67 @@ in CCString. The search does not use those closures.
 The initial two-pair probe took 2.981 s on OCamlCC versus 0.575 s on
 stock. Re-exporting a sealed leaf through `include Char` lets the
 compiler inline character equality inside the KMP loop.
+
+## Native compilation time
+
+On the same M4 Pro, we timed direct compiler invocations using the same
+OCamlCC binary as `4817b72` and stock OCaml 5.5.0. The first five programs
+are the ones above. The sixth uses the default `make_package` fixture in
+[compile-memory.py](../tools/compile-memory.py), with 24 dependent library
+modules, their interfaces and one main module. Both fixture executables
+printed the expected answer. These are compiler driver timings, including
+assembly and linking. They exclude package resolution, Dune and `ocpkg`.
+
+Each cell shows median **elapsed / CPU seconds** across four measured
+pairs. Host load varied substantially. For instance, stock Containers
+used 0.727 CPU seconds but took 7.301 seconds to finish. Use the elapsed
+times as observations of this shared machine.
+
+| Workload | Stock clean | OCamlCC clean | OCamlCC repeat | OCamlCC cache disabled |
+| --- | ---: | ---: | ---: | ---: |
+| Domainslib | 0.441 / 0.307 | 1.096 / 0.620 | 0.978 / 0.519 | 0.380 / 0.229 |
+| Js_of_ocaml | 0.677 / 0.237 | 1.613 / 0.735 | 0.952 / 0.523 | 0.727 / 0.349 |
+| Batteries | 0.501 / 0.317 | 1.245 / 0.669 | 1.720 / 0.534 | 0.524 / 0.269 |
+| Sandmark | 0.621 / 0.311 | 2.712 / 0.630 | 2.666 / 0.447 | 0.635 / 0.290 |
+| Containers | 7.301 / 0.727 | 24.228 / 2.537 | 10.162 / 0.989 | 19.623 / 1.689 |
+| 25 modules | 15.089 / 5.462 | 50.475 / 11.214 | 24.129 / 5.037 | 17.668 / 5.748 |
+
+Each pair started with two fresh directories and identical source files.
+We alternated which compiler ran first. Stock ran `ocamlopt -O3` twice.
+OCamlCC ran `occ build --release --single-thread-rc --cache-dir cache -v`
+twice, then replaced the cache and logging options with `--no-cache`.
+The first invocation populated an empty cache. The second reported zero
+units compiled and all units cached. It still linked the executable.
+The cache-disabled measurement always came last within the OCamlCC group,
+so it also benefited from warm filesystem state.
+
+The [samples](compile-and-scaling-samples.csv) include the repeated stock
+command, which recompiles the sources, and a separate `-c` object-only
+measurement for each single-file case. Pair zero is the excluded warmup.
+The `bypass` rows and OCamlCC object measurements use `--no-cache`.
+The difference between cold and bypass builds warrants profiling the
+[toolchain fingerprints](../lib/driver.ml) and [cache writes](../lib/build_cache.ml).
+These measurements do not isolate the cost of either operation.
+
+## Parallel execution
+
+We ran the unmodified [Domainslib spectral norm benchmark](https://github.com/ocaml-multicore/domainslib/blob/2a884868ff69c13ecef8efecca9ba1102ff11a7f/test/spectralnorm2_multicore.ml)
+at dimension 2,000. The domain count includes the caller. Stock used
+`ocamlfind ocamlopt -O3 -package domainslib -linkpkg` with Domainslib 0.5.2.
+OCamlCC used `occ build --release --no-cache`, default threaded ARC and
+the [0.5.2 port](../packages/ports/domainslib/README.md). The different
+schedulers make this a comparison of the two complete runtime stacks.
+
+| Total domains | Stock elapsed | OCamlCC elapsed | Stock speedup | OCamlCC speedup |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.457 s | 0.845 s | 1.00× | 1.00× |
+| 2 | 1.317 s | 0.791 s | 1.11× | 1.07× |
+| 4 | 1.494 s | 0.567 s | 0.97× | 1.49× |
+| 8 | 2.505 s | 0.428 s | 0.58× | 1.98× |
+
+Speedup divides each compiler's one-domain median by its median at the
+given count. We rotated the order of domain counts, alternated compilers
+and ran one benchmark process at a time. All 56 executions printed
+`1.274224152`. The [run samples](compile-and-scaling-samples.csv) include
+one warmup and six measured pairs per count. Other workloads shared the
+machine, so this run cannot establish scaling on an idle host.
