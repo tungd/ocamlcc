@@ -67,3 +67,39 @@ alternative. The solver must find the claim's negation unsatisfiable and
 produce a satisfiable result for the mutation. These checks concern the
 written model. The correspondence between the OCaml checker and the model
 remains a review obligation.
+
+## A preservation theorem for the pure fragment
+
+[`proofs/Bounds.lean`](../proofs/Bounds.lean) defines the source evaluator,
+an executable optimizer and the theorem `OCamlCC.Bounds.compile_correct`.
+Run `python3 tests/bounds_lean.py` with Lean 4 on the search path, or set
+`OCC_LEAN` to the executable. The test also changes the upper-bound rule to
+check only the first byte and verifies that Lean rejects the safety proof.
+
+The theorem quantifies over every bit width, register file, read function,
+program and certificate producer. Evaluation after optimization has the
+same result as before, including the distinction between a value, a bounds
+exception and a division-by-zero exception. The language has bit-vector
+addition, signed guards, let binding, division and reads of 1, 2, 4 or 8
+units from one immutable receiver. A read outside the receiver without a
+check has an arbitrary result. The theorem therefore cannot depend on
+unchecked reads coincidentally trapping.
+
+`replay_sound` proves the difference-path rule by induction on the steps.
+`accepted_safe` combines the lower and upper paths. The preservation proof
+tracks facts through both branch outcomes. It forgets prior facts on a
+register rebind. Concrete examples correspond to cases in
+[`test/bounds_test.ml`](../test/bounds_test.ml).
+
+| Regression | Decision in the formal fragment |
+| --- | --- |
+| `exact_expression` | Both guards refer to the same wrapped `i + 1`. The one-unit check is removed at 31 and 63 bits. |
+| `incomplete_word` | A path covering one byte leaves the four-byte check in place. |
+| `can_wrap_low` | A nonnegative `i` gives no lower bound on a wrapped `i + 1`. With `i = 1073741823` and length 1 at 31 bits, removing the check would lose the exception. |
+
+The Lean checker models direct lexical paths with mathematical weight
+accumulation. The OCaml checker additionally validates range edges,
+nonwrapping offset witnesses and signed 64-bit accumulation. The SMT
+queries above cover those arithmetic rules. There is no verified extraction
+from Lean into the compiler, and the theorem makes no claim about the
+complete Lambda language or the native backend.
