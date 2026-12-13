@@ -5,11 +5,14 @@ import csv
 import fcntl
 import hashlib
 import json
+import os
 import platform
 import resource
 import statistics
 import subprocess
+import tarfile
 import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +46,38 @@ def source(repo, rev, paths):
         run("git", "fetch", "--depth=1", "--no-tags",
             f"https://github.com/{repo}.git", rev, cwd=cache)
     return [run("git", "show", f"{rev}:{path}", cwd=cache) for path in paths]
+
+
+def archive_file(url, digest):
+    cache = BUILD / "archives"
+    cache.mkdir(parents=True, exist_ok=True)
+    dst = cache / digest
+    if dst.exists():
+        if sha(dst.read_bytes()) == digest:
+            return dst
+        dst.unlink()
+    ocpkg = Path.home() / ".cache/ocpkg/archives" / digest
+    if ocpkg.exists():
+        data = ocpkg.read_bytes()
+        if sha(data) == digest:
+            dst.write_bytes(data)
+            return dst
+    data = urllib.request.urlopen(url, timeout=60).read()
+    if sha(data) != digest:
+        raise RuntimeError(f"SHA-256 mismatch for {url}")
+    dst.write_bytes(data)
+    return dst
+
+
+def extract_tar_files(archive_path, root_prefix, mappings):
+    out = {}
+    with tarfile.open(archive_path, "r:*") as tf:
+        for dst_name, rel_path in mappings:
+            member = tf.extractfile(f"{root_prefix}/{rel_path}")
+            if member is None:
+                raise RuntimeError(f"missing {root_prefix}/{rel_path} in {archive_path}")
+            out[dst_name] = member.read()
+    return out
 
 
 def sandmark():
@@ -118,8 +153,191 @@ let () =
     return rev, {"CCChar.ml": char, "CCString.ml": string, "bench_find.ml": main}, ["128"]
 
 
-CASES = {"sandmark": sandmark, "js_of_ocaml": js_of_ocaml,
-         "domainslib": domainslib, "batteries": batteries, "containers": containers}
+def binarytrees():
+    rev = "5605805954a00497ed197c930641cddd580e1507"
+    ml, = source("ocaml-bench/sandmark", rev, ["benchmarks/benchmarksgame/binarytrees5.ml"])
+    return rev, {"binarytrees5.ml": ml}, ["18"]
+
+
+def map_bench():
+    rev = "5605805954a00497ed197c930641cddd580e1507"
+    ml, = source("ocaml-bench/sandmark", rev, ["benchmarks/stdlib/map_bench.ml"])
+    # Keep the upstream IntMap definition, initial map, and operation kernels;
+    # replace the CLI dispatch with a deterministic multi-operation checksum run.
+    body = ml[:ml.index(b"let () =\n")]
+    driver = b"""
+let () =
+  let n = int_of_string Sys.argv.(1) in
+  let m1 = map_add (n * 1000) in
+  let m2 = map_add_duplicate (n * 500) in
+  let m3 = map_remove (n * 1000) in
+  let c1 = IntMap.fold (fun k v acc -> acc + k + v) m1 0 in
+  let c2 = IntMap.cardinal m2 + IntMap.cardinal m3 in
+  let c3 = ref 0 in
+  for _ = 1 to n do
+    c3 := !c3 + IntMap.fold (fun k v acc -> acc + k + v) map 0;
+    if IntMap.for_all (fun x y -> x < size && y < size) map then incr c3;
+    (match IntMap.find_opt (size / 2) map with Some v -> c3 := !c3 + v | None -> ());
+    let m4 = IntMap.map (fun a -> 2 * a) map in
+    c3 := !c3 + (match IntMap.find_opt 42 m4 with Some v -> v | None -> 0)
+  done;
+  Printf.printf "%d %d %d\\n" c1 c2 !c3
+"""
+    return rev, {"map_bench.ml": body + driver}, ["300"]
+
+
+def jsont_bench():
+    bytesrw_sha = "d9cc6ff9940fb0d3732b1119b95961099d282b818012d899b1860abd0c478593"
+    jsont_sha = "a90a5efaa8d01fa97596a16f94c6eecc8cf4d4b4b64e30e4262e88d233f71159"
+    sandmark_rev = "5605805954a00497ed197c930641cddd580e1507"
+    bytesrw_pkg = archive_file("https://erratique.ch/software/bytesrw/releases/bytesrw-0.1.0.tbz", bytesrw_sha)
+    jsont_pkg = archive_file("https://github.com/dbuenzli/jsont/archive/refs/tags/v0.4.0.tar.gz", jsont_sha)
+    sample_json, = source("ocaml-bench/sandmark", sandmark_rev, ["benchmarks/yojson/sample.json"])
+    # Topological compilation order matching ocamldep -sort
+    files = {}
+    b_map = extract_tar_files(bytesrw_pkg, "bytesrw-0.1.0", [
+        ("bytesrw.mli", "src/bytesrw.mli"),
+        ("bytesrw_fmt.mli", "src/bytesrw_fmt.mli"),
+        ("bytesrw_fmt.ml", "src/bytesrw_fmt.ml"),
+        ("bytesrw_hex.mli", "src/bytesrw_hex.mli"),
+        ("bytesrw_hex.ml", "src/bytesrw_hex.ml"),
+        ("bytesrw_utf.mli", "src/bytesrw_utf.mli"),
+        ("bytesrw.ml", "src/bytesrw.ml"),
+        ("bytesrw_utf.ml", "src/bytesrw_utf.ml"),
+    ])
+    j_map = extract_tar_files(jsont_pkg, "jsont-0.4.0", [
+        ("jsont_base.mli", "src/jsont_base.mli"),
+        ("jsont_base.ml", "src/jsont_base.ml"),
+        ("jsont.mli", "src/jsont.mli"),
+        ("jsont.ml", "src/jsont.ml"),
+        ("jsont_bytesrw.mli", "src/bytesrw/jsont_bytesrw.mli"),
+        ("jsont_bytesrw.ml", "src/bytesrw/jsont_bytesrw.ml"),
+    ])
+    order = [
+        "bytesrw.mli", "bytesrw_fmt.mli", "bytesrw_fmt.ml", "bytesrw_hex.mli", "bytesrw_hex.ml",
+        "bytesrw_utf.mli", "jsont_base.mli", "jsont_base.ml", "jsont.mli", "jsont.ml",
+        "jsont_bytesrw.mli", "bytesrw.ml", "bytesrw_utf.ml", "jsont_bytesrw.ml",
+    ]
+    all_src = {**b_map, **j_map}
+    for name in order:
+        files[name] = all_src[name]
+    files["bench_jsont.ml"] = b"""
+let rec count_json (nodes, keys, strs, nums) = function
+  | Jsont.Null _ | Jsont.Bool _ -> (nodes + 1, keys, strs, nums)
+  | Jsont.Number _ -> (nodes + 1, keys, strs, nums + 1)
+  | Jsont.String _ -> (nodes + 1, keys, strs + 1, nums)
+  | Jsont.Array (items, _) ->
+      List.fold_left count_json (nodes + 1, keys, strs, nums) items
+  | Jsont.Object (mems, _) ->
+      List.fold_left
+        (fun (n, k, s, f) (_name, v) -> count_json (n, k + 1, s, f) v)
+        (nodes + 1, keys, strs, nums) mems
+
+let () =
+  let path = Sys.argv.(1) in
+  let iters = int_of_string Sys.argv.(2) in
+  let input = In_channel.with_open_bin path In_channel.input_all in
+  let total_nodes = ref 0 in
+  let total_keys = ref 0 in
+  let total_strs = ref 0 in
+  let total_nums = ref 0 in
+  let total_out = ref 0 in
+  for _ = 1 to iters do
+    match Jsont_bytesrw.decode_string Jsont.json input with
+    | Error err -> failwith err
+    | Ok doc ->
+        let n, k, s, f = count_json (0, 0, 0, 0) doc in
+        total_nodes := !total_nodes + n;
+        total_keys := !total_keys + k;
+        total_strs := !total_strs + s;
+        total_nums := !total_nums + f;
+        (match Jsont_bytesrw.encode_string Jsont.json doc with
+         | Error err -> failwith err
+         | Ok encoded -> total_out := !total_out + String.length encoded)
+  done;
+  Printf.printf "%d %d %d %d %d\\n" !total_nodes !total_keys !total_strs !total_nums !total_out
+"""
+    return f"jsont-{jsont_sha[:12]}", files, ["sample.json", "80"], {"sample.json": sample_json}
+
+
+def cmarkit_bench():
+    cmarkit_sha = "d790b56985e9e4905751e6f529ab4f5e986cfe20475d2899dad80ef0555ffe37"
+    pkg = archive_file("https://erratique.ch/software/cmarkit/releases/cmarkit-0.4.0.tbz", cmarkit_sha)
+    files = extract_tar_files(pkg, "cmarkit-0.4.0", [
+        ("cmarkit_data_html.ml", "src/cmarkit_data_html.ml"),
+        ("cmarkit_data_uchar.ml", "src/cmarkit_data_uchar.ml"),
+        ("cmarkit_data.mli", "src/cmarkit_data.mli"),
+        ("cmarkit_data.ml", "src/cmarkit_data.ml"),
+        ("cmarkit_base.mli", "src/cmarkit_base.mli"),
+        ("cmarkit_base.ml", "src/cmarkit_base.ml"),
+        ("cmarkit.mli", "src/cmarkit.mli"),
+        ("cmarkit.ml", "src/cmarkit.ml"),
+        ("cmarkit_renderer.mli", "src/cmarkit_renderer.mli"),
+        ("cmarkit_renderer.ml", "src/cmarkit_renderer.ml"),
+        ("cmarkit_commonmark.mli", "src/cmarkit_commonmark.mli"),
+        ("cmarkit_commonmark.ml", "src/cmarkit_commonmark.ml"),
+        ("cmarkit_html.mli", "src/cmarkit_html.mli"),
+        ("cmarkit_html.ml", "src/cmarkit_html.ml"),
+        ("cmarkit_latex.mli", "src/cmarkit_latex.mli"),
+        ("cmarkit_latex.ml", "src/cmarkit_latex.ml"),
+    ])
+    docs = extract_tar_files(pkg, "cmarkit-0.4.0", [
+        ("README.md", "README.md"),
+        ("CHANGES.md", "CHANGES.md"),
+        ("basic.exts.md", "test/expect/basic.exts.md"),
+        ("bugs.exts.md", "test/expect/bugs.exts.md"),
+    ])
+    corpus = (docs["README.md"] + b"\n" + docs["CHANGES.md"] + b"\n"
+              + docs["basic.exts.md"] + b"\n" + docs["bugs.exts.md"]) * 4
+    files["bench_cmarkit.ml"] = b"""
+let () =
+  let path = Sys.argv.(1) in
+  let iters = int_of_string Sys.argv.(2) in
+  let md = In_channel.with_open_bin path In_channel.input_all in
+  let total_len = ref 0 in
+  let checksum = ref 0 in
+  for _ = 1 to iters do
+    let doc = Cmarkit.Doc.of_string ~strict:false md in
+    let html = Cmarkit_html.of_doc ~safe:false doc in
+    let len = String.length html in
+    total_len := !total_len + len;
+    if len > 0 then checksum := !checksum lxor Char.code html.[len / 2]
+  done;
+  Printf.printf "%d %d\\n" !total_len !checksum
+"""
+    return f"cmarkit-{cmarkit_sha[:12]}", files, ["corpus.md", "250"], {"corpus.md": corpus}
+
+
+def lexifi_g2pp():
+    rev = "5605805954a00497ed197c930641cddd580e1507"
+    names = [
+        "date.mli", "date.ml",
+        "math.mli", "math.ml",
+        "optimization.mli", "optimization.ml",
+        "g2pp_calibration.mli", "g2pp_calibration.ml",
+        "main.ml",
+    ]
+    contents = source("ocaml-bench/sandmark", rev, [f"benchmarks/lexifi-g2pp/{n}" for n in names])
+    return rev, dict(zip(names, contents)), []
+
+
+CORE_CASES = {
+    "sandmark": sandmark,
+    "js_of_ocaml": js_of_ocaml,
+    "domainslib": domainslib,
+    "batteries": batteries,
+    "containers": containers,
+}
+
+BROAD_CASES = {
+    "binarytrees": binarytrees,
+    "map": map_bench,
+    "jsont": jsont_bench,
+    "cmarkit": cmarkit_bench,
+    "lexifi_g2pp": lexifi_g2pp,
+}
+
+CASES = {**CORE_CASES, **BROAD_CASES}
 
 
 def sha(data):
@@ -131,10 +349,20 @@ def cpu():
     return usage.ru_utime + usage.ru_stime
 
 
+def unpack_case(name):
+    res = CASES[name]()
+    if len(res) == 3:
+        rev, sources, args = res
+        return rev, sources, args, {}
+    return res
+
+
 def compare(name, pairs):
-    rev, sources, args = CASES[name]()
+    rev, sources, args, data_files = unpack_case(name)
     out = BUILD / name / str(time.time_ns())
     out.mkdir(parents=True)
+    for fname, content in data_files.items():
+        (out / fname).write_bytes(content)
     print(out, flush=True)
     preflight()
     commands = {"stock": ["ocamlopt", "-O3"],
@@ -162,7 +390,8 @@ def compare(name, pairs):
             before = cpu()
             start = time.perf_counter()
             data = run("./bench-" + key, *args, cwd=out)
-            pair[key] = dict(wall=time.perf_counter() - start, cpu=cpu() - before)
+            pair[key] = dict(wall=time.perf_counter() - start, cpu=cpu() - before,
+                             loadavg_1m=os.getloadavg()[0])
             if not data:
                 raise ValueError("benchmark produced no checkable output")
             if expected is None:
@@ -187,35 +416,50 @@ def report(record):
         print(f"{metric} median stock {stock:.6f} s, occ {occ:.6f} s, {100*(occ/stock-1):+.2f}%")
 
 
-def write_samples(records):
-    path = BUILD / f"samples-{time.time_ns()}.csv"
+def write_samples(records, csv_out=None):
+    path = csv_out or (BUILD / f"samples-{time.time_ns()}.csv")
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["project", "pair", "first", "stock_wall_s", "occ_wall_s",
-                         "stock_cpu_s", "occ_cpu_s", "stdout_sha256"])
+                         "stock_cpu_s", "occ_cpu_s", "stock_load1", "occ_load1", "stdout_sha256"])
         for record in records:
             for i, pair in enumerate([record["warmup"], *record["runs"]]):
                 times = [f"{pair[k][metric]:.9f}" for metric in ("wall", "cpu")
                          for k in ("stock", "occ")]
-                writer.writerow([record["project"], i, next(iter(pair)), *times, record["output_sha256"]])
+                loads = [f"{pair[k]['loadavg_1m']:.2f}" for k in ("stock", "occ")]
+                writer.writerow([record["project"], i, next(iter(pair)), *times, *loads, record["output_sha256"]])
     print(path)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("project", choices=[*CASES, "all"])
+    parser.add_argument("project", choices=[*CASES, "all"], nargs="+")
+    parser.add_argument("--group", choices=["core", "broad", "all"], default="all")
     parser.add_argument("--pairs", type=int, default=7)
+    parser.add_argument("--csv-out", type=Path)
     options = parser.parse_args()
     if options.pairs < 1:
         parser.error("expected at least one measured pair")
+    if options.project == ["all"]:
+        if options.group == "core":
+            selected = list(CORE_CASES)
+        elif options.group == "broad":
+            selected = list(BROAD_CASES)
+        else:
+            selected = list(CASES)
+    else:
+        if "all" in options.project:
+            parser.error("'all' cannot be combined with individual project names")
+        selected = options.project
     BUILD.mkdir(exist_ok=True, parents=True)
     with (BUILD / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         records = []
-        for name in CASES if options.project == "all" else [options.project]:
+        for name in selected:
             record = compare(name, options.pairs)
             if records and record["occ_sha256"] != records[0]["occ_sha256"]:
                 raise RuntimeError("compiler changed between projects")
             report(record)
             records.append(record)
-        write_samples(records)
+        write_samples(records, options.csv_out)

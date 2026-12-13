@@ -5,11 +5,13 @@ Run from the repository root on an idle host with Git, Python 3, Ninja,
 
 ```sh
 ninja toolchain
-python3 tools/runtime-bench.py all --pairs 24
+python3 tools/runtime-bench.py all --group core --pairs 24
+python3 tools/runtime-bench.py all --group broad --pairs 7 --csv-out docs/runtime-samples-broad.csv
 ```
 
-Select one project with `sandmark`, `js_of_ocaml`, `domainslib`, `batteries`
-or `containers` in place of `all`. The runner fetches pinned sources into
+Select one project with `sandmark`, `js_of_ocaml`, `domainslib`, `batteries`,
+`containers`, `binarytrees`, `map`, `jsont`, `cmarkit` or `lexifi_g2pp` in
+place of `all`. The runner fetches pinned sources into
 `build/runtime-bench`. Each compiler gets a fresh directory containing the
 same bytes. These single-threaded workloads use `ocamlopt -O3` and
 `occ build --release --single-thread-rc`.
@@ -67,6 +69,32 @@ order and output hashes, including the excluded warmup.
 | Domainslib fib 42 | −13.98% | +1.89% |
 | Batteries array Kahan pair | +7.15% | +2.54% |
 | OCaml Containers KMP | −0.64% | −7.45% |
+
+### Broadened workloads (allocation, JSON, parsing, persistent maps, multi-module app)
+
+To test beyond tight numeric and string-scan loops, we added five pinned
+workloads covering heap allocation (`binarytrees5` depth 18), persistent AVL
+trees (`map_bench` `IntMap`), RFC 8259 JSON decoding/traversal/encoding
+(`bytesrw` 0.1.0 + `jsont` 0.4.0 on Sandmark's `sample.json`, 80 iterations),
+CommonMark parsing and HTML rendering (`cmarkit` 0.4.0 on its own docs, 250
+iterations), and a 5-module financial calibration workload (`lexifi-g2pp`).
+
+Each cell below reports medians across seven measured pairs (plus one excluded
+warmup pair, alternating execution order) on the same shared M4 Pro host
+(`loadavg_1m` 20.3–33.1). All 80 executions produced byte-for-byte identical
+stdout within each workload. See [raw samples](runtime-samples-broad.csv).
+
+| Workload | Stock wall | OCamlCC wall | Wall change | Stock CPU | OCamlCC CPU | CPU change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Binarytrees (depth 18) | 1.517 s | 3.859 s | +154.42% | 0.605 s | 1.338 s | +121.24% |
+| Map (`IntMap` ops) | 0.767 s | 2.610 s | +240.47% | 0.335 s | 1.187 s | +254.82% |
+| Jsont (`sample.json` × 80) | 0.880 s | 2.275 s | +158.48% | 0.543 s | 1.173 s | +115.99% |
+| Cmarkit (CommonMark × 250) | 1.251 s | 3.774 s | +201.67% | 0.523 s | 1.377 s | +163.26% |
+| LexiFi G2++ calibration | 10.172 s | 54.179 s | +432.64% | 5.172 s | 29.964 s | +479.40% |
+
+Across these allocation-heavy, persistent-tree, parser/AST, and closure/float
+multi-module workloads, stock OCaml's bump-pointer minor heap outperformed
+Perceus ARC + slab allocation by 2.16× to 5.79× in CPU time.
 
 ## Workloads and compiler changes
 
@@ -187,6 +215,33 @@ The difference between cold and bypass builds warrants profiling the
 [toolchain fingerprints](../lib/driver.ml) and [cache writes](../lib/build_cache.ml).
 These measurements do not isolate the cost of either operation.
 
+### Cache fingerprinting and validation optimization
+
+Profiling the 25-module fixture isolated five sources of cache overhead:
+1. Pure-OCaml boxed-`Int32` SHA-256 (`lib/sha256.ml`) hashed the compiler binary, stdlib artifacts, and cache entries in software; replaced with C primitives in [`lib/sha256_stub.c`](../lib/sha256_stub.c) using CommonCrypto on macOS and C11 FIPS 180-4 elsewhere.
+2. `occ` did not use [`Digest_index`](../lib/digest_index.ml) + [`lib/digest_stat.c`](../lib/digest_stat.c); promoted both into core `ocamlcc` and threaded `~hasher` through `Driver`, `Stdlib_build`, `Runtime_build`, `Interface_cache`, `Build_units`, and `Pkg_compile`.
+3. `Build_units.read_refs` re-parsed `.cmi` files and re-hashed the transitive stdlib closure for every unit; added per-build `cmi_imports` and read-only `input_hasher` memoization.
+4. `occ-unit` cache entries stored `.ssa` intermediates (4.83 MB out of 10.54 MB on the 25-module fixture); `.ssa` is now written only to `work_dir`.
+5. `Build_units` copied cached `.s` files into the temporary `work_dir`, bypassing `Digest_index` hits on assembly paths during `Driver.compile_native`; cached `.s` paths are now passed directly.
+
+Re-running the same six compilation workloads with [compile-bench.py](../tools/compile-bench.py)
+(one excluded warmup + four measured pairs, `loadavg_1m` 23.6–41.9) gave the
+following medians (**elapsed / CPU seconds**, [raw samples](compile-samples-cache-opt.csv)):
+
+| Workload | Stock clean | OCamlCC clean | OCamlCC repeat | OCamlCC `--no-cache` |
+| --- | ---: | ---: | ---: | ---: |
+| Domainslib | 0.460 / 0.321 | 0.472 / 0.279 | 0.155 / 0.128 | 0.474 / 0.264 |
+| Js_of_ocaml | 0.413 / 0.249 | 0.687 / 0.396 | 0.212 / 0.130 | 0.764 / 0.377 |
+| Batteries | 0.478 / 0.344 | 0.748 / 0.315 | 0.224 / 0.158 | 0.736 / 0.304 |
+| Sandmark | 0.687 / 0.355 | 0.713 / 0.332 | 0.228 / 0.153 | 0.582 / 0.298 |
+| Containers | 1.607 / 0.808 | 4.695 / 1.942 | 0.339 / 0.183 | 4.999 / 1.797 |
+| 25 modules | 9.915 / 5.164 | 11.649 / 6.261 | 1.015 / 0.469 | 13.010 / 5.852 |
+
+On the 25-module fixture, clean cache overhead over `--no-cache` dropped from
++5.47 CPU s (+95%) to +0.41 CPU s (+7.0%), and cached repeat builds dropped
+from 5.037 s CPU to 0.469 s CPU (**10.7× faster**, and **11.3× faster** in CPU
+time than `ocamlopt -O3` recompiling).
+
 ## Parallel execution
 
 We ran the unmodified [Domainslib spectral norm benchmark](https://github.com/ocaml-multicore/domainslib/blob/2a884868ff69c13ecef8efecca9ba1102ff11a7f/test/spectralnorm2_multicore.ml)
@@ -209,3 +264,54 @@ and ran one benchmark process at a time. All 56 executions printed
 `1.274224152`. The [run samples](compile-and-scaling-samples.csv) include
 one warmup and six measured pairs per count. Other workloads shared the
 machine, so this run cannot establish scaling on an idle host.
+
+### Parallel scaling investigation (`Domainslib` vs `Domain.spawn` vs GC)
+
+To isolate why stock OCaml 5.5 slowed down at 4–8 domains while OCamlCC scaled,
+[parallel-bench.py](../tools/parallel-bench.py) compared four configurations
+sequentially on the same M4 Pro host (`loadavg_1m` 23.8–61.9 during the run;
+[raw samples](parallel-scaling-samples.csv), [GC probe](parallel-gc-probe.json)):
+1. `domainslib_spectralnorm` (`n=2000`, 6 pairs; `n=4000`, 4 pairs): unmodified `spectralnorm2_multicore.ml`.
+2. `raw_domain_spectralnorm` (`n=2000`, 6 pairs; `n=4000`, 4 pairs): direct `Domain.spawn`/`Domain.join` row partitioning without `Domainslib`, `Multi_channel`, or `Effect`.
+3. `persistent_pool_spectralnorm` (`n=2000`, 4 pairs): persistent worker domains synchronized with `Mutex`/`Condition` (no `Domain.spawn` churn, no busy-spin).
+4. `raw_domain_binarytrees` (`depth=17`, 4 pairs): parallel tree allocation via `Domain.spawn`/`Domain.join`.
+
+| Experiment | Domains | Stock wall / CPU | Stock speedup | OCamlCC wall / CPU | OCamlCC speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `domainslib_spectralnorm` (`n=2000`) | 1 | 1.202 s / 0.661 s | 1.00× | 0.652 s / 0.429 s | 1.00× |
+| `domainslib_spectralnorm` (`n=2000`) | 4 | 0.860 s / 1.045 s | 1.40× | 0.452 s / 0.462 s | 1.44× |
+| `domainslib_spectralnorm` (`n=2000`) | 8 | 1.837 s / 2.823 s | 0.65× | 0.357 s / 0.485 s | 1.83× |
+| `raw_domain_spectralnorm` (`n=2000`) | 1 | 1.110 s / 0.652 s | 1.00× | 0.664 s / 0.428 s | 1.00× |
+| `raw_domain_spectralnorm` (`n=2000`) | 4 | 0.952 s / 1.003 s | 1.17× | 0.331 s / 0.505 s | 2.00× |
+| `raw_domain_spectralnorm` (`n=2000`) | 8 | 1.208 s / 1.913 s | 0.92× | 0.315 s / 0.521 s | 2.11× |
+| `persistent_pool_spectralnorm` (`n=2000`) | 1 | 1.783 s / 0.625 s | 1.00× | 0.599 s / 0.424 s | 1.00× |
+| `persistent_pool_spectralnorm` (`n=2000`) | 4 | 1.030 s / 1.062 s | 1.73× | 0.503 s / 0.469 s | 1.19× |
+| `persistent_pool_spectralnorm` (`n=2000`) | 8 | 1.526 s / 1.900 s | 1.17× | 0.377 s / 0.507 s | 1.59× |
+| `domainslib_spectralnorm` (`n=4000`) | 1 | 3.952 s / 2.612 s | 1.00× | 2.442 s / 1.502 s | 1.00× |
+| `domainslib_spectralnorm` (`n=4000`) | 8 | 8.423 s / 12.067 s | 0.47× | 1.042 s / 1.796 s | 2.34× |
+| `raw_domain_spectralnorm` (`n=4000`) | 1 | 5.525 s / 2.603 s | 1.00× | 3.573 s / 1.629 s | 1.00× |
+| `raw_domain_spectralnorm` (`n=4000`) | 8 | 11.324 s / 14.091 s | 0.49× | 1.201 s / 1.919 s | 2.97× |
+| `raw_domain_binarytrees` (`depth=17`) | 1 | 0.510 s / 0.201 s | 1.00× | 1.912 s / 0.728 s | 1.00× |
+| `raw_domain_binarytrees` (`depth=17`) | 4 | 0.389 s / 0.257 s | 1.31× | 3.216 s / 4.061 s | 0.59× |
+| `raw_domain_binarytrees` (`depth=17`) | 8 | 0.408 s / 0.400 s | 1.25× | 4.820 s / 6.993 s | 0.40× |
+
+The stock `Gc.quick_stat ()` probe at `n=2000` (`loadavg_1m` during the run)
+explains both effects cleanly:
+- **Why stock OCaml 5.5 degraded at 8 domains on `spectralnorm`:** Stock OCaml did
+  not inline/unbox `eval_A`, allocating **319.8 M minor words** across `160 M`
+  evaluations (2 words per boxed float), triggering **1,220 STW minor GCs** at
+  `d=1` and **253–600 STW minor GCs** at `d=8`. Even with a `Mutex`/`Condition`
+  persistent pool (no `Domainslib` spinning), CPU still rose from `0.625 s` to
+  `1.900 s` (`3.04×`) because waiting domains spin at STW GC barriers whenever
+  any domain is preempted on a shared host (`loadavg_1m` 24–40). `Domainslib`
+  0.5.2 (`Multi_channel.recv` `recv_block_spins = 2048` + `Task.run` polling)
+  added further user-space spin on top (`3.936 s` vs `1.778 s` CPU in the `d=8`
+  GC probe). OCamlCC unboxes the inner loop with zero heap allocation and has
+  no STW GC barriers, keeping CPU nearly flat (`1.629 s` → `1.919 s` at `n=4000`).
+- **Why OCamlCC degraded at 4–8 domains on `binarytrees`:** Under heavy parallel
+  heap allocation (`raw_domain_binarytrees`, `depth=17`), stock OCaml's
+  domain-local minor heaps scaled (`0.510 s` → `0.408 s` wall, `0.201 s` →
+  `0.400 s` CPU), while OCamlCC's threaded ARC suffered **9.61× CPU inflation**
+  (`0.728 s` → `6.993 s`, of which `6.781 s` was user CPU and `0.212 s` sys)
+  and **0.40× negative wall scaling**, identifying threaded ARC allocation /
+  reclamation contention as a key runtime target.

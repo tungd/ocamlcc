@@ -1,0 +1,110 @@
+[
+  {
+    "probe": "domainslib_n2000",
+    "domains": 1,
+    "wall_s": 2.207448291941546,
+    "cpu_s": 0.5502640000000341,
+    "user_s": 0.5339160000000334,
+    "sys_s": 0.016348000000000695,
+    "gc_line": "gc minor_coll=1220 major_coll=0 compactions=0 minor_words=319815679 promoted_words=2908"
+  },
+  {
+    "probe": "domainslib_n2000",
+    "domains": 2,
+    "wall_s": 1.7195205410243943,
+    "cpu_s": 0.6338289999999915,
+    "user_s": 0.6016099999999938,
+    "sys_s": 0.03221899999999778,
+    "gc_line": "gc minor_coll=779 major_coll=0 compactions=0 minor_words=166006850 promoted_words=2629"
+  },
+  {
+    "probe": "domainslib_n2000",
+    "domains": 4,
+    "wall_s": 3.941438625101,
+    "cpu_s": 2.040433999999962,
+    "user_s": 1.9469709999999623,
+    "sys_s": 0.09346299999999985,
+    "gc_line": "gc minor_coll=540 major_coll=0 compactions=0 minor_words=79009007 promoted_words=2884"
+  },
+  {
+    "probe": "domainslib_n2000",
+    "domains": 8,
+    "wall_s": 4.311840749927796,
+    "cpu_s": 3.936276000000003,
+    "user_s": 3.724625000000003,
+    "sys_s": 0.2116509999999998,
+    "gc_line": "gc minor_coll=253 major_coll=1 compactions=0 minor_words=39511379 promoted_words=3263"
+  },
+  {
+    "probe": "raw_domain_n2000",
+    "domains": 1,
+    "wall_s": 1.935311625013128,
+    "cpu_s": 0.653931,
+    "user_s": 0.6274549999999977,
+    "sys_s": 0.026476000000002387,
+    "gc_line": "gc minor_coll=1220 major_coll=0 compactions=0 minor_words=319815640 promoted_words=558"
+  },
+  {
+    "probe": "raw_domain_n2000",
+    "domains": 2,
+    "wall_s": 1.1369780419627205,
+    "cpu_s": 0.7158580000000008,
+    "user_s": 0.663927000000001,
+    "sys_s": 0.05193099999999973,
+    "gc_line": "gc minor_coll=861 major_coll=39 compactions=0 minor_words=160002098 promoted_words=1476"
+  },
+  {
+    "probe": "raw_domain_n2000",
+    "domains": 4,
+    "wall_s": 1.2923133340664208,
+    "cpu_s": 1.1699820000000045,
+    "user_s": 1.066348000000005,
+    "sys_s": 0.10363399999999956,
+    "gc_line": "gc minor_coll=615 major_coll=45 compactions=0 minor_words=80004490 promoted_words=3432"
+  },
+  {
+    "probe": "raw_domain_n2000",
+    "domains": 8,
+    "wall_s": 2.0589039580663666,
+    "cpu_s": 2.712934999999998,
+    "user_s": 2.467692999999997,
+    "sys_s": 0.24524200000000107,
+    "gc_line": "gc minor_coll=600 major_coll=70 compactions=0 minor_words=39993284 promoted_words=7719"
+  },
+  {
+    "probe": "persistent_pool_n2000",
+    "domains": 1,
+    "wall_s": 1.9035129999974743,
+    "cpu_s": 0.668591999999979,
+    "user_s": 0.6483559999999784,
+    "sys_s": 0.020236000000000587,
+    "gc_line": "gc minor_coll=1220 major_coll=0 compactions=0 minor_words=319815640 promoted_words=616"
+  },
+  {
+    "probe": "persistent_pool_n2000",
+    "domains": 2,
+    "wall_s": 0.9730304169934243,
+    "cpu_s": 0.7659410000000122,
+    "user_s": 0.7326140000000123,
+    "sys_s": 0.033326999999999884,
+    "gc_line": "gc minor_coll=730 major_coll=0 compactions=0 minor_words=160000834 promoted_words=399"
+  },
+  {
+    "probe": "persistent_pool_n2000",
+    "domains": 4,
+    "wall_s": 1.3047228750074282,
+    "cpu_s": 1.043635999999978,
+    "user_s": 0.9758739999999761,
+    "sys_s": 0.06776200000000188,
+    "gc_line": "gc minor_coll=466 major_coll=0 compactions=0 minor_words=80000884 promoted_words=224"
+  },
+  {
+    "probe": "persistent_pool_n2000",
+    "domains": 8,
+    "wall_s": 1.43229125009384,
+    "cpu_s": 1.7784129999999827,
+    "user_s": 1.6372989999999845,
+    "sys_s": 0.14111399999999819,
+    "gc_line": "gc minor_coll=357 major_coll=0 compactions=0 minor_words=40000984 promoted_words=182"
+  }
+]
