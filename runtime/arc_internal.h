@@ -399,9 +399,16 @@ static inline size_t align_up_large(uint32_t total_bytes)
     return ((size_t)total_bytes + mask) & ~mask;
 }
 
+typedef struct SlabThreadCache SlabThreadCache;
+
 #ifdef OCAMLCC_SINGLE_THREAD_RC
 extern ARC_PRIVATE SlabMagazine single_magazines[NUM_SIZE_CLASSES];
 ARC_PRIVATE void slab_spill_single(SlabMagazine *magazine, int cls);
+
+static inline SlabThreadCache *arc_tls_cache(void)
+{
+    return NULL;
+}
 
 /* The process-owned magazine can accept small drops without a call.
  * Spilling and returning pages are the allocator's slow paths. */
@@ -418,8 +425,34 @@ static inline void slab_free(ArcHeader *hdr)
         pal_page_free(hdr, align_up_large(total_bytes));
     }
 }
+
+static inline void slab_free_with_cache(SlabThreadCache *cache, ArcHeader *hdr)
+{
+    (void)cache;
+    slab_free(hdr);
+}
 #else
+ARC_PRIVATE void slab_free_slow(SlabThreadCache *cache, ArcHeader *hdr);
 ARC_PRIVATE void slab_free(ArcHeader *hdr);
+
+static inline SlabThreadCache *arc_tls_cache(void)
+{
+    return tls_slab_cache;
+}
+
+static inline void slab_free_with_cache(SlabThreadCache *cache, ArcHeader *hdr)
+{
+    uint32_t total_bytes = (uint32_t)sizeof(ArcHeader) + hdr->byte_size;
+    if (cache != NULL && total_bytes <= k_class_sizes[NUM_SIZE_CLASSES - 1]) {
+        int cls = (int)slab_owner(hdr)->cls;
+        SlabMagazine *m = &cache->magazines[cls];
+        if (m->count < k_class_mag_cap[cls]) {
+            m->slots[m->count++] = hdr;
+            return;
+        }
+    }
+    slab_free_slow(cache, hdr);
+}
 #endif
 
 ARC_PRIVATE void ccvec_push(CCVec *v, ArcHeader *h);
@@ -476,13 +509,14 @@ static inline void account_objects(_Atomic int64_t *counter, int64_t delta)
 #endif
 }
 
-static inline void arc_account_live_delta(int64_t objects, int64_t bytes)
+static inline void arc_account_live_with_cache(SlabThreadCache *cache,
+                                               int64_t objects, int64_t bytes)
 {
 #ifdef OCAMLCC_SINGLE_THREAD_RC
+    (void)cache;
     account_objects(&g_live_objects, objects);
     account_objects(&g_live_bytes, bytes);
 #else
-    SlabThreadCache *cache = tls_slab_cache;
     if (cache != NULL) {
         int64_t live = atomic_load_explicit(&cache->live_objects, memory_order_relaxed);
         int64_t total = atomic_load_explicit(&cache->live_bytes, memory_order_relaxed);
@@ -495,13 +529,18 @@ static inline void arc_account_live_delta(int64_t objects, int64_t bytes)
 #endif
 }
 
-static inline void account_words(uint64_t words)
+static inline void arc_account_live_delta(int64_t objects, int64_t bytes)
+{
+    arc_account_live_with_cache(arc_tls_cache(), objects, bytes);
+}
+
+static inline void account_words_with_cache(SlabThreadCache *cache, uint64_t words)
 {
 #ifdef OCAMLCC_SINGLE_THREAD_RC
+    (void)cache;
     uint64_t count = atomic_load_explicit(&g_alloc_words, memory_order_relaxed);
     atomic_store_explicit(&g_alloc_words, count + words, memory_order_relaxed);
 #else
-    SlabThreadCache *cache = tls_slab_cache;
     if (cache != NULL) {
         uint64_t count = atomic_load_explicit(&cache->alloc_words, memory_order_relaxed);
         atomic_store_explicit(&cache->alloc_words, count + words, memory_order_relaxed);
@@ -509,6 +548,11 @@ static inline void account_words(uint64_t words)
         atomic_fetch_add_explicit(&g_alloc_words, words, memory_order_relaxed);
     }
 #endif
+}
+
+static inline void account_words(uint64_t words)
+{
+    account_words_with_cache(arc_tls_cache(), words);
 }
 
 static inline void account_reuse_hit(void)
@@ -526,9 +570,14 @@ static inline void account_reuse_hit(void)
 #endif
 }
 
+static inline void account_dead_with_cache(SlabThreadCache *cache, const ArcHeader *hdr)
+{
+    arc_account_live_with_cache(cache, -1, -(int64_t)(sizeof(*hdr) + hdr->byte_size));
+}
+
 static inline void account_dead_object(const ArcHeader *hdr)
 {
-    arc_account_live_delta(-1, -(int64_t)(sizeof(*hdr) + hdr->byte_size));
+    account_dead_with_cache(arc_tls_cache(), hdr);
 }
 
 static inline int64_t tag_int(int64_t n)
@@ -590,15 +639,23 @@ extern const void *ocamlcc_global_Sys_error;
         lit                                                                    \
     }
 
-static inline void init_live_header(ArcHeader *hdr, uint16_t tag,
-                                   uint16_t scan_fields, uint32_t byte_size)
+static inline void init_live_header_with_cache(SlabThreadCache *cache,
+                                              ArcHeader *hdr, uint16_t tag,
+                                              uint16_t scan_fields,
+                                              uint32_t byte_size)
 {
     atomic_init(&hdr->refcount, 1u);
     hdr->tag = tag;
     atomic_init(&hdr->scan_fields, scan_fields);
     hdr->byte_size = byte_size;
     hdr->reserved = 0;
-    arc_account_live_delta(1, (int64_t)(sizeof(*hdr) + byte_size));
+    arc_account_live_with_cache(cache, 1, (int64_t)(sizeof(*hdr) + byte_size));
+}
+
+static inline void init_live_header(ArcHeader *hdr, uint16_t tag,
+                                   uint16_t scan_fields, uint32_t byte_size)
+{
+    init_live_header_with_cache(arc_tls_cache(), hdr, tag, scan_fields, byte_size);
 }
 
 /* Keep the header ABI identical in both builds. On the single owner thread

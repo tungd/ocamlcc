@@ -554,6 +554,7 @@ static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
     w.overflow = NULL;
     w.overflow_len = 0;
 
+    SlabThreadCache *cache = arc_tls_cache();
     ArcHeader *cur = root;
     while (cur != NULL) {
         ArcHeader *tail = NULL;
@@ -616,9 +617,9 @@ static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
             atomic_load_explicit(&g_cc_active, cc_order) != 0)
             cc_roots_remove(cur);
 
-        account_dead_object(cur);
+        account_dead_with_cache(cache, cur);
         if (cur != root || free_root)
-            slab_free(cur);
+            slab_free_with_cache(cache, cur);
 
         cur = (tail != NULL) ? tail : work_pop(&w);
     }
@@ -636,9 +637,10 @@ static inline void release_subtree(ArcHeader *root, int free_root)
           (arc_scan_count(root) == 0u || is_small_immediate_block(root)) &&
           (atomic_load_explicit(&root->reserved, memory_order_relaxed) & CC_BUFFERED) == 0u)) &&
         !might_be_weak_target(root)) {
-        account_dead_object(root);
+        SlabThreadCache *cache = arc_tls_cache();
+        account_dead_with_cache(cache, root);
         if (free_root)
-            slab_free(root);
+            slab_free_with_cache(cache, root);
     } else {
         release_subtree_slow(root, free_root);
     }

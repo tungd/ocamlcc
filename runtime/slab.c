@@ -320,12 +320,6 @@ static inline SlabThreadCache *slab_thread_cache(void)
         cache = slab_cache_init();
     return cache;
 }
-
-static inline SlabMagazine *slab_magazine(int cls)
-{
-    SlabThreadCache *cache = slab_thread_cache();
-    return cache == NULL ? NULL : &cache->magazines[cls];
-}
 #endif
 
 static SlabMagazine *slab_local_magazines(void)
@@ -378,17 +372,17 @@ static inline void slab_cache_slot(SlabMagazine *m, int cls, ArcHeader *hdr)
 }
 #endif
 
-static ArcHeader *slab_alloc(uint32_t total_bytes)
+static ArcHeader *slab_alloc_with_cache(SlabThreadCache *cache, uint32_t total_bytes)
 {
     int cls = size_class_for(total_bytes);
     if (cls >= 0) {
 #ifdef OCAMLCC_SINGLE_THREAD_RC
+        (void)cache;
         SlabMagazine *m = &single_magazines[cls];
         if (m->count != 0)
             return m->slots[--m->count];
         return slab_alloc_shared(0u, cls, m->slots, &m->count);
 #else
-        SlabThreadCache *cache = slab_thread_cache();
         if (cache != NULL) {
             SlabMagazine *m = &cache->magazines[cls];
             if (m->count != 0)
@@ -407,14 +401,15 @@ static ArcHeader *slab_alloc(uint32_t total_bytes)
 }
 
 #ifndef OCAMLCC_SINGLE_THREAD_RC
-void slab_free(ArcHeader *hdr)
+void slab_free_slow(SlabThreadCache *cache, ArcHeader *hdr)
 {
     uint32_t total_bytes = (uint32_t)sizeof(ArcHeader) + hdr->byte_size;
     if (total_bytes <= k_class_sizes[NUM_SIZE_CLASSES - 1]) {
         int cls = (int)slab_owner(hdr)->cls;
-        SlabMagazine *m = slab_magazine(cls);
-        if (m != NULL) {
-            slab_cache_slot(m, cls, hdr);
+        if (cache == NULL)
+            cache = slab_thread_cache();
+        if (cache != NULL) {
+            slab_cache_slot(&cache->magazines[cls], cls, hdr);
             return;
         }
         slab_return_slots(cls, &hdr, 1u);
@@ -422,15 +417,25 @@ void slab_free(ArcHeader *hdr)
         pal_page_free(hdr, align_up_large(total_bytes));
     }
 }
+
+void slab_free(ArcHeader *hdr)
+{
+    slab_free_with_cache(tls_slab_cache, hdr);
+}
 #endif
 
 void *alloc_object(uint16_t tag, uint16_t scan_fields, uint32_t byte_size)
 {
     if ((uint64_t)sizeof(ArcHeader) + (uint64_t)byte_size > (uint64_t)UINT32_MAX)
         pal_abort();
-    ArcHeader *hdr = slab_alloc((uint32_t)sizeof(ArcHeader) + byte_size);
-    init_live_header(hdr, tag, scan_fields, byte_size);
-    account_words((uint64_t)(byte_size / 8u) + 2u);
+#ifdef OCAMLCC_SINGLE_THREAD_RC
+    SlabThreadCache *cache = NULL;
+#else
+    SlabThreadCache *cache = slab_thread_cache();
+#endif
+    ArcHeader *hdr = slab_alloc_with_cache(cache, (uint32_t)sizeof(ArcHeader) + byte_size);
+    init_live_header_with_cache(cache, hdr, tag, scan_fields, byte_size);
+    account_words_with_cache(cache, (uint64_t)(byte_size / 8u) + 2u);
     return hdr + 1;
 }
 
