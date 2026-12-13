@@ -505,7 +505,7 @@ emitins(Ins *i, E *e)
 		emitdbgloc(i->arg[0].val, i->arg[1].val, e->f);
 		break;
 	case Oatincw:
-		if (T.apple) {
+		if (T.lse) {
 			emitf("mov w17, #1\n\tstadd w17, [%L0]", i, e);
 		} else {
 			rn = rname(i->arg[0].val, Kl);
@@ -513,12 +513,12 @@ emitins(Ins *i, E *e)
 				"1:\n"
 				"\tldxr\tw17, [%s]\n"
 				"\tadd\tw17, w17, #1\n"
-				"\tstxr\tw18, w17, [%s]\n"
-				"\tcbnz\tw18, 1b\n", rn, rn);
+				"\tstxr\tw16, w17, [%s]\n"
+				"\tcbnz\tw16, 1b\n", rn, rn);
 		}
 		break;
 	case Oatdecw:
-		if (T.apple) {
+		if (T.lse) {
 			if (req(i->to, R))
 				emitf("mov w17, #-1\n\tldaddal w17, wzr, [%L0]", i, e);
 			else
@@ -529,8 +529,8 @@ emitins(Ins *i, E *e)
 				"1:\n"
 				"\tldaxr\tw17, [%s]\n"
 				"\tsub\tw17, w17, #1\n"
-				"\tstlxr\tw18, w17, [%s]\n"
-				"\tcbnz\tw18, 1b\n", rn, rn);
+				"\tstlxr\tw16, w17, [%s]\n"
+				"\tcbnz\tw16, 1b\n", rn, rn);
 			if (!req(i->to, R))
 				emitf("cmp w17, #0\n\tcset %W=, eq", i, e);
 		}

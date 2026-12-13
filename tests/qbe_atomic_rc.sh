@@ -39,10 +39,16 @@ grep -q 'stadd[[:space:]]\+w17, \[x' "$tmp/arm64_apple.s"
 grep -q 'ldaddal[[:space:]]\+w17, w.*, \[x' "$tmp/arm64_apple.s"
 grep -q 'ldaddal[[:space:]]\+w17, wzr, \[x' "$tmp/arm64_apple.s"
 
-"$qbe" -t arm64 "$tmp/atomic.ssa" > "$tmp/arm64.s"
-grep -q 'ldxr[[:space:]]\+w17, \[x' "$tmp/arm64.s"
-grep -q 'ldaxr[[:space:]]\+w17, \[x' "$tmp/arm64.s"
-grep -q 'stlxr[[:space:]]\+w18, w17, \[x' "$tmp/arm64.s"
+for tgt in arm64 arm64_apple_ios; do
+    "$qbe" -t "$tgt" "$tmp/atomic.ssa" > "$tmp/$tgt.s"
+    grep -q 'ldxr[[:space:]]\+w17, \[x' "$tmp/$tgt.s"
+    grep -q 'ldaxr[[:space:]]\+w17, \[x' "$tmp/$tgt.s"
+    grep -q 'stlxr[[:space:]]\+w16, w17, \[x' "$tmp/$tgt.s"
+    if grep -q 'w18' "$tmp/$tgt.s"; then
+        echo "unexpected w18 in $tgt LL/SC sequence" >&2
+        exit 1
+    fi
+done
 
 for tgt in amd64_sysv amd64_apple; do
     "$qbe" -t "$tgt" "$tmp/atomic.ssa" > "$tmp/$tgt.s"

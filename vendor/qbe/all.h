@@ -43,6 +43,7 @@ enum {
 struct Target {
 	char name[16];
 	char apple;
+	char lse;
 	char windows;
 	int gpr0;   /* first general purpose reg */
 	int ngpr;

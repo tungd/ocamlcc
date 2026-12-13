@@ -24,6 +24,7 @@ extern Target T_amd64_apple;
 extern Target T_amd64_win;
 extern Target T_arm64;
 extern Target T_arm64_apple;
+extern Target T_arm64_apple_ios;
 extern Target T_rv64;
 
 static Target *tlist[] = {
@@ -32,6 +33,7 @@ static Target *tlist[] = {
 	&T_amd64_win,
 	&T_arm64,
 	&T_arm64_apple,
+	&T_arm64_apple_ios,
 	&T_rv64,
 	0
 };

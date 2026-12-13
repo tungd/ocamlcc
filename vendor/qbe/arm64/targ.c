@@ -16,7 +16,7 @@ int arm64_rclob[] = {
 	-1
 };
 
-#define RGLOB (BIT(FP) | BIT(SP) | BIT(IP1) | BIT(R18))
+#define RGLOB (BIT(FP) | BIT(SP) | BIT(IP0) | BIT(IP1) | BIT(R18))
 
 static int
 arm64_memargs(int op)
@@ -31,7 +31,7 @@ arm64_memargs(int op)
 	.fpr0 = V0, \
 	.nfpr = NFPR, \
 	.rglob = RGLOB, \
-	.nrglob = 4, \
+	.nrglob = 5, \
 	.rsave = arm64_rsave, \
 	.nrsave = {NGPS, NFPS}, \
 	.retregs = arm64_retregs, \
@@ -53,6 +53,18 @@ Target T_arm64 = {
 Target T_arm64_apple = {
 	.name = "arm64_apple",
 	.apple = 1,
+	.lse = 1,
+	.abi0 = apple_extsb,
+	.emitfin = macho_emitfin,
+	.asloc = "L",
+	.assym = "_",
+	ARM64_COMMON
+};
+
+Target T_arm64_apple_ios = {
+	.name = "arm64_apple_ios",
+	.apple = 1,
+	.lse = 0,
 	.abi0 = apple_extsb,
 	.emitfin = macho_emitfin,
 	.asloc = "L",

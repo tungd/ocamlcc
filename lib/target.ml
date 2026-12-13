@@ -22,7 +22,7 @@ let targets =
     ["amd64_sysv"; "linux-amd64"], ("amd64_sysv", Linux, "x86_64");
     ["rv64"; "linux-rv64"], ("rv64", Linux, "riscv64");
     ["amd64_win"], ("amd64_win", Windows, "x86_64");
-    ["ios-arm64"; "ios-xcframework"], ("arm64_apple", Ios, "arm64");
+    ["ios-arm64"; "ios-xcframework"], ("arm64_apple_ios", Ios, "arm64");
     ["ios-sim-arm64"], ("arm64_apple", Ios_sim, "arm64");
     ["android-arm64"], ("arm64", Android, "arm64");
     ["android-x86_64"], ("amd64_sysv", Android, "x86_64") ]
@@ -64,7 +64,7 @@ let pic_flags target = if target.os = Windows then [] else ["-fPIC"]
 
 let max_tailcall_args t ~incoming_arity =
   match t.qbe_target with
-  | "arm64" | "arm64_apple" -> max 8 incoming_arity
+  | "arm64" | "arm64_apple" | "arm64_apple_ios" -> max 8 incoming_arity
   | "amd64_sysv" | "amd64_apple" -> max 6 incoming_arity
   | "rv64" -> 8
   | "amd64_win" -> 4
