@@ -315,3 +315,62 @@ explains both effects cleanly:
   (`0.728 s` → `6.993 s`, of which `6.781 s` was user CPU and `0.212 s` sys)
   and **0.40× negative wall scaling**, identifying threaded ARC allocation /
   reclamation contention as a key runtime target.
+
+### Multi-core ARC contention fixes
+
+Profiling `raw_domain_binarytrees` isolated two global runtime bottlenecks:
+shared `ArcHeader.reserved` cycle-root registration/removal under `g_cc_lock`
+(hit twice per `Node` retain/release in `check`) and shared slab allocation/free
+under `g_alloc_lock` / per-class locks plus unsharded global atomic counters.
+Four incremental runtime changes resolved both bottlenecks cleanly (preserving all
+host, runtime, ASan, and TSan tests):
+
+1. **Per-thread ARC counters (`b93774d`)**: moved `live_objects`,
+   `live_bytes`, `alloc_words`, and `reuse_hits` into `SlabThreadCache`, updated
+   with single-writer relaxed loads/stores, folded on thread exit, and summed in
+   `arc_counter_snapshot()`.
+2. **Per-class slab locks, lock-free mapping & scaled magazines (`e177976`)**:
+   moved `pal_page_alloc_aligned` outside the lock, linked retired slabs via an
+   intrusive list, and scaled `k_class_mag_cap` (`256` for 16–48 B down to `16`
+   for 1024–2048 B).
+3. **Sharded cycle-collector root buffer (`f8f3e32`, `eae5edc`)**: replaced the
+   single global `g_cc_roots` vector with cache-line-aligned `CCShard` buffers
+   (`CC_SHARDS = 32` threaded: shards `0..15` aligned 1:1 with `slab_owner(hdr)->arena`,
+   shards `16..31` page-hashed for large non-slab blocks; `1` shard in
+   single-thread RC), keeping `g_cc_lock` only for `finalizers` and retaining up
+   to `128 KiB` per shard (`4 MiB` total).
+4. **16-arena slab sharding (`c1435bd`)**: partitioned `g_classes` across
+   `SLAB_ARENAS = 16` round-robin thread arenas (`SlabPage.arena`) so both slab
+   refills/spills and cycle-root registration/removal remain thread-affine with
+   no cross-core cache-line bouncing on steady-state trees.
+
+Re-running [parallel-bench.py](../tools/parallel-bench.py) sequentially on the
+same M4 Pro host ([post-fix CSV](parallel-scaling-after-slab-fix.csv)) eliminated
+the 8-domain collapse (`raw_domain_binarytrees`, `depth=17`, `loadavg_1m`
+`12.24–12.78` post-fix vs `51.03–68.11` pre-fix; `domainslib_spectralnorm`,
+`n=2000`, `loadavg_1m` `4.01–14.10`):
+
+| Experiment | Domains | Baseline OCamlCC wall / CPU (speedup) | Post-fix OCamlCC wall / CPU (speedup) | Post-fix Stock wall / CPU (speedup) |
+| --- | ---: | ---: | ---: | ---: |
+| `raw_domain_binarytrees` (`depth=17`) | 1 | 1.912 s / 0.728 s (1.00×) | 0.388 s / 0.386 s (1.00×) | 0.109 s / 0.107 s (1.00×) |
+| `raw_domain_binarytrees` (`depth=17`) | 2 | 2.579 s / 1.409 s (0.74×) | 0.204 s / 0.386 s (1.90×) | 0.054 s / 0.089 s (2.01×) |
+| `raw_domain_binarytrees` (`depth=17`) | 4 | 3.216 s / 4.061 s (0.59×) | 0.200 s / 0.591 s (1.94×) | 0.034 s / 0.088 s (3.19×) |
+| `raw_domain_binarytrees` (`depth=17`) | 8 | 4.820 s / 6.993 s (0.40×) | 0.194 s / 0.745 s (2.00×) | 0.030 s / 0.110 s (3.67×) |
+| `domainslib_spectralnorm` (`n=2000`) | 1 | 0.832 s / 0.478 s (1.00×) | 0.188 s / 0.186 s (1.00×) | 0.311 s / 0.309 s (1.00×) |
+| `domainslib_spectralnorm` (`n=2000`) | 2 | 0.776 s / 0.475 s (1.07×) | 0.144 s / 0.189 s (1.30×) | 0.163 s / 0.317 s (1.91×) |
+| `domainslib_spectralnorm` (`n=2000`) | 4 | 0.618 s / 0.488 s (1.35×) | 0.078 s / 0.200 s (2.43×) | 0.089 s / 0.335 s (3.50×) |
+| `domainslib_spectralnorm` (`n=2000`) | 8 | 0.486 s / 0.571 s (1.71×) | 0.045 s / 0.233 s (4.14×) | 0.067 s / 0.449 s (4.64×) |
+
+- At `d=8` on `raw_domain_binarytrees`, OCamlCC CPU time fell from `6.993 s` to
+  `0.745 s` (**9.39× less CPU**, `1.93×` of 1-domain CPU instead of `9.61×`), and
+  wall scaling turned from `0.40×` to **`2.00×`** (`0.194 s`).
+- Under lighter host load (`4.01–14.10` vs `29.4–48.9`), stock OCaml's 8-domain
+  `domainslib_spectralnorm` no longer suffered extreme STW minor-GC preemption
+  spikes (`4.64×` vs earlier `0.50×`), while OCamlCC scaled `4.14×` to `0.045 s`
+  (vs `0.067 s` for stock).
+- **Single-core `binarytrees` check (`depth=18`, `--pairs 7`)**: comparing
+  [post-fix single-core samples](runtime-samples-binarytrees-after-slab-fix.csv)
+  (`loadavg_1m` `10.45–11.71`) against [broad baseline](runtime-samples-broad.csv)
+  (`loadavg_1m` `21.65–29.97`), median single-core CPU stayed consistent relative
+  to stock: `0.716 s` vs stock `0.310 s` (`+131.4%`, vs earlier `1.338 s` vs
+  `0.605 s`, `+121.3%`).

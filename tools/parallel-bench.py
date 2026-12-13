@@ -398,42 +398,58 @@ let () =
 
 
 def main():
+    choices = [
+        "domainslib_n2000", "raw_domain_n2000", "persistent_pool_n2000",
+        "domainslib_n4000", "raw_domain_n4000", "raw_domain_binarytrees",
+    ]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "docs/parallel-scaling-samples.csv")
     parser.add_argument("--gc-output", type=Path, default=ROOT / "docs/parallel-gc-probe.json")
+    parser.add_argument("--only", nargs="+", choices=choices, default=choices)
+    parser.add_argument("--no-gc-probe", action="store_true")
     args = parser.parse_args()
 
+    selected = set(args.only)
     rb = load_module("rb", ROOT / "tools/runtime-bench.py")
     BUILD.mkdir(parents=True, exist_ok=True)
     all_rows = []
+    gc_results = None
     with (BUILD / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with tempfile.TemporaryDirectory(prefix="parallel-bench-") as tmp:
             tmp = Path(tmp)
-            dl_dir = tmp / "dl"
-            dl_dir.mkdir()
-            dl_stock, dl_occ = build_domainslib_binaries(dl_dir, rb)
+            if selected & {"domainslib_n2000", "domainslib_n4000"}:
+                dl_dir = tmp / "dl"
+                dl_dir.mkdir()
+                dl_stock, dl_occ = build_domainslib_binaries(dl_dir, rb)
+            if selected & {"raw_domain_n2000", "raw_domain_n4000"}:
+                raw_dir = tmp / "raw"
+                raw_dir.mkdir()
+                raw_stock, raw_occ = build_plain_binaries(raw_dir, "raw_spec.ml", RAW_DOMAIN_SPECTRALNORM, rb)
+            if "persistent_pool_n2000" in selected:
+                pool_dir = tmp / "pool"
+                pool_dir.mkdir()
+                pool_stock, pool_occ = build_plain_binaries(pool_dir, "pool_spec.ml", PERSISTENT_POOL_SPECTRALNORM, rb)
+            if "raw_domain_binarytrees" in selected:
+                bt_dir = tmp / "bt"
+                bt_dir.mkdir()
+                bt_stock, bt_occ = build_plain_binaries(bt_dir, "bt_par.ml", RAW_DOMAIN_BINARYTREES, rb)
 
-            raw_dir = tmp / "raw"
-            raw_dir.mkdir()
-            raw_stock, raw_occ = build_plain_binaries(raw_dir, "raw_spec.ml", RAW_DOMAIN_SPECTRALNORM, rb)
+            if "domainslib_n2000" in selected:
+                all_rows.extend(run_scaling("domainslib_spectralnorm", "n2000", dl_dir, dl_stock, dl_occ, ["2000"], [1, 2, 4, 8], 6, rb))
+            if "raw_domain_n2000" in selected:
+                all_rows.extend(run_scaling("raw_domain_spectralnorm", "n2000", raw_dir, raw_stock, raw_occ, ["2000"], [1, 2, 4, 8], 6, rb))
+            if "persistent_pool_n2000" in selected:
+                all_rows.extend(run_scaling("persistent_pool_spectralnorm", "n2000", pool_dir, pool_stock, pool_occ, ["2000"], [1, 2, 4, 8], 4, rb))
+            if "domainslib_n4000" in selected:
+                all_rows.extend(run_scaling("domainslib_spectralnorm", "n4000", dl_dir, dl_stock, dl_occ, ["4000"], [1, 2, 4, 8], 4, rb))
+            if "raw_domain_n4000" in selected:
+                all_rows.extend(run_scaling("raw_domain_spectralnorm", "n4000", raw_dir, raw_stock, raw_occ, ["4000"], [1, 2, 4, 8], 4, rb))
+            if "raw_domain_binarytrees" in selected:
+                all_rows.extend(run_scaling("raw_domain_binarytrees", "depth17", bt_dir, bt_stock, bt_occ, ["17"], [1, 2, 4, 8], 4, rb))
 
-            pool_dir = tmp / "pool"
-            pool_dir.mkdir()
-            pool_stock, pool_occ = build_plain_binaries(pool_dir, "pool_spec.ml", PERSISTENT_POOL_SPECTRALNORM, rb)
-
-            bt_dir = tmp / "bt"
-            bt_dir.mkdir()
-            bt_stock, bt_occ = build_plain_binaries(bt_dir, "bt_par.ml", RAW_DOMAIN_BINARYTREES, rb)
-
-            all_rows.extend(run_scaling("domainslib_spectralnorm", "n2000", dl_dir, dl_stock, dl_occ, ["2000"], [1, 2, 4, 8], 6, rb))
-            all_rows.extend(run_scaling("raw_domain_spectralnorm", "n2000", raw_dir, raw_stock, raw_occ, ["2000"], [1, 2, 4, 8], 6, rb))
-            all_rows.extend(run_scaling("persistent_pool_spectralnorm", "n2000", pool_dir, pool_stock, pool_occ, ["2000"], [1, 2, 4, 8], 4, rb))
-            all_rows.extend(run_scaling("domainslib_spectralnorm", "n4000", dl_dir, dl_stock, dl_occ, ["4000"], [1, 2, 4, 8], 4, rb))
-            all_rows.extend(run_scaling("raw_domain_spectralnorm", "n4000", raw_dir, raw_stock, raw_occ, ["4000"], [1, 2, 4, 8], 4, rb))
-            all_rows.extend(run_scaling("raw_domain_binarytrees", "depth17", bt_dir, bt_stock, bt_occ, ["17"], [1, 2, 4, 8], 4, rb))
-
-            gc_results = run_stock_gc_probe(tmp, rb)
+            if not args.no_gc_probe:
+                gc_results = run_stock_gc_probe(tmp, rb)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("w", newline="") as f:
@@ -445,8 +461,9 @@ def main():
                 f"{m['wall_s']:.9f}", f"{m['user_s']:.9f}", f"{m['sys_s']:.9f}", f"{m['cpu_s']:.9f}",
                 f"{m['loadavg_1m']:.2f}", out_sha,
             ])
-    args.gc_output.write_text(json.dumps(gc_results, indent=2) + "\n")
-    print(f"Wrote {args.output} and {args.gc_output}", flush=True)
+    if gc_results is not None:
+        args.gc_output.write_text(json.dumps(gc_results, indent=2) + "\n")
+    print(f"Wrote {args.output}", flush=True)
 
 
 if __name__ == "__main__":
