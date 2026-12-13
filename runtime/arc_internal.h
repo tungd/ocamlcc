@@ -341,7 +341,10 @@ static inline int is_cycle_candidate_obj(const ArcHeader *hdr)
 
 
 ARC_PRIVATE void *alloc_object(uint16_t tag, uint16_t scan_fields, uint32_t byte_size);
-#define SLAB_MAGAZINE_CAPACITY 16u
+#define SLAB_MAGAZINE_MAX_CAPACITY 256u
+static const uint32_t k_class_mag_cap[NUM_SIZE_CLASSES] = {
+    256u, 256u, 128u, 128u, 64u, 64u, 32u, 32u, 32u, 32u, 16u, 16u
+};
 
 typedef struct FreeSlot {
     struct FreeSlot *next;
@@ -359,7 +362,7 @@ typedef struct SlabPage {
 } SlabPage;
 
 typedef struct {
-    ArcHeader *slots[SLAB_MAGAZINE_CAPACITY];
+    ArcHeader *slots[SLAB_MAGAZINE_MAX_CAPACITY];
     uint32_t count;
 } SlabMagazine;
 
@@ -390,7 +393,7 @@ static inline size_t align_up_large(uint32_t total_bytes)
 
 #ifdef OCAMLCC_SINGLE_THREAD_RC
 extern ARC_PRIVATE SlabMagazine single_magazines[NUM_SIZE_CLASSES];
-ARC_PRIVATE void slab_spill_single(SlabMagazine *magazine);
+ARC_PRIVATE void slab_spill_single(SlabMagazine *magazine, int cls);
 
 /* The process-owned magazine can accept small drops without a call.
  * Spilling and returning pages are the allocator's slow paths. */
@@ -398,9 +401,10 @@ static inline void slab_free(ArcHeader *hdr)
 {
     uint32_t total_bytes = (uint32_t)sizeof(ArcHeader) + hdr->byte_size;
     if (total_bytes <= k_class_sizes[NUM_SIZE_CLASSES - 1]) {
-        SlabMagazine *magazine = &single_magazines[slab_owner(hdr)->cls];
-        if (magazine->count == SLAB_MAGAZINE_CAPACITY)
-            slab_spill_single(magazine);
+        int cls = (int)slab_owner(hdr)->cls;
+        SlabMagazine *magazine = &single_magazines[cls];
+        if (magazine->count == k_class_mag_cap[cls])
+            slab_spill_single(magazine, cls);
         magazine->slots[magazine->count++] = hdr;
     } else {
         pal_page_free(hdr, align_up_large(total_bytes));

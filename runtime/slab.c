@@ -1,21 +1,32 @@
-/* Slab pages, size-class allocation, and per-thread magazines. */
+/* Slab pages, per-class locks, and size-class-scaled thread magazines. */
 #include "arc_internal.h"
 
+typedef struct __attribute__((aligned(64))) SlabClass {
 #ifndef OCAMLCC_SINGLE_THREAD_RC
-static ArcSpinLock g_alloc_lock = { 0u };
+    ArcSpinLock lock;
 #endif
+    SlabPage   *partial;
+    SlabPage   *full;
+    uint32_t    slab_count;
+} SlabClass;
 
-static inline void slab_lock(void)
+static SlabClass g_classes[NUM_SIZE_CLASSES];
+
+static inline void slab_lock(SlabClass *sc)
 {
 #ifndef OCAMLCC_SINGLE_THREAD_RC
-    arc_lock(&g_alloc_lock);
+    arc_lock(&sc->lock);
+#else
+    (void)sc;
 #endif
 }
 
-static inline void slab_unlock(void)
+static inline void slab_unlock(SlabClass *sc)
 {
 #ifndef OCAMLCC_SINGLE_THREAD_RC
-    arc_unlock(&g_alloc_lock);
+    arc_unlock(&sc->lock);
+#else
+    (void)sc;
 #endif
 }
 
@@ -23,10 +34,6 @@ _Static_assert((SLAB_SIZE & (SLAB_SIZE - 1u)) == 0u,
                "Slab lookup requires power-of-two alignment");
 _Static_assert((sizeof(SlabPage) % 16u) == 0u,
                "SlabPage header must preserve 16-byte slot alignment");
-
-static SlabPage  *g_partial_slabs[NUM_SIZE_CLASSES];
-static SlabPage  *g_full_slabs[NUM_SIZE_CLASSES];
-static uint32_t   g_class_slab_count[NUM_SIZE_CLASSES];
 
 _Atomic int64_t g_active_slabs = 0;
 static void slab_list_push(SlabPage **head, SlabPage *s)
@@ -73,82 +80,94 @@ static inline ArcHeader *slab_take_slot(SlabPage *s, uint32_t step)
 
 static ArcHeader *slab_alloc_shared(int cls, ArcHeader **extra, uint32_t *count)
 {
-    slab_lock();
+    SlabClass *sc = &g_classes[cls];
     uint32_t step = k_class_sizes[cls];
-    SlabPage *s = g_partial_slabs[cls];
-    if (s == NULL) {
-        s = pal_page_alloc_aligned(SLAB_SIZE, SLAB_SIZE);
-        if (s == NULL) {
-            slab_unlock();
+    uint32_t mag_cap = k_class_mag_cap[cls];
+    slab_lock(sc);
+    while (sc->partial == NULL) {
+        slab_unlock(sc);
+        SlabPage *fresh = pal_page_alloc_aligned(SLAB_SIZE, SLAB_SIZE);
+        if (fresh == NULL)
             pal_abort();
+        fresh->prev = NULL;
+        fresh->next = NULL;
+        fresh->free_list = NULL;
+        fresh->cls = (uint32_t)cls;
+        fresh->used_slots = 0u;
+        fresh->bump_off = (uint32_t)sizeof(SlabPage);
+        fresh->is_full = 0u;
+        slab_lock(sc);
+        if (sc->partial == NULL) {
+            slab_list_push(&sc->partial, fresh);
+            sc->slab_count++;
+            account_objects(&g_active_slabs, 1);
+        } else {
+            slab_unlock(sc);
+            pal_page_free(fresh, SLAB_SIZE);
+            slab_lock(sc);
         }
-        s->prev = NULL;
-        s->next = NULL;
-        s->free_list = NULL;
-        s->cls = (uint32_t)cls;
-        s->used_slots = 0u;
-        s->bump_off = (uint32_t)sizeof(SlabPage);
-        s->is_full = 0u;
-        slab_list_push(&g_partial_slabs[cls], s);
-        g_class_slab_count[cls]++;
-        account_objects(&g_active_slabs, 1);
     }
+    SlabPage *s = sc->partial;
     ArcHeader *hdr = slab_take_slot(s, step);
     if (extra != NULL) {
-        while (*count < SLAB_MAGAZINE_CAPACITY - 1u && slab_has_space(s, step)) {
+        while (*count < mag_cap - 1u && slab_has_space(s, step)) {
             extra[*count] = slab_take_slot(s, step);
             (*count)++;
         }
     }
     if (!slab_has_space(s, step)) {
-        slab_list_remove(&g_partial_slabs[cls], s);
-        slab_list_push(&g_full_slabs[cls], s);
+        slab_list_remove(&sc->partial, s);
+        slab_list_push(&sc->full, s);
         s->is_full = 1u;
     }
-    slab_unlock();
+    slab_unlock(sc);
     return hdr;
 }
 
 /* Cached slots count as used until returned here. A cached or live slot
  * therefore pins its slab even if another thread frees its last live block. */
-static SlabPage *slab_return_slot_locked(ArcHeader *hdr)
+static SlabPage *slab_return_slot_locked(SlabClass *sc, ArcHeader *hdr)
 {
     SlabPage *s = slab_owner(hdr);
-    uint32_t cls = s->cls;
     FreeSlot *slot = (FreeSlot *)hdr;
     slot->next = s->free_list;
     s->free_list = slot;
     s->used_slots--;
-    if (s->used_slots == 0u && g_class_slab_count[cls] > 1u) {
+    if (s->used_slots == 0u && sc->slab_count > 1u) {
         if (s->is_full)
-            slab_list_remove(&g_full_slabs[cls], s);
+            slab_list_remove(&sc->full, s);
         else
-            slab_list_remove(&g_partial_slabs[cls], s);
-        g_class_slab_count[cls]--;
+            slab_list_remove(&sc->partial, s);
+        sc->slab_count--;
         account_objects(&g_active_slabs, -1);
         return s;
     }
     if (s->is_full) {
-        slab_list_remove(&g_full_slabs[cls], s);
-        slab_list_push(&g_partial_slabs[cls], s);
+        slab_list_remove(&sc->full, s);
+        slab_list_push(&sc->partial, s);
         s->is_full = 0u;
     }
     return NULL;
 }
 
-static void slab_return_slots(ArcHeader *const *slots, uint32_t count)
+static void slab_return_slots(int cls, ArcHeader *const *slots, uint32_t count)
 {
-    SlabPage *retired[SLAB_MAGAZINE_CAPACITY];
-    uint32_t retired_count = 0;
-    slab_lock();
+    SlabClass *sc = &g_classes[cls];
+    SlabPage *retired = NULL;
+    slab_lock(sc);
     for (uint32_t i = 0; i < count; i++) {
-        SlabPage *s = slab_return_slot_locked(slots[i]);
-        if (s != NULL)
-            retired[retired_count++] = s;
+        SlabPage *s = slab_return_slot_locked(sc, slots[i]);
+        if (s != NULL) {
+            s->next = retired;
+            retired = s;
+        }
     }
-    slab_unlock();
-    for (uint32_t i = 0; i < retired_count; i++)
-        pal_page_free(retired[i], SLAB_SIZE);
+    slab_unlock(sc);
+    while (retired != NULL) {
+        SlabPage *next = retired->next;
+        pal_page_free(retired, SLAB_SIZE);
+        retired = next;
+    }
 }
 
 static void slab_drain_magazines(SlabMagazine *magazines)
@@ -158,7 +177,7 @@ static void slab_drain_magazines(SlabMagazine *magazines)
         uint32_t count = m->count;
         m->count = 0;
         if (count != 0)
-            slab_return_slots(m->slots, count);
+            slab_return_slots(cls, m->slots, count);
     }
 }
 
@@ -320,20 +339,23 @@ int64_t slab_local_magazine_slots(void)
 }
 
 #ifdef OCAMLCC_SINGLE_THREAD_RC
-void slab_spill_single(SlabMagazine *m)
+void slab_spill_single(SlabMagazine *m, int cls)
 {
     /* No thread teardown will drain these slots. Age them out as
      * newer slots move through the process-owned magazine. */
-    m->count /= 2u;
-    slab_return_slots(m->slots, m->count);
-    pal_memmove(m->slots, m->slots + m->count, m->count * sizeof(*m->slots));
+    uint32_t half = k_class_mag_cap[cls] / 2u;
+    m->count -= half;
+    slab_return_slots(cls, m->slots, half);
+    pal_memmove(m->slots, m->slots + half, m->count * sizeof(*m->slots));
 }
 #else
-static inline void slab_cache_slot(SlabMagazine *m, ArcHeader *hdr)
+static inline void slab_cache_slot(SlabMagazine *m, int cls, ArcHeader *hdr)
 {
-    if (m->count == SLAB_MAGAZINE_CAPACITY) {
-        m->count /= 2u;
-        slab_return_slots(m->slots + m->count, m->count);
+    uint32_t cap = k_class_mag_cap[cls];
+    if (m->count == cap) {
+        uint32_t half = cap / 2u;
+        m->count = cap - half;
+        slab_return_slots(cls, m->slots + m->count, half);
     }
     m->slots[m->count++] = hdr;
 }
@@ -364,17 +386,17 @@ void slab_free(ArcHeader *hdr)
 {
     uint32_t total_bytes = (uint32_t)sizeof(ArcHeader) + hdr->byte_size;
     if (total_bytes <= k_class_sizes[NUM_SIZE_CLASSES - 1]) {
-        SlabMagazine *m = slab_magazine((int)slab_owner(hdr)->cls);
+        int cls = (int)slab_owner(hdr)->cls;
+        SlabMagazine *m = slab_magazine(cls);
         if (m != NULL) {
-            slab_cache_slot(m, hdr);
+            slab_cache_slot(m, cls, hdr);
             return;
         }
-        slab_return_slots(&hdr, 1u);
+        slab_return_slots(cls, &hdr, 1u);
     } else {
         pal_page_free(hdr, align_up_large(total_bytes));
     }
 }
-
 #endif
 
 void *alloc_object(uint16_t tag, uint16_t scan_fields, uint32_t byte_size)
