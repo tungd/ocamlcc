@@ -358,7 +358,8 @@ typedef struct SlabPage {
     uint32_t         used_slots;
     uint32_t         bump_off;
     uint32_t         is_full;
-    uint64_t         _pad;
+    uint32_t         arena;
+    uint32_t         _pad;
 } SlabPage;
 
 typedef struct {
@@ -370,6 +371,7 @@ typedef struct {
 typedef struct SlabThreadCache {
     struct SlabThreadCache *prev;
     struct SlabThreadCache *next;
+    uint32_t                arena;
     _Atomic int64_t         live_objects;
     _Atomic int64_t         live_bytes;
     _Atomic uint64_t        alloc_words;

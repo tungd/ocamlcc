@@ -1,5 +1,11 @@
-/* Slab pages, per-class locks, and size-class-scaled thread magazines. */
+/* Slab pages, per-arena/class locks, and size-class-scaled thread magazines. */
 #include "arc_internal.h"
+
+#ifdef OCAMLCC_SINGLE_THREAD_RC
+#define SLAB_ARENAS 1u
+#else
+#define SLAB_ARENAS 16u
+#endif
 
 typedef struct __attribute__((aligned(64))) SlabClass {
 #ifndef OCAMLCC_SINGLE_THREAD_RC
@@ -10,7 +16,7 @@ typedef struct __attribute__((aligned(64))) SlabClass {
     uint32_t    slab_count;
 } SlabClass;
 
-static SlabClass g_classes[NUM_SIZE_CLASSES];
+static SlabClass g_classes[SLAB_ARENAS][NUM_SIZE_CLASSES];
 
 static inline void slab_lock(SlabClass *sc)
 {
@@ -78,9 +84,10 @@ static inline ArcHeader *slab_take_slot(SlabPage *s, uint32_t step)
 }
 
 
-static ArcHeader *slab_alloc_shared(int cls, ArcHeader **extra, uint32_t *count)
+static ArcHeader *slab_alloc_shared(uint32_t arena, int cls,
+                                    ArcHeader **extra, uint32_t *count)
 {
-    SlabClass *sc = &g_classes[cls];
+    SlabClass *sc = &g_classes[arena][cls];
     uint32_t step = k_class_sizes[cls];
     uint32_t mag_cap = k_class_mag_cap[cls];
     slab_lock(sc);
@@ -96,6 +103,8 @@ static ArcHeader *slab_alloc_shared(int cls, ArcHeader **extra, uint32_t *count)
         fresh->used_slots = 0u;
         fresh->bump_off = (uint32_t)sizeof(SlabPage);
         fresh->is_full = 0u;
+        fresh->arena = arena;
+        fresh->_pad = 0u;
         slab_lock(sc);
         if (sc->partial == NULL) {
             slab_list_push(&sc->partial, fresh);
@@ -152,10 +161,20 @@ static SlabPage *slab_return_slot_locked(SlabClass *sc, ArcHeader *hdr)
 
 static void slab_return_slots(int cls, ArcHeader *const *slots, uint32_t count)
 {
-    SlabClass *sc = &g_classes[cls];
+    if (count == 0u)
+        return;
+    uint32_t cur_arena = slab_owner(slots[0])->arena;
+    SlabClass *sc = &g_classes[cur_arena][cls];
     SlabPage *retired = NULL;
     slab_lock(sc);
     for (uint32_t i = 0; i < count; i++) {
+        SlabPage *owner = slab_owner(slots[i]);
+        if (SLAB_ARENAS > 1u && owner->arena != cur_arena) {
+            slab_unlock(sc);
+            cur_arena = owner->arena;
+            sc = &g_classes[cur_arena][cls];
+            slab_lock(sc);
+        }
         SlabPage *s = slab_return_slot_locked(sc, slots[i]);
         if (s != NULL) {
             s->next = retired;
@@ -184,11 +203,6 @@ static void slab_drain_magazines(SlabMagazine *magazines)
 #ifdef OCAMLCC_SINGLE_THREAD_RC
 SlabMagazine single_magazines[NUM_SIZE_CLASSES];
 
-static inline SlabMagazine *slab_magazine(int cls)
-{
-    return &single_magazines[cls];
-}
-
 ArcCounterSnapshot arc_counter_snapshot(void)
 {
     return (ArcCounterSnapshot){
@@ -207,6 +221,7 @@ ARC_THREAD_LOCAL SlabThreadCache *tls_slab_cache;
 static _Thread_local int tls_slab_cache_ended;
 static ArcSpinLock g_thread_cache_lock = { 0u };
 static SlabThreadCache *g_thread_caches = NULL;
+static _Atomic uint32_t g_next_arena = 0u;
 
 static void slab_cache_destroy(void *arg)
 {
@@ -281,6 +296,8 @@ static SlabThreadCache *slab_cache_init(void)
     SlabThreadCache *cache = pal_page_alloc(sizeof(*cache));
     if (cache == NULL)
         return NULL;
+    cache->arena = atomic_fetch_add_explicit(&g_next_arena, 1u, memory_order_relaxed) &
+                   (SLAB_ARENAS - 1u);
     atomic_init(&cache->live_objects, 0);
     atomic_init(&cache->live_bytes, 0);
     atomic_init(&cache->alloc_words, 0);
@@ -302,11 +319,17 @@ static SlabThreadCache *slab_cache_init(void)
     return cache;
 }
 
-static inline SlabMagazine *slab_magazine(int cls)
+static inline SlabThreadCache *slab_thread_cache(void)
 {
     SlabThreadCache *cache = tls_slab_cache;
     if (cache == NULL)
         cache = slab_cache_init();
+    return cache;
+}
+
+static inline SlabMagazine *slab_magazine(int cls)
+{
+    SlabThreadCache *cache = slab_thread_cache();
     return cache == NULL ? NULL : &cache->magazines[cls];
 }
 #endif
@@ -365,13 +388,21 @@ static ArcHeader *slab_alloc(uint32_t total_bytes)
 {
     int cls = size_class_for(total_bytes);
     if (cls >= 0) {
-        SlabMagazine *m = slab_magazine(cls);
-        if (m != NULL) {
+#ifdef OCAMLCC_SINGLE_THREAD_RC
+        SlabMagazine *m = &single_magazines[cls];
+        if (m->count != 0)
+            return m->slots[--m->count];
+        return slab_alloc_shared(0u, cls, m->slots, &m->count);
+#else
+        SlabThreadCache *cache = slab_thread_cache();
+        if (cache != NULL) {
+            SlabMagazine *m = &cache->magazines[cls];
             if (m->count != 0)
                 return m->slots[--m->count];
-            return slab_alloc_shared(cls, m->slots, &m->count);
+            return slab_alloc_shared(cache->arena, cls, m->slots, &m->count);
         }
-        return slab_alloc_shared(cls, NULL, NULL);
+        return slab_alloc_shared(0u, cls, NULL, NULL);
+#endif
     }
 
     size_t page_sz = align_up_large(total_bytes);
