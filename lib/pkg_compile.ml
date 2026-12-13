@@ -58,7 +58,7 @@ let copy_artifacts source destination =
   Sys.readdir source |> Array.iter (fun name ->
     write_if_changed (Filename.concat destination name) (read_file (Filename.concat source name)))
 
-let read_refs ~parsed ~scope ~generated_aliases available effective_name (step : Dep_graph.Step.t) =
+let read_refs ~hasher ~parsed ~scope ~generated_aliases available effective_name (step : Dep_graph.Step.t) =
   let resolve_name name =
     let mapped = effective_name { step with modname = name } in
     if Names.mem mapped available then mapped else name
@@ -70,7 +70,7 @@ let read_refs ~parsed ~scope ~generated_aliases available effective_name (step :
     | None -> Interface_cache.find_in ~dirs ~filenames:[String.uncapitalize_ascii name ^ ".cmi"]
   in
   let sidecars fields ~name ~prefix =
-    if step.kind = `Ml then Interface_cache.optional_file fields ~name ~prefix ".exports"
+    if step.kind = `Ml then Interface_cache.optional_file ~hasher fields ~name ~prefix ".exports"
     else Ok fields
   in
   let imports ~name path =
@@ -80,11 +80,12 @@ let read_refs ~parsed ~scope ~generated_aliases available effective_name (step :
       List.filter_map (fun (unit, crc) -> Option.map (fun _ -> unit) crc) info.cmi_crcs
     else List.map fst info.cmi_crcs
   in
-  Interface_cache.fingerprints ~parsed ~resolve_name ~find ~sidecars ~imports step
+  Interface_cache.fingerprints ~hasher ~parsed ~resolve_name ~find ~sidecars ~imports step
 
 let artifact_key ~parsed ~rewriter ~tools ~scope ~generated_aliases ~effective_name ~source_path available (step : Dep_graph.Step.t) =
-  let* source = Interface_cache.fingerprint "source" step.path in
-  let* imported = read_refs ~parsed ~scope ~generated_aliases available effective_name step in
+  let hasher = Digest_index.hasher tools.Pkg_toolchain.index in
+  let* source = Interface_cache.fingerprint ~hasher "source" step.path in
+  let* imported = read_refs ~hasher ~parsed ~scope ~generated_aliases available effective_name step in
   let deps = Build_cache.digest_fields "package" scope.package_keys in
   let unit = effective_name step in
   let role = match step.kind with `Mli -> "interface" | `Ml -> "implementation" in

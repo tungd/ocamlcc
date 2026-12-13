@@ -49,7 +49,7 @@ let header_files dir =
   @ files_with_extensions (Filename.concat dir "caml") [".h"]
 
 let link_inputs ?parallel ?(mode = Build_mode.Release) ?debug_info
-    ?(extra_cflags = []) ?cache_dir (request : Request.t) =
+    ?(extra_cflags = []) ?(hasher = Build_cache.default_hasher) ?cache_dir (request : Request.t) =
   let open Result_syntax in
   let { Request.target; single_thread; prefer_prebuilt; include_main; prebuilt_dir;
         source_dir; work_dir; toolchain; verbose } = request in
@@ -82,7 +82,7 @@ let link_inputs ?parallel ?(mode = Build_mode.Release) ?debug_info
                 ~single_thread ~mode ~debug_info ~extra_cflags dir work_dir
           | Some cache ->
               let inputs = runtime_sources ~include_main dir @ header_files dir in
-              let* digests = Build_cache.fingerprints inputs in
+              let* digests = Build_cache.fingerprints ~hasher inputs in
               let key =
                 Build_cache.key
                   (["schema", "1"; "kind", "runtime";
@@ -96,7 +96,7 @@ let link_inputs ?parallel ?(mode = Build_mode.Release) ?debug_info
               in
               let store = Filename.concat cache "runtime" in
               let+ entry =
-                Build_cache.ensure ~store ~key (fun directory ->
+                Build_cache.ensure ~hasher ~store ~key (fun directory ->
                   let* _ =
                     compile_runtime_objs ?parallel ~verbose toolchain ~include_main
                       ~single_thread ~mode ~debug_info ~extra_cflags dir directory

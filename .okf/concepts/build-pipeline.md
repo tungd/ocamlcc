@@ -172,10 +172,12 @@ and the shared cache root (`Target.cache_dir`: `--cache-dir` → `$OCC_CACHE`
 → `$OCPKG_CACHE` → `$XDG_CACHE_HOME/ocpkg` → `~/.cache/ocpkg`). `Build_mode`
 defines `Release` (`-O2`, full optimization, default) and `Debug` (`-O0 -g`,
 skipping speculative inlining and bounds-check elision) plus optional DWARF
-source-line emission (`-g`/`-g0`). `Build_cache` and `Sha256` live in
-`ocamlcc.cmxa`. Both `occ` and `ocpkg` reuse lock-protected content-addressed
-caching, using the ARC Unix port during bootstrap, without linking
-`Digest_index`'s host C stub into the bootstrap compiler. The build cache,
+source-line emission (`-g`/`-g0`). `Build_cache`, `Sha256` (backed by C primitives in `lib/sha256_stub.c`), and
+`Digest_index` (backed by `lib/digest_stat.c`) live in `ocamlcc.cmxa` and are
+linked into `occ`, `ocpkg`, and bootstrap stages. Both `occ` and `ocpkg` reuse
+lock-protected content-addressed caching with stat-indexed digest memoization,
+threading `~hasher` through `Interface_cache`, `Stdlib_build`, `Runtime_build`,
+`Build_units`, `Driver`, and `Pkg_compile`. The build cache,
 stat index, and package locks use the same file-lock helper. `Build_cache`
 owns the lock, digest, and data paths for an entry. Native object builds,
 package entry objects, and PPX driver and AST caches use its single-file
@@ -193,8 +195,9 @@ compilation commands, final archive and linker arguments, symbol visibility,
 and XCFramework packaging.
 `Build_units` compiles the ordered interfaces and implementations with
 per-unit `<cache>/occ-unit` caching (keeping executable startup
-`ocamlcc_entry.s` separate from module assemblies so module artifacts remain
-reusable across builds), threading export facts across fresh and cached units.
+`ocamlcc_entry.s` separate from module assemblies, omitting `.ssa` intermediates
+from cache entries, returning cached `.s` paths directly, and memoizing
+`.cmi` import lists per build), threading export facts across fresh and cached units.
 `C_bindgen` handles single headers, umbrella headers, and FFI shims. `Driver`
 selects the output mode and coordinates unit, assembly (`<cache>/occ-obj`), C
 header-tracked (`-MM` → `<cache>/occ-c`), and source-built stdlib/runtime

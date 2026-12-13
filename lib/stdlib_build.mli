@@ -16,6 +16,7 @@ val prepare_cached :
   ?mode:Build_mode.t ->
   ?debug_info:bool ->
   ?cflags:string list ->
+  ?hasher:Build_cache.hasher ->
   ?cache_dir:string ->
   ?compiler:string ->
   ?qbe:string ->

@@ -32,8 +32,9 @@ def main(stage: Path, version_source: Path) -> None:
     args.extend([
         stage / "ocamlcc_objs/bigarray_header.ml", version_source,
         ROOT / "bin/ocpkg_main.ml", ROOT / "bin/ocpkg_curl.c",
-        ROOT / "lib/digest_stat.c", stage / "compiler-libs/libocamlcommon.a",
-        stage / "compiler_stubs.o", stage / "qbe_embed_stub.o",
+        stage / "compiler-libs/libocamlcommon.a",
+        stage / "compiler_stubs.o", stage / "digest_stat.o",
+        stage / "sha256_stub.o", stage / "qbe_embed_stub.o",
         stage / "compile_profile_stub.o",
         ROOT / "build/qbe/libqbe.a",
     ])

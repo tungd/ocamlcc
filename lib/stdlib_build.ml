@@ -162,6 +162,7 @@ let build_archive ?parallel ?on_step ?(on_compiled = ignore) ?(cflags = [])
   publish_archive ~verbose toolchain ~directory ~destination objects
 
 let prepare_cached ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
+    ?(hasher = Build_cache.default_hasher)
     ?cache_dir ?compiler ?qbe ?target ?toolchain ?(verbose = false)
     ~disabled ~prefer_prebuilt ~prefer_archive ~sources ~prebuilt:directory ~work_dir () =
   let debug_info = Build_mode.debug_info mode debug_info in
@@ -187,7 +188,7 @@ let prepare_cached ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
                   | None -> [], "embedded"
                   | Some qbe_bin -> [qbe_bin], "external"
                 in
-                let* digests = Build_cache.fingerprints ((compiler_bin :: qbe_files) @ [path]) in
+                let* digests = Build_cache.fingerprints ~hasher ((compiler_bin :: qbe_files) @ [path]) in
                 let key =
                   Build_cache.key
                     (["schema", "1"; "kind", "stdlib";
@@ -201,7 +202,7 @@ let prepare_cached ?(mode = Build_mode.Release) ?debug_info ?(cflags = [])
                 in
                 let store = Filename.concat cache "stdlib" in
                 let* entry =
-                  Build_cache.ensure ~store ~key (fun destination ->
+                  Build_cache.ensure ~hasher ~store ~key (fun destination ->
                     with_temp_dir (Printf.sprintf "occ-stdlib-cache-%d-" (Unix.getpid ())) (fun work ->
                       build_archive ~mode ~debug_info ~cflags ~verbose ?qbe ~target
                         ~toolchain:tc ~directory:work ~destination path))

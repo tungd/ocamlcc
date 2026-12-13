@@ -3,6 +3,8 @@ type hasher = {
   tree : string -> (Sha256.t, string) result;
 }
 
+val default_hasher : hasher
+
 val key : (string * string) list -> Sha256.t
 (** Hash ordered, length-prefixed names and values. *)
 

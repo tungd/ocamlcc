@@ -12,6 +12,7 @@ module Request = struct
     publish_object : bool;
     mode : Build_mode.t;
     debug_info : bool;
+    hasher : Build_cache.hasher;
     cache_dir : string option;
     toolchain_key : string;
     qbe : string option;

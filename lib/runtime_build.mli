@@ -5,6 +5,7 @@ val link_inputs :
   ?mode:Build_mode.t ->
   ?debug_info:bool ->
   ?extra_cflags:string list ->
+  ?hasher:Build_cache.hasher ->
   ?cache_dir:string ->
   Request.t -> (string list, string) result
 (** Select the runtime profile and prepare its link inputs for the target. *)

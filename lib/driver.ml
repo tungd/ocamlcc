@@ -68,7 +68,7 @@ let headers cfg ~parsed ~include_dirs ~nostdlib ~work_dir steps =
       C_bindgen.generate_headers ~parsed ~include_dirs ~nopervasives:cfg.nopervasives
         ~nostdlib ~work_dir ~output interfaces
 
-let compute_toolchain_key ~compiler ~qbe ~target ~mode ~debug_info
+let compute_toolchain_key ~hasher ~compiler ~qbe ~target ~mode ~debug_info
     ~single_thread ~nostdlib ~nopervasives ~stdlib =
   let stdlib_files =
     match Stdlib_build.interface_dir stdlib with
@@ -80,7 +80,7 @@ let compute_toolchain_key ~compiler ~qbe ~target ~mode ~debug_info
     | None -> [], "embedded"
     | Some path -> [path], "external"
   in
-  let* digests = Build_cache.fingerprints ((compiler :: qbe_files) @ stdlib_files) in
+  let* digests = Build_cache.fingerprints ~hasher ((compiler :: qbe_files) @ stdlib_files) in
   let fields =
     [ "schema", "1";
       "qbe-mode", qbe_mode;
@@ -105,7 +105,8 @@ let parse_make_deps raw =
 
 type native_source = Assembly | C
 
-let compile_native kind ~target ~cache_dir ~verbose (toolchain : Target.Toolchain.t) flags ~work_dir inputs =
+let compile_native kind ~target ?(hasher = Build_cache.default_hasher)
+    ~cache_dir ~verbose (toolchain : Target.Toolchain.t) flags ~work_dir inputs =
   match cache_dir with
   | None -> Linker.compile_many ~verbose ~work_dir toolchain flags inputs
   | Some cache ->
@@ -122,7 +123,7 @@ let compile_native kind ~target ~cache_dir ~verbose (toolchain : Target.Toolchai
       let cache_fields src =
         match kind with
         | Assembly ->
-            let+ digest = Sha256.file src in
+            let+ digest = hasher.file src in
             Some (("asm", Sha256.to_hex digest) :: base_fields)
         | C ->
             let command = toolchain.cc_base_args @ flags @ ["-MM"; src] in
@@ -131,14 +132,14 @@ let compile_native kind ~target ~cache_dir ~verbose (toolchain : Target.Toolchai
               | Error _ -> []
             in
             if deps = [] || not (List.for_all Sys.file_exists deps) then Ok None
-            else let+ digests = Build_cache.fingerprints deps in Some (base_fields @ digests)
+            else let+ digests = Build_cache.fingerprints ~hasher deps in Some (base_fields @ digests)
       in
       let compile (index, source) =
         let build path = Linker.compile_source ~verbose toolchain flags source path in
         let* fields = cache_fields source in
         match fields with
         | Some fields ->
-            Build_cache.ensure_file ~store ~key:(Build_cache.key fields) "unit.o" build
+            Build_cache.ensure_file ~hasher ~store ~key:(Build_cache.key fields) "unit.o" build
         | None ->
             let base = Filename.chop_extension (Filename.basename source) in
             let obj = Filename.concat work_dir (Printf.sprintf "u_c%d_%s.o" index base) in
@@ -185,9 +186,17 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
     | Kind_xcframework -> assert false
   in
   let mode_cflags = Build_mode.cflags ~debug_info:cfg.debug_info cfg.mode in
+  let with_hasher f =
+    match cache_dir with
+    | None -> f Build_cache.default_hasher
+    | Some cache ->
+        Digest_index.with_index ~cache ~workspace:"occ" ~verify:false (fun index ->
+          f (Digest_index.hasher index))
+  in
+  with_hasher (fun hasher ->
   let* stdlib =
     Stdlib_build.prepare_cached
-      ~mode:cfg.mode ~debug_info:cfg.debug_info ~cflags:cfg.extra_cflags
+      ~mode:cfg.mode ~debug_info:cfg.debug_info ~cflags:cfg.extra_cflags ~hasher
       ?cache_dir ~compiler ?qbe ~target ?toolchain:toolchain_opt ~verbose
       ~disabled:cfg.nostdlib ~prefer_prebuilt ~prefer_archive
       ~sources:cfg.stdlib_src_dir ~prebuilt:cfg.prebuilt_stdlib_dir ~work_dir ()
@@ -203,7 +212,7 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
     match cache_dir with
     | None -> Ok ""
     | Some _ ->
-        compute_toolchain_key ~compiler ~qbe ~target ~mode:cfg.mode
+        compute_toolchain_key ~hasher ~compiler ~qbe ~target ~mode:cfg.mode
           ~debug_info:cfg.debug_info ~single_thread ~nostdlib
           ~nopervasives:cfg.nopervasives ~stdlib
   in
@@ -211,7 +220,7 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
     Build_units.compile
       { steps; parsed; work_dir; include_dirs; stdlib; nostdlib; nopervasives = cfg.nopervasives;
         single_thread; include_main; publish_object = (kind = Kind_obj);
-        mode = cfg.mode; debug_info = cfg.debug_info; cache_dir; toolchain_key;
+        mode = cfg.mode; debug_info = cfg.debug_info; hasher; cache_dir; toolchain_key;
         qbe; target; verbose }
   in
   if verbose then
@@ -231,16 +240,16 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
         Option.to_list (Option.map (fun path -> "-I" ^ Filename.dirname path) cfg.emit_header)
       in
       let* unit_objs =
-        compile_native Assembly ~target ~cache_dir ~verbose toolchain
+        compile_native Assembly ~target ~hasher ~cache_dir ~verbose toolchain
           (pic @ mode_cflags @ cfg.extra_cflags) ~work_dir units.assemblies
       in
       let* shim_objs =
-        compile_native C ~target ~cache_dir ~verbose toolchain
+        compile_native C ~target ~hasher ~cache_dir ~verbose toolchain
           (["-std=c99"] @ mode_cflags @ pic @ header_flags @ cfg.extra_cflags)
           ~work_dir headers.shim_files
       in
       let* c_objs =
-        compile_native C ~target ~cache_dir ~verbose toolchain
+        compile_native C ~target ~hasher ~cache_dir ~verbose toolchain
           (pic @ mode_cflags @ header_flags @ cfg.extra_cflags)
           ~work_dir c_inputs
       in
@@ -248,7 +257,7 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
       let* runtime =
         Runtime_build.link_inputs
           ~mode:cfg.mode ~debug_info:cfg.debug_info ~extra_cflags:cfg.extra_cflags
-          ?cache_dir
+          ~hasher ?cache_dir
           { target; single_thread; prefer_prebuilt; include_main;
             prebuilt_dir = cfg.prebuilt_rt_dir; source_dir = cfg.runtime_dir;
             work_dir = Filename.concat work_dir "rt"; toolchain; verbose }
@@ -273,7 +282,7 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
         { mode; target; toolchain; work_dir; output; user_objects;
           internal_objects = stdlib_objects @ runtime;
           extra_ldflags = cfg.extra_ldflags; verbose }
-  | Kind_xcframework -> assert false
+  | Kind_xcframework -> assert false)
 
 let build_xcframework cfg ~parsed ~steps ~c_inputs ~obj_inputs ~work_dir =
   let output = Option.value ~default:"Out.xcframework" cfg.output in

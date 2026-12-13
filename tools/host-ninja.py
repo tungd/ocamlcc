@@ -10,7 +10,7 @@ import subprocess
 PACKAGE_MODULES = {
     "Ocpkg_types", "Ocpkg_format", "Pkg_archive", "Pkg_vendor", "Pkg_project",
     "Tool_json", "Diagnostics", "Semantic_index", "Semantic_review", "Project_query", "Contracts", "Proof_solver", "Proof_ir", "Verification",
-    "Http_fetch", "Digest_index", "Pkg_progress",
+    "Http_fetch", "Pkg_progress",
     "Pkg_parallel", "Pkg_build_types", "Pkg_toolchain", "Pkg_compile", "Pkg_c_port", "Pkg_merlin", "Workspace",
 }
 
@@ -251,6 +251,7 @@ def build_graph(library, binaries, tests, dependencies):
         visible = {**roots, "Ocpkg_version": "$host/bin/ocpkg_version"}
         unit(path, f"$host/bin/{path.stem}", visible)
     edge("$host/digest_stat.o", "host_c", ["lib/digest_stat.c"])
+    edge("$host/sha256_stub.o", "host_c", ["lib/sha256_stub.c"])
     edge("$host/qbe_embed_stub.o", "host_c", ["lib/qbe_embed_stub.c"],
          implicit=["vendor/qbe/qbe_lib.h"], cflags="-Ivendor/qbe")
     edge("$host/compile_profile_stub.o", "host_c", ["lib/compile_profile_stub.c"])
@@ -258,9 +259,10 @@ def build_graph(library, binaries, tests, dependencies):
     edge("$host/curl-link.args", "host_curl_link_args", ["tools/curl-link-flags.sh"])
     edge("bootstrap_ocpkg_sources", "phony", [p for p in library if p.parts[0] != "$host"])
 
-    compiler = ["$host/ocamlcc.cmxa", "$host/qbe_embed_stub.o", "$host/compile_profile_stub.o",
+    compiler = ["$host/ocamlcc.cmxa", "$host/digest_stat.o", "$host/sha256_stub.o",
+                "$host/qbe_embed_stub.o", "$host/compile_profile_stub.o",
                 "$builddir/qbe/libqbe.a"]
-    package = ["$host/ocpkg.cmxa", "$host/digest_stat.o"]
+    package = ["$host/ocpkg.cmxa"]
     edge("$builddir/bin/occ", "host_link", compiler + ["$host/bin/main.cmx"],
          implicit=["$host/ocamlcc.a"])
     edge("$builddir/bin/ocpkg", "host_link",
