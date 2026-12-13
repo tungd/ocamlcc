@@ -421,6 +421,15 @@ emitins(Ins *i, Fn *fn, FILE *f)
 	case Odbgloc:
 		emitdbgloc(i->arg[0].val, i->arg[1].val, f);
 		break;
+	case Oatincw:
+		emitf("li t6, 1\n\tamoadd.w zero, t6, (%0)", i, fn, f);
+		break;
+	case Oatdecw:
+		if (req(i->to, R))
+			emitf("li t6, -1\n\tamoadd.w.aqrl zero, t6, (%0)", i, fn, f);
+		else
+			emitf("li t6, -1\n\tamoadd.w.aqrl %=, t6, (%0)\n\taddi %=, %=, -1\n\tseqz %=, %=", i, fn, f);
+		break;
 	}
 }
 

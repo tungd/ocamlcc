@@ -680,6 +680,7 @@ parseline(PState ps)
 		break;
 	default:
 		if (isstore(t)) {
+		case Oatincw:
 		case Tblit:
 		case Tcall:
 		case Ovastart:

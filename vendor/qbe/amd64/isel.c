@@ -437,6 +437,8 @@ sel(Ins i, Num *tn, Fn *fn)
 		seladdr(&i.arg[0], tn, fn);
 		goto Emit;
 	case Odbgloc:
+	case Oatincw:
+	case Oatdecw:
 	case Ocall:
 	case Otailcall:
 	case Osalloc:

@@ -627,6 +627,15 @@ emitins(Ins i, E *e)
 	case Odbgloc:
 		emitdbgloc(i.arg[0].val, i.arg[1].val, e->f);
 		break;
+	case Oatincw:
+		emitf("lock addl $1, (%L0)", &i, e);
+		break;
+	case Oatdecw:
+		if (req(i.to, R))
+			emitf("lock subl $1, (%L0)", &i, e);
+		else
+			emitf("lock subl $1, (%L0)\n\tsete %B=\n\tmovzbl %B=, %W=", &i, e);
+		break;
 	case_Oxsel:
 		if (req(i.to, i.arg[1]))
 			emitf(cmov[i.op-Oxsel][0], &i, e);

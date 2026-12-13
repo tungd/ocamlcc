@@ -399,6 +399,10 @@ doblk(Blk *b, RMap *cur)
 				rf = rfree(cur, r);
 				if (rf == -1) {
 					assert(!isreg(i->to));
+					if (isatomic(i->op)) {
+						i->to = R;
+						break;
+					}
 					curi++;
 					continue;
 				}
