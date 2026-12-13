@@ -169,17 +169,25 @@ static inline SlabMagazine *slab_magazine(int cls)
 {
     return &single_magazines[cls];
 }
-#else
-typedef struct {
-    SlabMagazine magazines[NUM_SIZE_CLASSES];
-} SlabThreadCache;
 
+ArcCounterSnapshot arc_counter_snapshot(void)
+{
+    return (ArcCounterSnapshot){
+        .live_objects = atomic_load_explicit(&g_live_objects, memory_order_relaxed),
+        .live_bytes = atomic_load_explicit(&g_live_bytes, memory_order_relaxed),
+        .alloc_words = atomic_load_explicit(&g_alloc_words, memory_order_relaxed),
+        .reuse_hits = atomic_load_explicit(&g_reuse_hits, memory_order_relaxed),
+    };
+}
+#else
 static pthread_once_t g_slab_cache_once = PTHREAD_ONCE_INIT;
 static pthread_key_t g_slab_cache_key;
 /* 0 before key creation, 1 for a valid key, -1 if caching is unavailable. */
 static _Atomic int g_slab_cache_ready;
-static _Thread_local SlabThreadCache *tls_slab_cache;
+ARC_THREAD_LOCAL SlabThreadCache *tls_slab_cache;
 static _Thread_local int tls_slab_cache_ended;
+static ArcSpinLock g_thread_cache_lock = { 0u };
+static SlabThreadCache *g_thread_caches = NULL;
 
 static void slab_cache_destroy(void *arg)
 {
@@ -187,7 +195,49 @@ static void slab_cache_destroy(void *arg)
     tls_slab_cache = NULL;
     tls_slab_cache_ended = 1;
     slab_drain_magazines(cache->magazines);
+
+    int64_t objects = atomic_load_explicit(&cache->live_objects, memory_order_relaxed);
+    int64_t bytes = atomic_load_explicit(&cache->live_bytes, memory_order_relaxed);
+    uint64_t words = atomic_load_explicit(&cache->alloc_words, memory_order_relaxed);
+    int64_t hits = atomic_load_explicit(&cache->reuse_hits, memory_order_relaxed);
+
+    arc_lock(&g_thread_cache_lock);
+    if (cache->prev != NULL)
+        cache->prev->next = cache->next;
+    else
+        g_thread_caches = cache->next;
+    if (cache->next != NULL)
+        cache->next->prev = cache->prev;
+    if (objects != 0)
+        atomic_fetch_add_explicit(&g_live_objects, objects, memory_order_relaxed);
+    if (bytes != 0)
+        atomic_fetch_add_explicit(&g_live_bytes, bytes, memory_order_relaxed);
+    if (words != 0)
+        atomic_fetch_add_explicit(&g_alloc_words, words, memory_order_relaxed);
+    if (hits != 0)
+        atomic_fetch_add_explicit(&g_reuse_hits, hits, memory_order_relaxed);
+    arc_unlock(&g_thread_cache_lock);
+
     pal_page_free(cache, sizeof(*cache));
+}
+
+ArcCounterSnapshot arc_counter_snapshot(void)
+{
+    arc_lock(&g_thread_cache_lock);
+    ArcCounterSnapshot snap = {
+        .live_objects = atomic_load_explicit(&g_live_objects, memory_order_relaxed),
+        .live_bytes = atomic_load_explicit(&g_live_bytes, memory_order_relaxed),
+        .alloc_words = atomic_load_explicit(&g_alloc_words, memory_order_relaxed),
+        .reuse_hits = atomic_load_explicit(&g_reuse_hits, memory_order_relaxed),
+    };
+    for (SlabThreadCache *c = g_thread_caches; c != NULL; c = c->next) {
+        snap.live_objects += atomic_load_explicit(&c->live_objects, memory_order_relaxed);
+        snap.live_bytes += atomic_load_explicit(&c->live_bytes, memory_order_relaxed);
+        snap.alloc_words += atomic_load_explicit(&c->alloc_words, memory_order_relaxed);
+        snap.reuse_hits += atomic_load_explicit(&c->reuse_hits, memory_order_relaxed);
+    }
+    arc_unlock(&g_thread_cache_lock);
+    return snap;
 }
 
 static void slab_cache_create_key(void)
@@ -212,10 +262,23 @@ static SlabThreadCache *slab_cache_init(void)
     SlabThreadCache *cache = pal_page_alloc(sizeof(*cache));
     if (cache == NULL)
         return NULL;
+    atomic_init(&cache->live_objects, 0);
+    atomic_init(&cache->live_bytes, 0);
+    atomic_init(&cache->alloc_words, 0);
+    atomic_init(&cache->reuse_hits, 0);
     if (pthread_setspecific(g_slab_cache_key, cache) != 0) {
         pal_page_free(cache, sizeof(*cache));
         return NULL;
     }
+
+    arc_lock(&g_thread_cache_lock);
+    cache->prev = NULL;
+    cache->next = g_thread_caches;
+    if (g_thread_caches != NULL)
+        g_thread_caches->prev = cache;
+    g_thread_caches = cache;
+    arc_unlock(&g_thread_cache_lock);
+
     tls_slab_cache = cache;
     return cache;
 }

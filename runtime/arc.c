@@ -187,7 +187,7 @@ void arc_mutator_leave(int entered)
 
 _Atomic int64_t g_live_objects = 0;
 _Atomic int64_t g_live_bytes = 0;
-static _Atomic int64_t g_reuse_hits = 0;
+_Atomic int64_t g_reuse_hits = 0;
 _Atomic uint64_t g_alloc_words = 0;
 static _Atomic int64_t g_gc_collections = 0;
 /* The generated fast path can skip TLS while the current thread's slot
@@ -705,7 +705,7 @@ void *arc_alloc_reuse(void *reuse_tok, uint16_t tag, uint16_t scan_fields, uint3
     ArcHeader *hdr = (ArcHeader *)reuse_tok;
     if (reuse_fits(hdr, byte_size)) {
         init_live_header(hdr, tag, raw_scan_fields(tag, scan_fields, byte_size), byte_size);
-        account_objects(&g_reuse_hits, 1);
+        account_reuse_hit();
         return hdr + 1;
     }
 
@@ -732,12 +732,12 @@ void arc_free_reuse(void *reuse_tok)
 
 int64_t arc_live_objects(void)
 {
-    return atomic_load_explicit(&g_live_objects, memory_order_relaxed);
+    return arc_counter_snapshot().live_objects;
 }
 
 int64_t arc_reuse_hits(void)
 {
-    return atomic_load_explicit(&g_reuse_hits, memory_order_relaxed);
+    return arc_counter_snapshot().reuse_hits;
 }
 
 int64_t ocamlcc_arc_live(int64_t unit)
@@ -760,8 +760,9 @@ int64_t ocamlcc_arc_slab_count(int64_t unit)
 
 ArcMemoryStats arc_memory_stats(void)
 {
+    ArcCounterSnapshot snap = arc_counter_snapshot();
     return (ArcMemoryStats){
-        .live_bytes = atomic_load_explicit(&g_live_bytes, memory_order_relaxed),
+        .live_bytes = snap.live_bytes,
         .active_slabs = atomic_load_explicit(&g_active_slabs, memory_order_relaxed),
         .local_magazine_slots = slab_local_magazine_slots(),
         .cycle_roots = cc_root_count(),
@@ -854,14 +855,14 @@ static _Atomic int64_t g_gc_ctrl[11] = {
 int64_t caml_gc_minor_words(int64_t ignored)
 {
     (void)ignored;
-    uint64_t w = atomic_load_explicit(&g_alloc_words, memory_order_relaxed);
+    uint64_t w = arc_counter_snapshot().alloc_words;
     return ocamlcc_alloc_float((double)w);
 }
 
 int64_t caml_gc_counters(int64_t ignored)
 {
     (void)ignored;
-    double w = (double)atomic_load_explicit(&g_alloc_words, memory_order_relaxed);
+    double w = (double)arc_counter_snapshot().alloc_words;
     int64_t *tup = (int64_t *)arc_alloc(0u, 3u, 24u);
     tup[0] = ocamlcc_alloc_float(w);
     tup[1] = ocamlcc_alloc_float(0.0);
@@ -872,9 +873,10 @@ int64_t caml_gc_counters(int64_t ignored)
 int64_t caml_gc_quick_stat(int64_t ignored)
 {
     (void)ignored;
-    double words = (double)atomic_load_explicit(&g_alloc_words, memory_order_relaxed);
+    ArcCounterSnapshot snap = arc_counter_snapshot();
+    double words = (double)snap.alloc_words;
     int64_t cols = atomic_load_explicit(&g_gc_collections, memory_order_relaxed);
-    int64_t live = atomic_load_explicit(&g_live_objects, memory_order_relaxed);
+    int64_t live = snap.live_objects;
     int64_t slabs = atomic_load_explicit(&g_active_slabs, memory_order_relaxed);
     int64_t heap_w = slabs * (int64_t)(SLAB_SIZE / 8u);
     int64_t *st = (int64_t *)arc_alloc(0u, 18u, 18u * 8u);
@@ -966,8 +968,8 @@ static void claim_last_finalizers(void)
 
 static uint64_t allocation_progress(void)
 {
-    return atomic_load_explicit(&g_alloc_words, memory_order_relaxed) +
-           (uint64_t)atomic_load_explicit(&g_reuse_hits, memory_order_relaxed);
+    ArcCounterSnapshot snap = arc_counter_snapshot();
+    return snap.alloc_words + (uint64_t)snap.reuse_hits;
 }
 
 static inline int has_finalizers(void)

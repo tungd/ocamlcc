@@ -101,11 +101,20 @@ void ocamlcc_reraise(int64_t exn);
  * follows the same lock order throughout the runtime. */
 extern ARC_PRIVATE _Atomic int64_t g_live_objects;
 extern ARC_PRIVATE _Atomic int64_t g_live_bytes;
+extern ARC_PRIVATE _Atomic int64_t g_reuse_hits;
 extern ARC_PRIVATE _Atomic int64_t g_active_slabs;
 ARC_PRIVATE int64_t slab_local_magazine_slots(void);
 ARC_PRIVATE void slab_drain_local_magazines(void);
 ARC_PRIVATE int64_t cc_root_count(void);
 extern ARC_PRIVATE _Atomic uint64_t g_alloc_words;
+
+typedef struct ArcCounterSnapshot {
+    int64_t  live_objects;
+    int64_t  live_bytes;
+    uint64_t alloc_words;
+    int64_t  reuse_hits;
+} ArcCounterSnapshot;
+ARC_PRIVATE ArcCounterSnapshot arc_counter_snapshot(void);
 extern ARC_PRIVATE ArcSpinLock g_weak_lock;
 extern ARC_PRIVATE _Atomic uint64_t g_weak_count;
 extern ARC_PRIVATE ArcSpinLock g_cc_lock;
@@ -354,6 +363,20 @@ typedef struct {
     uint32_t count;
 } SlabMagazine;
 
+#ifndef OCAMLCC_SINGLE_THREAD_RC
+typedef struct SlabThreadCache {
+    struct SlabThreadCache *prev;
+    struct SlabThreadCache *next;
+    _Atomic int64_t         live_objects;
+    _Atomic int64_t         live_bytes;
+    _Atomic uint64_t        alloc_words;
+    _Atomic int64_t         reuse_hits;
+    SlabMagazine            magazines[NUM_SIZE_CLASSES];
+} SlabThreadCache;
+
+extern ARC_PRIVATE ARC_THREAD_LOCAL SlabThreadCache *tls_slab_cache;
+#endif
+
 static inline SlabPage *slab_owner(const ArcHeader *hdr)
 {
     return (SlabPage *)((uintptr_t)hdr & ~((uintptr_t)SLAB_SIZE - 1u));
@@ -429,8 +452,8 @@ static inline int might_be_weak_target(ArcHeader *hdr)
     return atomic_load_explicit(&g_weak_count, memory_order_acquire) != 0u;
 }
 
-/* Keep atomic snapshots for C readers. The single-thread profile has only
- * one writer, so its counter updates need no atomic read-modify-write. */
+/* Keep atomic snapshots for C readers. Single-thread RC and per-thread caches
+ * each have one writer, so counter updates avoid atomic read-modify-writes. */
 static inline void account_objects(_Atomic int64_t *counter, int64_t delta)
 {
 #ifdef OCAMLCC_SINGLE_THREAD_RC
@@ -441,20 +464,59 @@ static inline void account_objects(_Atomic int64_t *counter, int64_t delta)
 #endif
 }
 
+static inline void arc_account_live_delta(int64_t objects, int64_t bytes)
+{
+#ifdef OCAMLCC_SINGLE_THREAD_RC
+    account_objects(&g_live_objects, objects);
+    account_objects(&g_live_bytes, bytes);
+#else
+    SlabThreadCache *cache = tls_slab_cache;
+    if (cache != NULL) {
+        int64_t live = atomic_load_explicit(&cache->live_objects, memory_order_relaxed);
+        int64_t total = atomic_load_explicit(&cache->live_bytes, memory_order_relaxed);
+        atomic_store_explicit(&cache->live_objects, live + objects, memory_order_relaxed);
+        atomic_store_explicit(&cache->live_bytes, total + bytes, memory_order_relaxed);
+    } else {
+        atomic_fetch_add_explicit(&g_live_objects, objects, memory_order_relaxed);
+        atomic_fetch_add_explicit(&g_live_bytes, bytes, memory_order_relaxed);
+    }
+#endif
+}
+
 static inline void account_words(uint64_t words)
 {
 #ifdef OCAMLCC_SINGLE_THREAD_RC
     uint64_t count = atomic_load_explicit(&g_alloc_words, memory_order_relaxed);
     atomic_store_explicit(&g_alloc_words, count + words, memory_order_relaxed);
 #else
-    atomic_fetch_add_explicit(&g_alloc_words, words, memory_order_relaxed);
+    SlabThreadCache *cache = tls_slab_cache;
+    if (cache != NULL) {
+        uint64_t count = atomic_load_explicit(&cache->alloc_words, memory_order_relaxed);
+        atomic_store_explicit(&cache->alloc_words, count + words, memory_order_relaxed);
+    } else {
+        atomic_fetch_add_explicit(&g_alloc_words, words, memory_order_relaxed);
+    }
+#endif
+}
+
+static inline void account_reuse_hit(void)
+{
+#ifdef OCAMLCC_SINGLE_THREAD_RC
+    account_objects(&g_reuse_hits, 1);
+#else
+    SlabThreadCache *cache = tls_slab_cache;
+    if (cache != NULL) {
+        int64_t hits = atomic_load_explicit(&cache->reuse_hits, memory_order_relaxed);
+        atomic_store_explicit(&cache->reuse_hits, hits + 1, memory_order_relaxed);
+    } else {
+        atomic_fetch_add_explicit(&g_reuse_hits, 1, memory_order_relaxed);
+    }
 #endif
 }
 
 static inline void account_dead_object(const ArcHeader *hdr)
 {
-    account_objects(&g_live_objects, -1);
-    account_objects(&g_live_bytes, -(int64_t)(sizeof(*hdr) + hdr->byte_size));
+    arc_account_live_delta(-1, -(int64_t)(sizeof(*hdr) + hdr->byte_size));
 }
 
 static inline int64_t tag_int(int64_t n)
@@ -524,8 +586,7 @@ static inline void init_live_header(ArcHeader *hdr, uint16_t tag,
     atomic_init(&hdr->scan_fields, scan_fields);
     hdr->byte_size = byte_size;
     hdr->reserved = 0;
-    account_objects(&g_live_objects, 1);
-    account_objects(&g_live_bytes, (int64_t)(sizeof(*hdr) + byte_size));
+    arc_account_live_delta(1, (int64_t)(sizeof(*hdr) + byte_size));
 }
 
 /* Keep the header ABI identical in both builds. On the single owner thread

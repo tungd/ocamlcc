@@ -464,10 +464,67 @@ static void test_thread_exit_reclaims_slabs(void)
     assert(arc_live_objects() == live);
 }
 
+typedef struct {
+    void *handoff_obj;
+} AccountingArg;
+
+static void *accounting_alloc_worker(void *arg)
+{
+    AccountingArg *a = arg;
+    for (int i = 0; i < 2000; i++) {
+        void *p = arc_alloc(0, 0, (uint32_t)(16 + (i % 4) * 32));
+        arc_release(p);
+    }
+    a->handoff_obj = arc_alloc(0, 0, 24);
+    return NULL;
+}
+
+static void *accounting_reader_worker(void *arg)
+{
+    _Atomic int *stop = arg;
+    while (!atomic_load_explicit(stop, memory_order_acquire)) {
+        ArcMemoryStats stats = arc_memory_stats();
+        assert(stats.active_slabs >= 0);
+        (void)arc_live_objects();
+        (void)arc_reuse_hits();
+    }
+    return NULL;
+}
+
+static void test_concurrent_slab_accounting(void)
+{
+    int64_t live_before = arc_live_objects();
+    ArcMemoryStats stats_before = arc_memory_stats();
+    _Atomic int stop = 0;
+    pthread_t reader;
+    assert(pthread_create(&reader, NULL, accounting_reader_worker, &stop) == 0);
+
+    enum { k_workers = 8 };
+    pthread_t workers[k_workers];
+    AccountingArg args[k_workers] = {0};
+    for (int i = 0; i < k_workers; i++)
+        assert(pthread_create(&workers[i], NULL, accounting_alloc_worker, &args[i]) == 0);
+    for (int i = 0; i < k_workers; i++)
+        assert(pthread_join(workers[i], NULL) == 0);
+
+    atomic_store_explicit(&stop, 1, memory_order_release);
+    assert(pthread_join(reader, NULL) == 0);
+
+    /* Each worker handed off 1 live block before its thread cache folded on exit. */
+    assert(arc_live_objects() == live_before + k_workers);
+    assert(arc_memory_stats().live_bytes ==
+           stats_before.live_bytes + k_workers * (int64_t)(sizeof(ArcHeader) + 24));
+    for (int i = 0; i < k_workers; i++)
+        arc_release(args[i].handoff_obj);
+    assert(arc_live_objects() == live_before);
+    assert(arc_memory_stats().live_bytes == stats_before.live_bytes);
+}
+
 int main(void)
 {
     test_thread_local_slot_reuse();
     test_thread_exit_reclaims_slabs();
+    test_concurrent_slab_accounting();
     ocamlcc_init_Stdlib();
     ocamlcc_init_Mt_ffi_lib();
     int64_t *mod = (int64_t *)(uintptr_t)ocamlcc_global_Mt_ffi_lib;
