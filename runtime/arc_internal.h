@@ -146,8 +146,8 @@ static inline void check_rc_thread(void)
 /* Opt-in Bacon-Rajan trial-deletion cycle collector state.
  * For cycle candidates (is_cycle_candidate_obj), ArcHeader.reserved encodes:
  *   bits [1:0]  : color (0 = black, 1 = gray, 2 = white, 3 = dead)
- *   bit  2      : ARC_CC_BUFFERED (1 iff present in g_cc_roots)
- *   bits [31:3] : index inside g_cc_roots */
+ *   bit  2      : ARC_CC_BUFFERED (1 iff present in a cycle-root shard)
+ *   bits [31:3] : index inside the object's cycle-root shard */
 #define CC_COLOR_BLACK  0u
 #define CC_COLOR_GRAY   1u
 #define CC_COLOR_WHITE  2u
@@ -419,7 +419,7 @@ ARC_PRIVATE void ccvec_free(CCVec *v);
 typedef void (*CcChildFn)(int64_t val, void *ctx);
 ARC_PRIVATE void cc_visit_children(ArcHeader *hdr, CcChildFn fn, void *ctx);
 ARC_PRIVATE void cc_roots_add_slow(ArcHeader *hdr);
-ARC_PRIVATE void cc_roots_remove_locked(ArcHeader *hdr);
+ARC_PRIVATE void cc_roots_remove(ArcHeader *hdr);
 ARC_PRIVATE int64_t collect_cycles(int discover_finalizers);
 
 ARC_PRIVATE void weak_targets_insert(int64_t val);

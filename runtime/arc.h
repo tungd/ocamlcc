@@ -49,10 +49,11 @@ typedef struct ArcHeader {
     uint16_t         tag;         /* constructor tag / object kind */
     _Atomic uint16_t scan_fields; /* pointer-field count and weak-target hint */
     uint32_t         byte_size;   /* total size, for slab reuse */
-    /* CC bookkeeping + custom kind. Written under g_cc_lock by the cycle
-     * collector, but read lock-free in release_subtree's CC_BUFFERED check
-     * (while another thread's cc_roots_remove_locked may swap-move this
-     * header and rewrite it), so it must be atomic to be C11-defined. */
+    /* CC bookkeeping + custom kind. Written under the object's cycle-root shard
+     * lock (and by the collector holding all shards), but read lock-free in
+     * release_subtree's CC_BUFFERED check (while another thread's cc_roots_remove
+     * may swap-move this header and rewrite it), so it must be atomic to be
+     * C11-defined. */
     _Atomic uint32_t reserved;
 } ArcHeader;
 

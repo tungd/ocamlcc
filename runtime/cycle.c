@@ -1,16 +1,78 @@
 /* Bacon–Rajan trial deletion and cycle-root management. */
 #include "arc_internal.h"
 
-ArcSpinLock g_cc_lock = { 0u };
+/* Retain reusable collector scratch buffers up to 4 MiB each to avoid
+ * per-collection mmap/munmap/memset overhead. Protected by g_cc_collect_lock. */
+#define CC_SCRATCH_MAX_BYTES (4u * 1024u * 1024u)
+
+#ifdef OCAMLCC_SINGLE_THREAD_RC
+#define CC_SHARDS 1u
+#define CC_SHARD_RETAIN_MAX_BYTES CC_SCRATCH_MAX_BYTES
+#else
+#define CC_SHARDS 64u
+#define CC_SHARD_RETAIN_MAX_BYTES (64u * 1024u)
+#endif
+
+typedef struct __attribute__((aligned(64))) CCShard {
+#ifndef OCAMLCC_SINGLE_THREAD_RC
+    ArcSpinLock lock;
+#endif
+    CCVec roots;
+} CCShard;
+
+ArcSpinLock g_cc_lock = { 0u }; /* protects finalizers; ordered before g_cc_shards[] */
 static ArcSpinLock g_cc_collect_lock = { 0u };
 _Atomic int g_cc_active = 0;
-static CCVec g_cc_roots = { NULL, 0, 0, 0 };
+static CCShard g_cc_shards[CC_SHARDS];
+
+static inline CCShard *cc_shard_for(const ArcHeader *hdr)
+{
+#ifdef OCAMLCC_SINGLE_THREAD_RC
+    (void)hdr;
+    return &g_cc_shards[0];
+#else
+    return &g_cc_shards[arc_pointer_hash((uintptr_t)hdr >> 12) & (CC_SHARDS - 1u)];
+#endif
+}
+
+static inline void cc_shard_lock(CCShard *sh)
+{
+#ifndef OCAMLCC_SINGLE_THREAD_RC
+    arc_lock(&sh->lock);
+#else
+    (void)sh;
+#endif
+}
+
+static inline void cc_shard_unlock(CCShard *sh)
+{
+#ifndef OCAMLCC_SINGLE_THREAD_RC
+    arc_unlock(&sh->lock);
+#else
+    (void)sh;
+#endif
+}
+
+static void cc_lock_all_shards(void)
+{
+    for (size_t s = 0; s < CC_SHARDS; s++)
+        cc_shard_lock(&g_cc_shards[s]);
+}
+
+static void cc_unlock_all_shards(void)
+{
+    for (size_t s = CC_SHARDS; s > 0; s--)
+        cc_shard_unlock(&g_cc_shards[s - 1u]);
+}
 
 int64_t cc_root_count(void)
 {
-    arc_lock(&g_cc_lock);
-    int64_t count = (int64_t)g_cc_roots.len;
-    arc_unlock(&g_cc_lock);
+    int64_t count = 0;
+    for (size_t s = 0; s < CC_SHARDS; s++) {
+        cc_shard_lock(&g_cc_shards[s]);
+        count += (int64_t)g_cc_shards[s].roots.len;
+        cc_shard_unlock(&g_cc_shards[s]);
+    }
     return count;
 }
 
@@ -42,35 +104,40 @@ void ccvec_free(CCVec *v)
 
 __attribute__((noinline)) void cc_roots_add_slow(ArcHeader *hdr)
 {
-    arc_lock(&g_cc_lock);
+    CCShard *sh = cc_shard_for(hdr);
+    cc_shard_lock(sh);
     if ((atomic_load_explicit(&hdr->reserved, memory_order_relaxed) & CC_BUFFERED) != 0u) {
-        arc_unlock(&g_cc_lock);
+        cc_shard_unlock(sh);
         return;
     }
-    if (g_cc_roots.len >= CC_MAX_ROOTS) {
-        arc_unlock(&g_cc_lock);
+    if (sh->roots.len >= CC_MAX_ROOTS) {
+        cc_shard_unlock(sh);
         return;
     }
-    uint32_t idx = (uint32_t)g_cc_roots.len;
-    ccvec_push(&g_cc_roots, hdr);
+    uint32_t idx = (uint32_t)sh->roots.len;
+    ccvec_push(&sh->roots, hdr);
     atomic_store_explicit(
         &hdr->reserved,
         (atomic_load_explicit(&hdr->reserved, memory_order_relaxed) & CC_COLOR_MASK) |
             CC_BUFFERED | (idx << CC_INDEX_SHIFT),
         memory_order_relaxed);
-    arc_unlock(&g_cc_lock);
+    cc_shard_unlock(sh);
 }
 
-void cc_roots_remove_locked(ArcHeader *hdr)
+void cc_roots_remove(ArcHeader *hdr)
 {
+    CCShard *sh = cc_shard_for(hdr);
+    cc_shard_lock(sh);
     uint32_t state = atomic_load_explicit(&hdr->reserved, memory_order_relaxed);
-    if ((state & CC_BUFFERED) == 0u || !is_cycle_candidate_obj(hdr))
+    if ((state & CC_BUFFERED) == 0u || !is_cycle_candidate_obj(hdr)) {
+        cc_shard_unlock(sh);
         return;
+    }
     uint32_t idx = state >> CC_INDEX_SHIFT;
-    uint32_t last = (uint32_t)--g_cc_roots.len;
+    uint32_t last = (uint32_t)--sh->roots.len;
     if (idx != last) {
-        ArcHeader *moved = g_cc_roots.data[last];
-        g_cc_roots.data[idx] = moved;
+        ArcHeader *moved = sh->roots.data[last];
+        sh->roots.data[idx] = moved;
         /* release_subtree reads reserved lock-free on other threads, so this
          * swap-move rewrite must be an atomic store to stay C11-defined. */
         atomic_store_explicit(
@@ -80,6 +147,7 @@ void cc_roots_remove_locked(ArcHeader *hdr)
             memory_order_relaxed);
     }
     atomic_fetch_and_explicit(&hdr->reserved, CC_COLOR_MASK, memory_order_relaxed);
+    cc_shard_unlock(sh);
 }
 
 void cc_visit_children(ArcHeader *hdr, CcChildFn fn, void *ctx)
@@ -127,14 +195,10 @@ typedef struct TrialMap {
     int         include_leaves;
 } TrialMap;
 
-/* Retain reusable collector scratch buffers up to 4 MiB each to avoid
- * per-collection mmap/munmap/memset overhead. Protected by g_cc_collect_lock. */
-#define CC_SCRATCH_MAX_BYTES (4u * 1024u * 1024u)
-
-static CCVec ccvec_clear(CCVec *v)
+static CCVec ccvec_clear(CCVec *v, size_t max_bytes)
 {
     v->len = 0;
-    if (v->alloc_bytes <= CC_SCRATCH_MAX_BYTES)
+    if (v->alloc_bytes <= max_bytes)
         return (CCVec){0};
     CCVec detached = *v;
     *v = (CCVec){0};
@@ -386,20 +450,28 @@ int64_t collect_cycles(int discover_finalizers)
     }
 
     arc_lock(&g_cc_lock);
-    if (g_cc_roots.len == 0u && !(discover_finalizers && finalizers != NULL)) {
-        CCVec drop_roots = ccvec_clear(&g_cc_roots);
+    cc_lock_all_shards();
+    size_t total_roots = 0;
+    for (size_t s = 0; s < CC_SHARDS; s++)
+        total_roots += g_cc_shards[s].roots.len;
+    CCVec drop_roots[CC_SHARDS] = {0};
+    if (total_roots == 0u && !(discover_finalizers && finalizers != NULL)) {
+        for (size_t s = 0; s < CC_SHARDS; s++)
+            drop_roots[s] = ccvec_clear(&g_cc_shards[s].roots, CC_SHARD_RETAIN_MAX_BYTES);
+        cc_unlock_all_shards();
         arc_unlock(&g_cc_lock);
         atomic_store_explicit(&g_cc_waiting, 0, memory_order_release);
         arc_unlock(&g_cc_collect_lock);
-        ccvec_free(&drop_roots);
+        for (size_t s = 0; s < CC_SHARDS; s++)
+            ccvec_free(&drop_roots[s]);
         return 0;
     }
 
     atomic_store_explicit(&g_cc_active, 1, memory_order_release);
 
     trial_reset(&g_cc_tm);
-    if (g_cc_roots.len != 0u)
-        trial_reserve(&g_cc_tm, g_cc_roots.len);
+    if (total_roots != 0u)
+        trial_reserve(&g_cc_tm, total_roots);
     /* The normal cycle trial omits leaves. A registered leaf can also be
      * unreachable via a dying parent, so account for incoming edges to
      * leaves during discovery. The sweep still reclaims them by ARC. */
@@ -411,28 +483,34 @@ int64_t collect_cycles(int discover_finalizers)
             }
         }
     }
-    for (size_t i = 0; i < g_cc_roots.len; i++) {
-        ArcHeader *r = g_cc_roots.data[i];
-        if (trial_get(&g_cc_tm, r)->color == CC_COLOR_BLACK)
-            cc_recolor(&g_cc_tm, &scratch[SCAN], r, CC_COLOR_GRAY, -1);
+    for (size_t s = 0; s < CC_SHARDS; s++) {
+        for (size_t i = 0; i < g_cc_shards[s].roots.len; i++) {
+            ArcHeader *r = g_cc_shards[s].roots.data[i];
+            if (trial_get(&g_cc_tm, r)->color == CC_COLOR_BLACK)
+                cc_recolor(&g_cc_tm, &scratch[SCAN], r, CC_COLOR_GRAY, -1);
+        }
     }
 
     if (discover_finalizers)
         finalizers_mark(&g_cc_tm, &scratch[SCAN]);
 
-    for (size_t i = 0; i < g_cc_roots.len; i++)
-        cc_scan(&g_cc_tm, &scratch[SCAN], &scratch[BLACK], g_cc_roots.data[i]);
+    for (size_t s = 0; s < CC_SHARDS; s++) {
+        for (size_t i = 0; i < g_cc_shards[s].roots.len; i++)
+            cc_scan(&g_cc_tm, &scratch[SCAN], &scratch[BLACK], g_cc_shards[s].roots.data[i]);
+    }
 
     if (discover_finalizers)
         finalizers_claim(&g_cc_tm, &scratch[SCAN], &scratch[BLACK]);
 
-    for (size_t i = 0; i < g_cc_roots.len; i++) {
-        ArcHeader *r = g_cc_roots.data[i];
-        if (trial_get(&g_cc_tm, r)->color == CC_COLOR_WHITE)
-            cc_collect_white(&g_cc_tm, &scratch[SCAN], &scratch[DEAD], r);
-        atomic_fetch_and_explicit(&r->reserved, CC_COLOR_MASK, memory_order_relaxed);
+    for (size_t s = 0; s < CC_SHARDS; s++) {
+        for (size_t i = 0; i < g_cc_shards[s].roots.len; i++) {
+            ArcHeader *r = g_cc_shards[s].roots.data[i];
+            if (trial_get(&g_cc_tm, r)->color == CC_COLOR_WHITE)
+                cc_collect_white(&g_cc_tm, &scratch[SCAN], &scratch[DEAD], r);
+            atomic_fetch_and_explicit(&r->reserved, CC_COLOR_MASK, memory_order_relaxed);
+        }
+        drop_roots[s] = ccvec_clear(&g_cc_shards[s].roots, CC_SHARD_RETAIN_MAX_BYTES);
     }
-    CCVec drop_roots = ccvec_clear(&g_cc_roots);
 
     OutgoingEdges outgoing = { &g_cc_tm, &scratch[LEAVES] };
     for (size_t i = 0; i < scratch[DEAD].len; i++) {
@@ -446,6 +524,7 @@ int64_t collect_cycles(int discover_finalizers)
     }
 
     atomic_store_explicit(&g_cc_active, 0, memory_order_release);
+    cc_unlock_all_shards();
     arc_unlock(&g_cc_lock);
 
     defer_foreign_releases();
@@ -467,11 +546,12 @@ int64_t collect_cycles(int discover_finalizers)
         g_cc_tm = (TrialMap){0};
     }
     for (size_t i = 0; i < SCRATCH_LISTS; i++)
-        drop[i] = ccvec_clear(&scratch[i]);
+        drop[i] = ccvec_clear(&scratch[i], CC_SCRATCH_MAX_BYTES);
 
     atomic_store_explicit(&g_cc_waiting, 0, memory_order_release);
     arc_unlock(&g_cc_collect_lock);
-    ccvec_free(&drop_roots);
+    for (size_t s = 0; s < CC_SHARDS; s++)
+        ccvec_free(&drop_roots[s]);
     trial_free(&drop_tm);
     for (size_t i = 0; i < SCRATCH_LISTS; i++)
         ccvec_free(&drop[i]);

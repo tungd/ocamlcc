@@ -404,9 +404,7 @@ int64_t caml_update_dummy(int64_t dummy_val, int64_t new_val)
     for (uint32_t i = 0; i < old.count; i++)
         arc_release_val(old.words[i]);
 
-    arc_lock(&g_cc_lock);
-    cc_roots_remove_locked(dhdr);
-    arc_unlock(&g_cc_lock);
+    cc_roots_remove(dhdr);
 
     pal_memcpy((void *)(uintptr_t)dummy_val, (const void *)(uintptr_t)new_val,
                nhdr->byte_size);
@@ -615,11 +613,8 @@ static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
 
         if (((atomic_load_explicit(&cur->reserved, memory_order_relaxed) &
               CC_BUFFERED) != 0u && is_cycle_candidate_obj(cur)) ||
-            atomic_load_explicit(&g_cc_active, cc_order) != 0) {
-            arc_lock(&g_cc_lock);
-            cc_roots_remove_locked(cur);
-            arc_unlock(&g_cc_lock);
-        }
+            atomic_load_explicit(&g_cc_active, cc_order) != 0)
+            cc_roots_remove(cur);
 
         account_dead_object(cur);
         if (cur != root || free_root)
