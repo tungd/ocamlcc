@@ -9,8 +9,10 @@
 #define CC_SHARDS 1u
 #define CC_SHARD_RETAIN_MAX_BYTES CC_SCRATCH_MAX_BYTES
 #else
-#define CC_SHARDS 64u
-#define CC_SHARD_RETAIN_MAX_BYTES (64u * 1024u)
+/* Shards 0..SLAB_ARENAS-1 align 1:1 with slab arenas (thread-affine);
+ * shards SLAB_ARENAS..CC_SHARDS-1 hold large non-slab allocations. */
+#define CC_SHARDS (SLAB_ARENAS * 2u)
+#define CC_SHARD_RETAIN_MAX_BYTES (128u * 1024u)
 #endif
 
 typedef struct __attribute__((aligned(64))) CCShard {
@@ -31,7 +33,11 @@ static inline CCShard *cc_shard_for(const ArcHeader *hdr)
     (void)hdr;
     return &g_cc_shards[0];
 #else
-    return &g_cc_shards[arc_pointer_hash((uintptr_t)hdr >> 12) & (CC_SHARDS - 1u)];
+    if ((uint64_t)sizeof(ArcHeader) + (uint64_t)hdr->byte_size <=
+        (uint64_t)k_class_sizes[NUM_SIZE_CLASSES - 1])
+        return &g_cc_shards[slab_owner(hdr)->arena];
+    return &g_cc_shards[SLAB_ARENAS +
+                        (arc_pointer_hash((uintptr_t)hdr >> 12) & (SLAB_ARENAS - 1u))];
 #endif
 }
 

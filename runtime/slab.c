@@ -1,12 +1,6 @@
 /* Slab pages, per-arena/class locks, and size-class-scaled thread magazines. */
 #include "arc_internal.h"
 
-#ifdef OCAMLCC_SINGLE_THREAD_RC
-#define SLAB_ARENAS 1u
-#else
-#define SLAB_ARENAS 16u
-#endif
-
 typedef struct __attribute__((aligned(64))) SlabClass {
 #ifndef OCAMLCC_SINGLE_THREAD_RC
     ArcSpinLock lock;

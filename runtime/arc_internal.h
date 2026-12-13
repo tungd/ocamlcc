@@ -350,6 +350,12 @@ typedef struct FreeSlot {
     struct FreeSlot *next;
 } FreeSlot;
 
+#ifdef OCAMLCC_SINGLE_THREAD_RC
+#define SLAB_ARENAS 1u
+#else
+#define SLAB_ARENAS 16u
+#endif
+
 typedef struct SlabPage {
     struct SlabPage *prev;
     struct SlabPage *next;
