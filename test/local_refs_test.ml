@@ -47,7 +47,8 @@ let () =
   if contains count alloc then failwith "non-escaping ref was allocated";
   List.iter (fun fragment ->
     if contains count fragment then failwith ("ARC on immediate slot: " ^ fragment))
-    ["call extern $arc_release"; "call extern $arc_retain"; "call extern $arc_fiber_push"];
+    ["call extern $arc_release"; "call extern $arc_retain";
+     "atincw "; "atdecw "; "call extern $arc_fiber_push"];
   if contains (function_body il "from_helper") "call extern $arc_alloc" then
     failwith "non-escaping ref returned by inlined helper was allocated";
   List.iter (fun name ->

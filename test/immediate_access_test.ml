@@ -8,8 +8,8 @@ let check ?(owner_releases = Some 1) ~retains name source =
     | Ok { Pipeline.Output.ssa = il; _ } -> il
     | Error message -> failwith message
   in
-  let count_calls name =
-    let call = Str.regexp_string ("call extern $" ^ name ^ "(") in
+  let count_fragment text =
+    let call = Str.regexp_string text in
     let rec count from acc =
       match Str.search_forward call il from with
       | index -> count (index + 1) (acc + 1)
@@ -17,7 +17,10 @@ let check ?(owner_releases = Some 1) ~retains name source =
     in
     count 0 0
   in
-  let actual = count_calls "arc_retain_val" + count_calls "arc_retain" in
+  let count_calls name = count_fragment ("call extern $" ^ name ^ "(") in
+  let actual =
+    count_calls "arc_retain_val" + count_calls "arc_retain" + count_fragment "atincw "
+  in
   if actual <> retains then
     failwith (Printf.sprintf "%s: expected %d retains, got %d" name retains actual);
   if retains = 0 then

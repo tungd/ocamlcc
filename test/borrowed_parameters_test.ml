@@ -36,7 +36,9 @@ let () =
   require (function_body il "twice") "call $ocamlcc_Borrow_params.width_borrowed(";
   require (function_body il "twice") "call extern $ocamlcc_Borrow_params.width(";
   forbid (function_body il "twice") "arc_retain";
+  forbid (function_body il "twice") "atincw ";
   forbid (function_body il "width_borrowed") "arc_release";
+  forbid (function_body il "width_borrowed") "atdecw ";
   forbid il "export function l $ocamlcc_Borrow_params.width_borrowed";
   require (function_body il "width") "call extern $arc_release(";
   let unsafe = compile {|
@@ -65,6 +67,7 @@ let () =
   |} in
   require (function_body il "keep") "$ocamlcc_Borrow_params.read_borrowed(";
   forbid (function_body il "read_borrowed") "arc_release";
+  forbid (function_body il "read_borrowed") "atdecw ";
   forbid il "$ocamlcc_Borrow_params.read_captured_borrowed(";
   let helper = Str.regexp "function l \\$ocamlcc_Borrow_params.\\(bump\\|count\\)(" in
   let rec count pos n =
@@ -100,9 +103,10 @@ let () =
   |} in
   List.iter (fun name ->
     let body = function_body il name in
-    if contains ~sub:"arc_retain" body || contains ~sub:"arc_release" body then
+    if contains ~sub:"arc_retain" body || contains ~sub:"arc_release" body
+       || contains ~sub:"atincw " body || contains ~sub:"atdecw " body then
       failwith (name ^ ": owning array projection\n" ^ body)) ["row_borrowed"; "write_row_borrowed"];
-  require (function_body il "read_after_call") "arc_retain"
+  require (function_body il "read_after_call") "atincw "
 
 let () =
   let il = compile {|
@@ -119,7 +123,8 @@ let () =
   let worker = function_body il "write_borrowed" in
   require worker "storew";
   require worker "ocamlcc_raise_invalid_arg_oob";
-  if contains ~sub:"arc_retain" worker || contains ~sub:"arc_release" worker then
+  if contains ~sub:"arc_retain" worker || contains ~sub:"arc_release" worker
+     || contains ~sub:"atincw " worker || contains ~sub:"atdecw " worker then
     failwith ("owning byte-field projection\n" ^ worker)
 
 let () =
@@ -142,7 +147,9 @@ let () =
   let worker = function_body il "scan_borrowed" in
   require worker (borrowed "width");
   forbid worker "call extern $arc_retain(";
+  forbid worker "atincw ";
   forbid worker "call extern $arc_release(";
+  forbid worker "atdecw ";
   forbid il "export function l $ocamlcc_Borrow_params.scan_borrowed"
 
 let () =
@@ -196,8 +203,10 @@ let () =
       (col, row)
   |} in
   forbid (function_body il "read") "arc_retain";
+  forbid (function_body il "read") "atincw ";
   forbid (function_body il "read_and_allocate") "arc_retain";
-  require (function_body il "save") "call extern $arc_retain("
+  forbid (function_body il "read_and_allocate") "atincw ";
+  require (function_body il "save") "atincw "
 
 let () =
   let il = compile {|
@@ -227,9 +236,11 @@ let () =
   require (function_body il "write_then_length")
     "call $ocamlcc_Borrow_params.write_borrowed(";
   forbid (function_body il "write_borrowed") "arc_release";
+  forbid (function_body il "write_borrowed") "atdecw ";
   require (function_body il "replace_then_read")
     "call $ocamlcc_Borrow_params.replace_borrowed(";
   forbid (function_body il "replace_borrowed") "arc_retain";
+  forbid (function_body il "replace_borrowed") "atincw ";
   require (function_body il "replace_child_then_length")
     "call $ocamlcc_Borrow_params.replace_in_child_borrowed(";
   forbid il "$ocamlcc_Borrow_params.replace_with_sibling_borrowed"
@@ -280,17 +291,22 @@ let () =
   let use = function_body consumer "use" in
   require use "call extern $ocamlcc_Provider.write_borrowed__";
   forbid use "arc_retain";
+  forbid use "atincw ";
   let dying = function_body consumer "dying" in
   require dying "call extern $ocamlcc_Provider.write__";
   forbid dying "call extern $ocamlcc_Provider.write_borrowed__";
   List.iter (fun name ->
     let body = function_body consumer name in
     require body "call extern $ocamlcc_Provider.write_borrowed__";
-    if name = "projected" then forbid body "arc_retain")
+    if name = "projected" then begin
+      forbid body "arc_retain";
+      forbid body "atincw "
+    end)
     ["projected"; "local_slot"];
   let local = function_body consumer "local_projected" in
   require local "call $ocamlcc_Borrow_params.write_borrowed(";
   forbid local "arc_retain";
+  forbid local "atincw ";
   let tail_projected = function_body consumer "tail_projected" in
   require tail_projected "tailcall extern $ocamlcc_Provider.write__";
   forbid tail_projected "$ocamlcc_Provider.write_borrowed__";
@@ -298,7 +314,7 @@ let () =
   require tail_local "tailcall extern $ocamlcc_Borrow_params.write(";
   forbid tail_local "$ocamlcc_Borrow_params.write_borrowed(";
   let mutable_projection = function_body consumer "mutable_projected" in
-  require mutable_projection "arc_retain";
+  require mutable_projection "atincw ";
   forbid mutable_projection "call extern $ocamlcc_Provider.write_borrowed__"
 
 let () =

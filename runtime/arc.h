@@ -98,6 +98,7 @@ void *ocamlcc_alloc_immediate_array(uint32_t byte_size);
 void ocamlcc_addr_array_set(int64_t arr, int64_t idx_val, int64_t value);
 void  arc_retain(void *obj);
 void  arc_release(void *obj);
+void  ocamlcc_release_dead(void *obj);
 void  arc_retain_val(int64_t val);
 void  arc_release_val(int64_t val);
 void *arc_drop_reuse(int64_t val);

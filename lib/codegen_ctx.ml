@@ -708,6 +708,53 @@ let emit_single_thread_rc b operation value done_ =
       emit b (Call_void { fn = Global "arc_release"; args = [ (Long, value) ] });
       close_block b (Jmp done_)
 
+let emit_atomic_rc b operation value done_ =
+  let header = ptr_offset b value (-16) "rc_header" in
+  let count = fresh_temp b "rc_count" in
+  let immortal = fresh_temp b "rc_immortal" in
+  let mortal = fresh_label b "rc_mortal" in
+  emit b (Load (Loadw, Word, count, header));
+  emit b (Cmp (Eq, Word, immortal, count, Int (-1L)));
+  close_block b (Br (immortal, done_, mortal));
+  start_block b mortal;
+  match operation with
+  | `Retain ->
+      emit b (Atincw header);
+      close_block b (Jmp done_)
+  | `Release ->
+      let shared = fresh_label b "rc_shared" in
+      let decrement = fresh_label b "rc_decrement" in
+      let dead = fresh_label b "rc_release_slow" in
+      let slow = fresh_label b "rc_release_slow" in
+      let has_other_owner = emit_cmp b "rc_shared" Ult Word (Int 1L) count in
+      close_block b (Br (has_other_owner, shared, slow));
+      start_block b shared;
+      let flags_addr = ptr_offset b header 12 "rc_flags_ptr" in
+      let flags = fresh_temp b "rc_flags" in
+      let buffered = fresh_temp b "rc_buffered" in
+      emit b (Load (Loadw, Word, flags, flags_addr));
+      emit b (Binop (And, Word, buffered, flags, Int 4L));
+      let tag = fresh_temp b "rc_object_tag" in
+      let tag_addr = ptr_offset b header 4 "rc_tag_ptr" in
+      emit b (Load (Loaduh, Word, tag, tag_addr));
+      let leaf_index = fresh_temp b "rc_leaf_index" in
+      let leaf = fresh_temp b "rc_leaf" in
+      emit b (Binop (Sub, Word, leaf_index, tag, Int (Int64.of_int arc_tag_string)));
+      emit b (Cmp (Ult, Word, leaf, leaf_index,
+                  Int (Int64.of_int (arc_tag_custom - arc_tag_string + 1))));
+      let can_decrement = emit_binop b "rc_can_decrement" Or Word buffered leaf in
+      close_block b (Br (can_decrement, decrement, slow));
+      start_block b decrement;
+      let is_last = fresh_temp b "rc_last" in
+      emit b (Atdecw (is_last, header));
+      close_block b (Br (is_last, dead, done_));
+      start_block b dead;
+      emit b (Call_void { fn = Global "ocamlcc_release_dead"; args = [ (Long, value) ] });
+      close_block b (Jmp done_);
+      start_block b slow;
+      emit b (Call_void { fn = Global "arc_release"; args = [ (Long, value) ] });
+      close_block b (Jmp done_)
+
 let with_compact_arc b f =
   let state = b.cur_fn in
   let saved = state.compact_arc in
@@ -726,9 +773,8 @@ let emit_arc_if_heap b operation value =
   | Int n when n = 0L || Int64.logand n 1L = 1L -> ()
   | _ ->
       let guarded = not (is_known_heap b value) in
-      if b.inline_single_thread_rc && b.cur_fn.compact_arc then
+      if b.cur_fn.compact_arc then
         call ~tagged:guarded
-      else if not guarded && not b.inline_single_thread_rc then call ~tagged:false
       else begin
         let done_ = fresh_label b "rc_done" in
         if guarded then begin
@@ -746,10 +792,8 @@ let emit_arc_if_heap b operation value =
         end;
         if b.inline_single_thread_rc then
           emit_single_thread_rc b operation value done_
-        else begin
-          call ~tagged:false;
-          close_block b (Jmp done_)
-        end;
+        else
+          emit_atomic_rc b operation value done_;
         start_block b done_
       end
 

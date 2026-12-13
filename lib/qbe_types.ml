@@ -63,6 +63,8 @@ type inst =
   | Copy of ty * t * t                 (* %dst =ty copy %src *)
   | Load of load_op * ty * t * t       (* %dst =ty loadop %addr *)
   | Store of store_op * t * t          (* storeop %val, %addr *)
+  | Atincw of t                        (* atincw %addr *)
+  | Atdecw of t * t                    (* %dst =w atdecw %addr *)
   | Alloc8 of t * t                    (* %dst =l alloc8 size *)
   | Call of ty * t * call              (* %dst =ty call $f(...) *)
   | Call_void of call                  (* call $f(...) *)

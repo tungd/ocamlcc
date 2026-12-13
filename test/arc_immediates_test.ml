@@ -97,7 +97,7 @@ let typed_edges () =
   let _, immediate = wrap (project Pintval) in
   let il, _ = lambda_il immediate in
   check "typed tuple projection" 0 il;
-  if count "call extern $arc_retain(" il <> 0 then
+  if count "atincw " il + count "call extern $arc_retain(" il <> 0 then
     failwith "typed tuple projection emitted ARC";
   let _, pointer = wrap (project Pgenval) in
   check "pointer tuple projection" 1 (fst (lambda_il pointer));
@@ -151,6 +151,8 @@ let () =
      || count "call extern $ocamlcc_uncaught_exception(" local <> 1
      || count "call extern $arc_retain(" local <> 0
      || count "call extern $arc_release(" local <> 0
+     || count "atincw " local <> 0
+     || count "atdecw " local <> 0
   then failwith ("immediate mutable initializer, assignment and read should need no ARC\n" ^ local);
   check "mutable slot with a heap write" 2 (qbe (mutable_slot ~mixed:true))
 
@@ -176,7 +178,10 @@ let () =
     qbe (MutLet (slot, CreateBytes (Int 1),
       LetJoin (id "loop", For (id "i", Int 0, Int 79, Asttypes.Upto, body), Halt Unit)))
   in
-  let retains body = count "call extern $arc_retain(" (compile body) in
+  let retains body =
+    let il = compile body in
+    count "atincw " il + count "call extern $arc_retain(" il
+  in
   if retains direct <> 0 then failwith "read-only slot snapshot retained its value";
   if retains joined <> 0 then failwith "grow-or-read join retained its value";
   if retains delayed = 0 then failwith "snapshot across a slot overwrite lost its owner"
@@ -197,7 +202,7 @@ let () =
   let compile body = qbe (MutLet (slot, Atom (Int 0), body)) in
   let join cont = compile (LetJoin (allocated, bind_snapshot choose, cont)) in
   let hoisted_join cont = compile (bind_snapshot (LetJoin (allocated, choose, cont))) in
-  let retains il = count "call extern $arc_retain(" il in
+  let retains il = count "atincw " il + count "call extern $arc_retain(" il in
   List.iter (fun (shape, compile) ->
     if retains (compile write) <> 0 then failwith (shape ^ " retained its payload");
     let overwrite = Let (id "clear", Assign (slot, Int 0), write) in

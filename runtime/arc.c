@@ -653,6 +653,11 @@ void arc_release(void *obj)
         release_subtree(hdr, 1);
 }
 
+void ocamlcc_release_dead(void *obj)
+{
+    release_subtree((ArcHeader *)obj - 1, 1);
+}
+
 void arc_retain_val(int64_t val)
 {
     if (is_heap_ptr(val))

@@ -18,7 +18,8 @@ let () =
     with Not_found -> failwith ("missing in generated QBE: " ^ fragment)
   in
   List.iter require
-    ["call extern $arc_retain("; "call extern $arc_release("; " =l and "; " =l cultl "]
+    ["atincw "; "atdecw "; "call extern $ocamlcc_release_dead(";
+     "call extern $arc_release("; " =l and "; " =l cultl "]
 
 let () =
   let il =
@@ -77,10 +78,12 @@ let () =
   check "int_store" "storel " true;
   check "no_item" "%oldf" true;
   List.iter (fun name -> check name "arc_release_val" false)
-    ["int_store"; "no_item"; "set_pointer"; "set_int"];
+    ["int_store"; "no_item"];
+  List.iter (fun name -> check name "call extern $arc_release_val(" true)
+    ["set_pointer"; "set_int"];
   List.iter (fun name ->
     check name "arc_retain_val" false;
-    check name "call extern $arc_retain(" true)
+    check name "atincw " true)
     ["item"; "get_pointer"]
 
 let () =
@@ -152,8 +155,8 @@ let () =
     [ "fresh", "blk."; "phi", "if."; "allocated_bytes", "bytes.";
       "allocated_array", "arr."; "boxed", "fbox."; "captured", "clos." ];
   let duplicate = body "duplicate_fresh" in
-  if not (contains duplicate "call extern $arc_retain(l %blk.") then
-    failwith "duplicate_fresh: missing retain of allocated value";
+  if not (contains duplicate "atincw %rc_header.") then
+    failwith "duplicate_fresh: missing inline atomic retain of allocated value";
   if contains duplicate "%rc_lowbit." then failwith "duplicate_fresh: redundant heap guard"
 
 let () =

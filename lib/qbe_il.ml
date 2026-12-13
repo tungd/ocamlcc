@@ -73,6 +73,8 @@ let string_of_inst st inst =
   | Load (op, ty, dst, addr) -> unary ty dst (string_of_load_op op) addr
   | Store (op, v, addr) ->
       Printf.sprintf "%s %s, %s" (string_of_store_op op) (st v) (st addr)
+  | Atincw addr -> Printf.sprintf "atincw %s" (st addr)
+  | Atdecw (dst, addr) -> unary Word dst "atdecw" addr
   | Alloc8 (dst, sz) -> unary Long dst "alloc8" sz
   | Call (ty, dst, { fn; args }) ->
       Printf.sprintf "%s =%s call %s(%s)" (st dst) (string_of_ty ty) (st fn)
@@ -253,6 +255,7 @@ let temp_used_once blocks =
     | Fcmp (_, _, _, a, b) | Store (_, a, b) -> use a; use b
     | Neg (_, _, a) | Cast (_, _, a) | Extsw (_, a) | Sltof (_, _, a)
     | Dtosi (_, _, a) | Copy (_, _, a) | Load (_, _, _, a)
+    | Atincw a | Atdecw (_, a)
     | Alloc8 (_, a) -> use a
     | Phi (_, _, edges) -> List.iter (fun (_, arg) -> use arg) edges
     | Call (_, _, call) | Call_void call -> use_call call
