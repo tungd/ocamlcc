@@ -50,6 +50,4 @@ ocamlopt -o stock stock_fixture.ml p256_stubs.o np256_stubs.o
 ./stock > stock.out
 "$runner" run > arc.out
 cmp stock.out arc.out
-"$runner" run --single-thread-rc > single.out
-cmp stock.out single.out
 printf '%s\n' 'Unchanged Mirage P-256 stubs match stock OCaml'

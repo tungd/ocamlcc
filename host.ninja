@@ -691,15 +691,6 @@ build $builddir/tsan/rt/fiber.o: cc_rt_tsan runtime/fiber.c | runtime/arc_intern
 build $builddir/tsan/rt/builtins.o: cc_rt_tsan runtime/builtins.c
 build $builddir/tsan/rt/main_entry.o: cc_rt_tsan runtime/main_entry.c
 build $builddir/tsan/rt/libocamlrt.a: ar $builddir/tsan/rt/pal.o $builddir/tsan/rt/pal_ctx.o $builddir/tsan/rt/arc.o $builddir/tsan/rt/slab.o $builddir/tsan/rt/cycle.o $builddir/tsan/rt/weak.o $builddir/tsan/rt/primitives.o $builddir/tsan/rt/closure.o $builddir/tsan/rt/fiber.o $builddir/tsan/rt/builtins.o $builddir/tsan/rt/main_entry.o
-build $builddir/rt-single/arc.o: cc_rt_single runtime/arc.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/rt-single/slab.o: cc_rt_single runtime/slab.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/rt-single/cycle.o: cc_rt_single runtime/cycle.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/rt-single/weak.o: cc_rt_single runtime/weak.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/rt-single/primitives.o: cc_rt_single runtime/primitives.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h runtime/bigarray.inc runtime/math_primitives.inc runtime/caml_compat.inc runtime/caml/mlvalues.h runtime/caml/alloc.h runtime/caml/custom.h runtime/caml/callback.h runtime/caml/fail.h runtime/caml/hash.h runtime/caml/intext.h
-build $builddir/rt-single/pal.o: cc_rt_single runtime/pal.c | runtime/pal.h
-build $builddir/rt-single/fiber.o: cc_rt_single runtime/fiber.c | runtime/arc_internal.h runtime/arc.h runtime/pal.h runtime/fiber.h runtime/ocamlcc_bigarray.h runtime/ocamlcc_bigarray_types.h
-build $builddir/rt-single/pal_ctx.o $builddir/rt-single/closure.o $builddir/rt-single/builtins.o $builddir/rt-single/main_entry.o: copy_rt_single $builddir/rt/pal_ctx.o $builddir/rt/closure.o $builddir/rt/builtins.o $builddir/rt/main_entry.o
-build $builddir/rt-single/libocamlrt_st.a: ar $builddir/rt-single/arc.o $builddir/rt-single/slab.o $builddir/rt-single/cycle.o $builddir/rt-single/weak.o $builddir/rt-single/primitives.o $builddir/rt-single/pal.o $builddir/rt-single/pal_ctx.o $builddir/rt-single/closure.o $builddir/rt-single/fiber.o $builddir/rt-single/builtins.o $builddir/rt-single/main_entry.o
 
 build $builddir/hello.ssa: occ_ssa examples/hello.ml | $builddir/bin/occ
 build $builddir/hello.s: qbe_ssa $builddir/hello.ssa | $builddir/qbe/qbe

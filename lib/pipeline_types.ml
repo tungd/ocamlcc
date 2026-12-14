@@ -15,7 +15,6 @@ module Request = struct
     nolabels : bool;
     open_modules : string list;
     emit_entry : bool;
-    inline_single_thread_rc : bool;
     target : Target.t;
     mode : Build_mode.t;
     debug_info : bool;
@@ -28,7 +27,7 @@ module Request = struct
     { filename; modname; include_dirs = []; hidden_include_dirs = []; stdlib_dir = None;
       output_prefix = None; emit_cmi = false; nopervasives = false;
       nostdlib = false; no_alias_deps = false; nolabels = false;
-      open_modules = []; emit_entry = true; inline_single_thread_rc = false;
+      open_modules = []; emit_entry = true;
       target = Target.detect_host_target (); mode = Build_mode.Release; debug_info = false;
       imports = (fun _ -> None); summaries = None; export_policy = Omit }
 end

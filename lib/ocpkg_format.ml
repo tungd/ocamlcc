@@ -3,7 +3,7 @@ include Ocpkg_types.Schema
 let project project =
   { project; kind = Exe; entry = None; source_dirs = []; snapshot = "default";
     requirements = []; ppx = []; c_sources = []; c_port = C_port.empty; public_mli = [];
-    single_thread_rc = false; replacements = []; paths = []; overlays = [];
+    replacements = []; paths = []; overlays = [];
     source_files = []; excludes = []; link_objects = []; wrapping = Flat; exports = [];
     tests = [] }
 
@@ -175,8 +175,6 @@ let read_manifest rows =
                   {state with c_port = read_c_port line directive args state.c_port}
               | false, ["public_mli"; value] ->
                   {state with public_mli = path line value :: state.public_mli}
-              | false, ["single_thread_rc"; value] ->
-                  scalar line "single_thread_rc"; {state with single_thread_rc = bool line value}
               | false, ["replace"; package; "=>"; directory] ->
                   {state with replacements = (name line package, path_ref ~label:"local replacement path" line directory)
                       :: state.replacements}
@@ -263,7 +261,6 @@ let print_manifest manifest =
   print_c_port line manifest.c_port;
   List.iter (fun obj -> line ["link_object"; obj]) manifest.link_objects;
   List.iter (rel "public_mli") manifest.public_mli;
-  if manifest.single_thread_rc then line ["single_thread_rc"; "true"];
   let print_paths directive paths =
     List.sort (fun (a, _) (b, _) -> Package_name.compare a b) paths
     |> List.iter (fun (key, dir) -> line [directive; Package_name.to_string key; "=>"; dir])

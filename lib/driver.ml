@@ -69,7 +69,7 @@ let headers cfg ~parsed ~include_dirs ~nostdlib ~work_dir steps =
         ~nostdlib ~work_dir ~output interfaces
 
 let compute_toolchain_key ~hasher ~compiler ~qbe ~target ~mode ~debug_info
-    ~single_thread ~nostdlib ~nopervasives ~stdlib =
+    ~nostdlib ~nopervasives ~stdlib =
   let stdlib_files =
     match Stdlib_build.interface_dir stdlib with
     | Some dir -> files_with_extensions dir [".cmi"; ".a.opt"; ".exports"]
@@ -86,7 +86,6 @@ let compute_toolchain_key ~hasher ~compiler ~qbe ~target ~mode ~debug_info
       "qbe-mode", qbe_mode;
       "mode", Build_mode.to_string mode;
       "debug-info", string_of_bool debug_info;
-      "rc", string_of_bool single_thread;
       "nostdlib", string_of_bool nostdlib;
       "nopervasives", string_of_bool nopervasives ]
     @ Target.cache_fields target @ digests
@@ -206,20 +205,19 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
     Filename.concat work_dir "cmi" :: (Option.to_list stdlib_dir @ cfg.include_dirs)
   in
   let nostdlib = cfg.nostdlib || Option.is_some stdlib_dir in
-  let single_thread = cfg.inline_single_thread_rc in
   let include_main = kind = Kind_exe && not cfg.no_main in
   let* toolchain_key =
     match cache_dir with
     | None -> Ok ""
     | Some _ ->
         compute_toolchain_key ~hasher ~compiler ~qbe ~target ~mode:cfg.mode
-          ~debug_info:cfg.debug_info ~single_thread ~nostdlib
+          ~debug_info:cfg.debug_info ~nostdlib
           ~nopervasives:cfg.nopervasives ~stdlib
   in
   let* units =
     Build_units.compile
       { steps; parsed; work_dir; include_dirs; stdlib; nostdlib; nopervasives = cfg.nopervasives;
-        single_thread; include_main; publish_object = (kind = Kind_obj);
+        include_main; publish_object = (kind = Kind_obj);
         mode = cfg.mode; debug_info = cfg.debug_info; hasher; cache_dir; toolchain_key;
         qbe; target; verbose }
   in
@@ -258,7 +256,7 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
         Runtime_build.link_inputs
           ~mode:cfg.mode ~debug_info:cfg.debug_info ~extra_cflags:cfg.extra_cflags
           ~hasher ?cache_dir
-          { target; single_thread; prefer_prebuilt; include_main;
+          { target; prefer_prebuilt; include_main;
             prebuilt_dir = cfg.prebuilt_rt_dir; source_dir = cfg.runtime_dir;
             work_dir = Filename.concat work_dir "rt"; toolchain; verbose }
       in

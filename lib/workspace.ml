@@ -6,7 +6,7 @@ include Pkg_build_types.Workspace
 
 let defaults = {
   product = Native {target = "host"; kind = None}; output = None; sysroot = None; depfile = None;
-  test_name = None; extra_ldflags = []; single_thread = false; verbose = false;
+  test_name = None; extra_ldflags = []; verbose = false;
   verify_cache = false; contracts = false; emit_header = None; jobs = Pkg_parallel.default_jobs ();
   progress = true; mode = Build_mode.Release; debug_info = None;
 }
@@ -733,7 +733,7 @@ let prepare_workspace_dependencies (tools : Pkg_toolchain.t) ~held ~apply_root w
     | Some source -> Error ("use ppx to declare host rewriter " ^ dep_name_str source)
     | None -> Ok ()
   in
-  let host = lazy (Pkg_toolchain.prepare ~index:tools.index ~cache:tools.cache ~target:"host" ~single_thread:false
+  let host = lazy (Pkg_toolchain.prepare ~index:tools.index ~cache:tools.cache ~target:"host"
       ~cflags:[] ~verbose:tools.verbose ~pool:tools.pool ~held ~progress:tools.progress ()) in
   let select_rewriter, rewriters_for_packages, driver_paths =
     prepare_rewriters ~vendor ~held ~host ~sources ~dependencies in
@@ -762,12 +762,11 @@ let with_workers ?pool ?progress (options : options) run =
 let with_verified_toolchain ?pool ?progress ~held
     (workspace : Pkg_project.t) (options : options) ~target run =
   with_workers ?pool ?progress options (fun pool progress ->
-  let single_thread = options.single_thread || workspace.manifest.single_thread_rc in
   let* cache = Pkg_project.cache_dir () in
   Digest_index.with_index ~cache ~workspace:workspace.root ~verify:options.verify_cache (fun index ->
   let* lock = Pkg_project.read_lock workspace in
   let* () = Pkg_vendor.verify ~index ~vendor:(Pkg_project.vendor_dir workspace) lock.packages in
-  let* tools = Pkg_toolchain.prepare ~index ~cache ~target ~single_thread
+  let* tools = Pkg_toolchain.prepare ~index ~cache ~target
       ~cflags:workspace.manifest.c_port.cflags ~verbose:options.verbose
       ?sysroot:options.sysroot ~mode:options.mode ?debug_info:options.debug_info ~pool ~held ~progress () in
   run tools lock))

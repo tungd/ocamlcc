@@ -25,7 +25,6 @@ cflag "-DHELLO=\"a b\""
 ldflag "-Wl,#example"
 link_object ../_build/gen/extra.o
 public_mli api.mli
-single_thread_rc true
 replace cmdliner => ../cmdliner
 path atlas => ../atlas
 ppx first --flag "two words"

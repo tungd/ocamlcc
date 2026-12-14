@@ -37,7 +37,7 @@ build_program() {
     output=$2
     shift 2
     "$compiler" compile --target "$target" --nostdlib --nopervasives \
-        --inline-single-thread-rc "$input" -o "$work/program.ssa"
+        "$input" -o "$work/program.ssa"
     "$qbe" -t "$target" -o "$work/program.s" "$work/program.ssa"
     "$cc" -c "$work/program.s" -o "$work/program.o"
     ar rcs "$output.a" "$work/program.o" "$@"

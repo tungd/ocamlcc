@@ -290,7 +290,6 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
           output_prefix = Some prefix; nostdlib = true; emit_cmi = not has_interface;
           emit_entry = false; no_alias_deps = layout.open_modules <> [];
           open_modules = if generated_alias then [] else layout.open_modules;
-          inline_single_thread_rc = tools.single_thread;
           target = tools.target; mode = tools.mode; debug_info = tools.debug_info;
           export_policy = Seal; summaries; imports }
       in

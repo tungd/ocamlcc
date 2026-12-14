@@ -992,7 +992,7 @@ and[@inline never] compile_releases hooks b tail cleanup =
     | rest -> rest
   in
   let body =
-    if (inline_rc b) && not (compact_arc b) && ends_in_raise cleanup
+    if not (compact_arc b) && ends_in_raise cleanup
     then with_compact_arc b (fun () -> emit_releases cleanup)
     else emit_releases cleanup
   in
@@ -1056,13 +1056,10 @@ and compile_check_exn hooks b exception_kind on_err on_ok =
   in
   if exception_kind = Anf.Finalizer_raise then
     guard "ocamlcc_automatic_finalizer_raised"
-  else if not (inline_rc b) then
+  else
     guard "ocamlcc_exn_active";
   let ex = fresh_temp b "exchk" in
-  if (inline_rc b) then
-    emit b (Load (Loadl, Long, ex, Global "ocamlcc_exn_slot"))
-  else
-    emit b (Call (Long, ex, { fn = Global "ocamlcc_get_exn"; args = [] }));
+  emit b (Call (Long, ex, { fn = Global "ocamlcc_get_exn"; args = [] }));
   let has_ex = emit_cmp b "hasex" Ne Long ex (Int 0L) in
   close_block b (Br (has_ex, lerr, lok));
   start_block b lerr;

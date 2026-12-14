@@ -170,5 +170,3 @@ PY
 
 "$compiler" build "$work/fixture.ml" -o "$work/normal"
 run_fixture "$work/normal"
-"$compiler" build --single-thread-rc "$work/fixture.ml" -o "$work/single"
-run_fixture "$work/single"

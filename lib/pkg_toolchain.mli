@@ -2,7 +2,7 @@ include module type of struct include Pkg_build_types.Toolchain end
 
 val compiler_binary : unit -> string option
 val prepare :
-  index:Digest_index.t -> cache:string -> target:string -> single_thread:bool -> cflags:string list -> verbose:bool ->
+  index:Digest_index.t -> cache:string -> target:string -> cflags:string list -> verbose:bool ->
   ?sysroot:string -> ?mode:Build_mode.t -> ?debug_info:bool ->
   ?pool:Pkg_parallel.Pool.t -> ?held:bool -> ?progress:Pkg_progress.t -> unit ->
   (t, string) result

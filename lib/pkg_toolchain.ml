@@ -96,7 +96,7 @@ module Stdlib_input = struct
     | Source path -> [path]
 end
 
-let prepare ~index ~cache ~target:name ~single_thread ~cflags ~verbose
+let prepare ~index ~cache ~target:name ~cflags ~verbose
     ?sysroot ?(mode = Build_mode.Release) ?debug_info ?pool ?(held = false) ?progress () =
   let debug_info = Build_mode.debug_info mode debug_info in
   let pool = match pool with Some p -> p | None -> Pkg_parallel.Pool.create 1 in
@@ -122,7 +122,7 @@ let prepare ~index ~cache ~target:name ~single_thread ~cflags ~verbose
   let rt_objects =
     if allow_prebuilt then
       Option.fold ~none:[] ~some:(fun dir -> files_with_extensions dir [".a"; ".o"])
-        (Target.prebuilt_runtime ~single_thread None)
+        (Target.prebuilt_runtime None)
     else []
   in
   let hasher = Digest_index.hasher index in
@@ -130,7 +130,7 @@ let prepare ~index ~cache ~target:name ~single_thread ~cflags ~verbose
       (compiler :: self () :: qbe :: Stdlib_input.files stdlib_input @ rt_sources @ rt_objects) in
   let options =
     ["schema", "1";
-     "rc", string_of_bool single_thread; "mode", Build_mode.to_string mode;
+     "mode", Build_mode.to_string mode;
      "debug-info", string_of_bool debug_info]
     @ Target.cache_fields target @ Target.Toolchain.cache_fields commands
     @ List.map (fun flag -> "cflag", flag) cflags
@@ -144,7 +144,7 @@ let prepare ~index ~cache ~target:name ~single_thread ~cflags ~verbose
         let+ artifacts = Build_cache.fingerprints ~hasher (files_with_extensions stdlib [".cmi"; ".a"; ".a.opt"]) in
         stdlib, Build_cache.key (("source toolchain", Sha256.to_hex fingerprint) :: artifacts)
   in
-  Ok {target; sysroot; commands; qbe; stdlib; fingerprint; single_thread; mode; debug_info; cflags; verbose; cache; index; pool; progress}
+  Ok {target; sysroot; commands; qbe; stdlib; fingerprint; mode; debug_info; cflags; verbose; cache; index; pool; progress}
 
 let runtime ?(held = false) tools ~include_main =
   let key = Build_cache.key
@@ -155,7 +155,7 @@ let runtime ?(held = false) tools ~include_main =
       let* inputs = Runtime_build.link_inputs
           ~parallel:(parallel_run ~pool:tools.pool ~held ~progress:tools.progress ~prefix:"runtime" ~summary_label:"runtime")
           ~mode:tools.mode ~debug_info:tools.debug_info ~extra_cflags:tools.cflags
-          { target = tools.target; single_thread = tools.single_thread; prefer_prebuilt = tools.sysroot = None;
+          { target = tools.target; prefer_prebuilt = tools.sysroot = None;
             include_main; prebuilt_dir = None; source_dir = None; work_dir = work;
             toolchain = tools.commands; verbose = tools.verbose } in
       List.iter (copy_into directory) inputs;

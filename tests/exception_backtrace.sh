@@ -96,7 +96,7 @@ grep -q 'Stack.outer in file "stack.ml", line 3' actual
 cat > plain.ml <<'ML'
 let () = ignore (Origin.raise_here 0)
 ML
-"$occ" build --debug --single-thread-rc --stdlib-dir "$stdlib" origin.ml plain.ml -o plain
+"$occ" build --debug --stdlib-dir "$stdlib" origin.ml plain.ml -o plain
 status=0
 OCAMLRUNPARAM=b ./plain 2>actual || status=$?
 cat actual

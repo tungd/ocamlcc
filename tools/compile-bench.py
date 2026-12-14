@@ -92,7 +92,7 @@ def run_pair(name, pair_idx, sources, args, expected_bytes, rb, occ_hash):
                     rb.preflight()
                     exe = tmp / comp / f"bench-{mode}"
                     m = time_cmd(
-                        [str(OCC), "build", "--release", "--single-thread-rc", *extra, *names, "-o", str(exe)],
+                        [str(OCC), "build", "--release", *extra, *names, "-o", str(exe)],
                         cwd=src_dir,
                     )
                     if sha(OCC.read_bytes()) != occ_hash:

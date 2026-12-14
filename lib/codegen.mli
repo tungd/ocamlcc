@@ -9,7 +9,6 @@ val compile_program : ?emit_entry:bool -> Anf.program -> Qbe_il.module_
 val compile_with_exports :
   ?target:Target.t ->
   ?emit_entry:bool ->
-  ?inline_single_thread_rc:bool ->
   ?optimize:bool ->
   ?debug_info:bool ->
   ?unicode_validation:(Ident.t -> Anf.unicode_validation option) ->

@@ -366,7 +366,7 @@ def compare(name, pairs):
     print(out, flush=True)
     preflight()
     commands = {"stock": ["ocamlopt", "-O3"],
-                "occ": [str(OCC), "build", "--release", "--single-thread-rc"]}
+                "occ": [str(OCC), "build", "--release"]}
     record = dict(project=name, revision=rev, machine=platform.platform(),
                   ocaml=run("ocamlopt", "-version").decode().strip(),
                   compiler=run("git", "rev-parse", "HEAD").decode().strip(),

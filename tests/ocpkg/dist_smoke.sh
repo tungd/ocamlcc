@@ -54,10 +54,10 @@ cat > lowlevel.ml <<'ML'
 module Tree = Map.Make (Int)
 let () = Printf.printf "%d\n" (Tree.find 3 (Tree.singleton 3 42))
 ML
-run occ-single-thread occ build --single-thread-rc -v lowlevel.ml -o lowlevel
+run default-build occ build -v lowlevel.ml -o lowlevel
 run lowlevel ./lowlevel
 test "$(cat "$work/lowlevel.log")" = 42
-grep -Fq "$prefix/lib/occ/rt/libocamlrt_st.a" "$work/occ-single-thread.log"
+grep -Fq "$prefix/lib/occ/rt/libocamlrt.a" "$work/default-build.log"
 run source-build occ build --cc cc lowlevel.ml -o source
 run source ./source
 test "$(cat "$work/source.log")" = 42

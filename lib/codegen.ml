@@ -42,7 +42,7 @@ let export_captured b mod_value path target arity =
                    blocks = finish_blocks b });
   name
 
-let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry = true) ?(inline_single_thread_rc = false)
+let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry = true)
     ?(optimize = true) ?(debug_info = false)
     ?(unicode_validation = fun _ -> None) ~exported ~effects ~inline_leaf ~borrowed
     (program : Anf.program) =
@@ -51,7 +51,7 @@ let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry =
   let mod_sym = sanitize unit_name in
   let may_suspend id = let yields, _, _ = effects id in yields in
   let locs = if debug_info then locs else Ident.Map.empty in
-  let b = create ~target ~inline_single_thread_rc ~may_suspend ~optimize ~locs mod_sym in
+  let b = create ~target ~may_suspend ~optimize ~locs mod_sym in
   let defs = Codegen_analysis.collect_pure_defs code in
   List.iter (fun (id, (lf : Anf.lfunction)) ->
     ignore (declare_local b id ~arity:(List.length lf.params) ~has_closure:false)) defs;
@@ -155,15 +155,11 @@ let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry =
   in
   (* A host can call an exported unit initializer directly. All OCaml
      application inside the initializer has an active mutator boundary. *)
-  let mutator_enter =
-    if inline_single_thread_rc then "ocamlcc_arc_enter_single_thread"
-    else "arc_mutator_enter"
-  in
   let init_func =
     { name = init_sym; export = true; retty = None; params = [];
       blocks = [{ label = "start";
         insts = [
-          Call (Word, Temp "entered", { fn = Global mutator_enter; args = [] });
+          Call (Word, Temp "entered", { fn = Global "arc_mutator_enter"; args = [] });
           Call_void { fn = Global init_body.name; args = [] };
           Call_void { fn = Global "arc_mutator_leave"; args = [ (Word, Temp "entered") ] } ];
         term = Ret None }] }

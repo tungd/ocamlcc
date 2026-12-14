@@ -7,7 +7,6 @@ module Request = struct
     stdlib : Stdlib_build.t;
     nostdlib : bool;
     nopervasives : bool;
-    single_thread : bool;
     include_main : bool;
     publish_object : bool;
     mode : Build_mode.t;

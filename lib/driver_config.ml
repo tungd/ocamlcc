@@ -45,7 +45,6 @@ type config = {
   sysroot : string option;
   runtime_dir : string option;
   prebuilt_rt_dir : string option;
-  inline_single_thread_rc : bool;
   stdlib_src_dir : string option;
   prebuilt_stdlib_dir : string option;
   work_dir : string option;
@@ -76,7 +75,6 @@ let default_config () =
     sysroot = None;
     runtime_dir = None;
     prebuilt_rt_dir = None;
-    inline_single_thread_rc = false;
     stdlib_src_dir = None;
     prebuilt_stdlib_dir = None;
     work_dir = None;

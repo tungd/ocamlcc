@@ -53,4 +53,3 @@ python3 "$here/../../tools/stage-zarith.py" "$source" upstream >> fixture.snap
 cmp "$source/caml_z.c" vendor/zarith/caml_z.c
 cmp "$source/z.ml" vendor/zarith/z.ml
 "$runner" run
-"$runner" run --single-thread-rc

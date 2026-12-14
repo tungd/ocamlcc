@@ -119,23 +119,14 @@ def runtime_edges(edge):
         "primitives": (*arc_headers, *primitives), "pal": ("pal.h",),
         "closure": ("arc.h", "fiber.h", "pal.h"), "fiber": arc_headers,
     }
-    for variant, rule in (("rt", "cc_rt"), ("asan/rt", "cc_rt_asan"), ("tsan/rt", "cc_rt_tsan"),
-                          ("rt-single", "cc_rt_single")):
+    for variant, rule in (("rt", "cc_rt"), ("asan/rt", "cc_rt_asan"), ("tsan/rt", "cc_rt_tsan")):
         prefix = f"$builddir/{variant}/"
-        single = variant == "rt-single"
-        units = (*arc, "pal", "fiber") if single else common
-        for unit in units:
+        for unit in common:
             source = f"runtime/{unit}"
             build_rule, extension = ("as_obj", ".S") if unit == "pal_ctx" else (rule, ".c")
             edge(prefix + unit + ".o", build_rule, [source + extension],
                  implicit=[f"runtime/{header}" for header in headers.get(unit, ())])
-        if single:
-            copied = ("pal_ctx", "closure", "builtins", "main_entry")
-            edge(" ".join(prefix + name + ".o" for name in copied), "copy_rt_single",
-                 [f"$builddir/rt/{name}.o" for name in copied])
-            units = (*arc, "pal", "pal_ctx", "closure", "fiber", "builtins", "main_entry")
-        archive = "libocamlrt_st.a" if single else "libocamlrt.a"
-        edge(prefix + archive, "ar", [prefix + name + ".o" for name in units])
+        edge(prefix + "libocamlrt.a", "ar", [prefix + name + ".o" for name in common])
 
 
 def example_edges(edge):

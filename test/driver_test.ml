@@ -178,7 +178,7 @@ let () =
       let rt_build_dir = Filename.concat fixture "rt" in
       let _runtime =
         Runtime_build.link_inputs
-          { target; single_thread = false; prefer_prebuilt = false; include_main = true;
+          { target; prefer_prebuilt = false; include_main = true;
             prebuilt_dir = None; source_dir = Some runtime_dir; work_dir = rt_build_dir;
             toolchain; verbose = false }
         |> unwrap

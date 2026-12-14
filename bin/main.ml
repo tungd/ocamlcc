@@ -14,10 +14,10 @@ let usage =
   "usage: occ build [--target t] [--shared|--static|--exe|-c|-S] \
    [--debug|--release] [-g] [-I dir] [--nostdlib] [--nopervasives] [--no-main] \
    [--emit-header h] [--cache-dir dir] [--no-cache] [--qbe path] [--cc path] \
-   [--sysroot path] [--single-thread-rc] [--ppx cmd] [--dsource] [-v] <files...> -o <out>\n\
+   [--sysroot path] [--ppx cmd] [--dsource] [-v] <files...> -o <out>\n\
    \       occ compile [--target t] [-I dir] [--nostdlib] [--nopervasives] [--emit-cmi] \
    [--cmi-prefix p] [--mod] [--emit-opt] [--stdlib-dir dir] \
-   [--debug|--release] [-g] [--inline-single-thread-rc] <file.ml> [-o <out.ssa>]\n\
+   [--debug|--release] [-g] <file.ml> [-o <out.ssa>]\n\
    \       occ compile-embedded [-I dir] [--emit-cmi] [--cmi-prefix p] [--emit-header h] <file.ml> [-o <out.c>]\n\
    \       occ compile-mli [-I dir] [--nostdlib] [--nopervasives] \
    <file.mli> [-o <out.cmi>]\n\
@@ -111,8 +111,6 @@ let parse_opts args =
     | "--sysroot" :: p :: rest -> go_driver { driver with sysroot = Some p } rest
     | "--runtime-dir" :: p :: rest ->
         go_driver { driver with runtime_dir = Some p } rest
-    | ("--single-thread-rc" | "--inline-single-thread-rc") :: rest ->
-        go_driver { driver with inline_single_thread_rc = true } rest
     | "--runtime-objects-dir" :: p :: rest ->
         go_driver { driver with prebuilt_rt_dir = Some p } rest
     | "--stdlib-dir" :: p :: rest ->
@@ -204,7 +202,6 @@ let compile opts =
       { (compile_request opts ~filename:file ~modname) with
         include_dirs; output_prefix; stdlib_dir; summaries; emit_cmi = opts.emit_cmi;
         export_policy = (if opts.emit_opt then Seal else Omit);
-        inline_single_thread_rc = opts.driver.inline_single_thread_rc;
         target; mode = opts.driver.mode; debug_info = resolve_debug_info opts;
         emit_entry = not opts.is_mod }
     in

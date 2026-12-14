@@ -132,7 +132,6 @@ module Schema = struct
     c_sources : Rel_path.t list;
     c_port : C_port.t;
     public_mli : Rel_path.t list;
-    single_thread_rc : bool;
     replacements : (Package_name.t * string) list;
     paths : (Package_name.t * string) list;
     overlays : string list;

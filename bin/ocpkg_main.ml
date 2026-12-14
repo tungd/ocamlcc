@@ -88,7 +88,7 @@ let env () =
   show "OCC" (Pkg_toolchain.compiler_binary ());
   show "QBE" (Result.to_option (Target.qbe None));
   show "OCC_STDLIB" (Target.prebuilt_stdlib None);
-  show "OCC_RUNTIME" (Target.prebuilt_runtime ~single_thread:false None);
+  show "OCC_RUNTIME" (Target.prebuilt_runtime None);
   Ok ()
 
 let with_project command =
@@ -165,7 +165,6 @@ let build_options args =
         parse {options with emit_header = Some path} target mode positional rest
     | "--contracts" :: rest -> parse {options with contracts = true} target mode positional rest
     | "--verify-cache" :: rest -> parse {options with verify_cache = true} target mode positional rest
-    | "--single-thread-rc" :: rest -> parse {options with single_thread = true} target mode positional rest
     | ("-v" | "--verbose") :: rest -> parse {options with verbose = true} target mode positional rest
     | flag :: _ when String.starts_with ~prefix:"-" flag -> Error ("unknown build option: " ^ flag)
     | arg :: rest -> parse options target mode (arg :: positional) rest

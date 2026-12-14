@@ -210,41 +210,30 @@ let chan_tests ~concurrent () =
   end
 
 let () =
-  if Array.length Sys.argv > 1 then begin
-    nested_await 0 ();
-    local_fiber_cooperation ();
-    pool_lifecycle_and_errors 0 ();
-    parallel_algorithms 0 ();
-    chan_tests ~concurrent:false ();
-    print_endline "domainslib single-thread ARC: PASS"
-  end else begin
-    for _ = 1 to 10 do parallel_tasks () done;
-    print_endline "domainslib parallel tasks: PASS";
-    cooperative_io ();
-    print_endline "domainslib cooperative I/O: PASS";
-    local_fiber_cooperation ();
-    print_endline "domainslib local fiber cooperation: PASS";
-    blocking_io ();
-    print_endline "domainslib blocking I/O: PASS";
-    nested_await 1 ();
-    print_endline "domainslib nested hosted await: PASS";
-    pool_lifecycle_and_errors 0 ();
-    pool_lifecycle_and_errors 2 ();
-    print_endline "domainslib lifecycle and errors: PASS";
-    parallel_algorithms 0 ();
-    parallel_algorithms 2 ();
-    print_endline "domainslib parallel algorithms: PASS";
-    chan_tests ~concurrent:true ();
-    print_endline "domainslib chan: PASS"
-  end
+  for _ = 1 to 10 do parallel_tasks () done;
+  print_endline "domainslib parallel tasks: PASS";
+  cooperative_io ();
+  print_endline "domainslib cooperative I/O: PASS";
+  local_fiber_cooperation ();
+  print_endline "domainslib local fiber cooperation: PASS";
+  blocking_io ();
+  print_endline "domainslib blocking I/O: PASS";
+  nested_await 1 ();
+  print_endline "domainslib nested hosted await: PASS";
+  pool_lifecycle_and_errors 0 ();
+  pool_lifecycle_and_errors 2 ();
+  print_endline "domainslib lifecycle and errors: PASS";
+  parallel_algorithms 0 ();
+  parallel_algorithms 2 ();
+  print_endline "domainslib parallel algorithms: PASS";
+  chan_tests ~concurrent:true ();
+  print_endline "domainslib chan: PASS"
 ML
 
 "$runner" build -o "$scratch/domainslib-test"
-"$runner" build --single-thread-rc -o "$scratch/domainslib-local-test"
-python3 - "$scratch/domainslib-test" "$scratch/domainslib-local-test" <<'PY'
+python3 - "$scratch/domainslib-test" <<'PY'
 import subprocess
 import sys
 
 subprocess.run([sys.argv[1]], check=True, timeout=30)
-subprocess.run([sys.argv[2], "local"], check=True, timeout=30)
 PY

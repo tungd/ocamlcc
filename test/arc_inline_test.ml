@@ -18,29 +18,9 @@ let () =
     with Not_found -> failwith ("missing in generated QBE: " ^ fragment)
   in
   List.iter require
-    ["atincw "; "atdecw "; "call extern $ocamlcc_release_dead(";
-     "call extern $arc_release("; " =l and "; " =l cultl "]
-
-let () =
-  let il =
-    match Pipeline.compile_source
-      { (Pipeline.Request.create ~filename:"arc_inline.ml" ~modname:"Arc_inline") with
-        nopervasives = true; nostdlib = true; inline_single_thread_rc = true } source with
-    | Ok { Pipeline.Output.ssa = il; _ } -> il
-    | Error error -> failwith error
-  in
-  let contains text =
-    match Str.search_forward (Str.regexp_string text) il 0 with
-    | _ -> true
-    | exception Not_found -> false
-  in
-  List.iter (fun text -> if not (contains text) then
-    failwith ("missing in single-thread QBE: " ^ text))
-    ["call extern $ocamlcc_arc_enter_single_thread("; " =w loadw ";
-     " =w add %rc_count."; " =w sub %rc_count."; "storew %rc_next.";
-     "@rc_release_slow."; "call extern $arc_release("];
-  if contains "call extern $arc_retain(" then
-    failwith "single-thread retains must update the refcount directly"
+    ["call extern $arc_mutator_enter("; "atincw "; "atdecw ";
+     "call extern $ocamlcc_release_dead("; "call extern $arc_release(";
+     " =l and "; " =l cultl "]
 
 let () =
   let il =
@@ -165,11 +145,11 @@ let () =
     external ( + ) : int -> int -> int = "%addint"
     let use n = risky n + 1
   |} in
-  let body ~inline_single_thread_rc =
+  let body =
     let il =
       match Pipeline.compile_source
         { (Pipeline.Request.create ~filename:"exn_fast.ml" ~modname:"Exn_fast") with
-          nopervasives = true; nostdlib = true; inline_single_thread_rc } source with
+          nopervasives = true; nostdlib = true } source with
       | Ok { Pipeline.Output.ssa = il; _ } -> il
       | Error error -> failwith error
     in
@@ -182,16 +162,10 @@ let () =
     | _ -> true
     | exception Not_found -> false
   in
-  let shared = body ~inline_single_thread_rc:false in
-  if not (contains shared "loadw extern $ocamlcc_exn_active") then
-    failwith "shared exception check has no process-wide fast path";
-  if not (contains shared "call extern $ocamlcc_get_exn(") then
-    failwith "shared exception check lost its TLS slow path";
-  let single = body ~inline_single_thread_rc:true in
-  if not (contains single "loadl extern $ocamlcc_exn_slot") then
-    failwith "single-thread exception check does not load the slot";
-  if contains single "call extern $ocamlcc_get_exn(" then
-    failwith "single-thread exception check still calls the runtime"
+  if not (contains body "loadw extern $ocamlcc_exn_active") then
+    failwith "exception check has no process-wide fast path";
+  if not (contains body "call extern $ocamlcc_get_exn(") then
+    failwith "exception check lost its slow path"
 
 let () =
   let source = {|
@@ -205,7 +179,7 @@ let () =
   let il =
     match Pipeline.compile_source
       { (Pipeline.Request.create ~filename:"arc_cold.ml" ~modname:"Arc_cold") with
-        nopervasives = true; nostdlib = true; inline_single_thread_rc = true } source with
+        nopervasives = true; nostdlib = true } source with
     | Ok { Pipeline.Output.ssa = il; _ } -> il
     | Error error -> failwith error
   in

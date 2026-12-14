@@ -13,7 +13,6 @@ type fn_info = {
 
 val create :
   ?target:Target.t ->
-  ?inline_single_thread_rc:bool ->
   ?may_suspend:(Ident.t -> bool) ->
   ?optimize:bool ->
   ?locs:Debuginfo.Scoped_location.t Ident.Map.t ->
@@ -112,7 +111,6 @@ val with_static_handler :
 
 val jump_static_handler : t -> int -> (unit -> Qbe_il.t list) -> unit
 
-val inline_rc : t -> bool
 val compact_arc : t -> bool
 val with_compact_arc : t -> (unit -> 'a) -> 'a
 val emit_arc_if_heap : t -> [ `Retain | `Release ] -> Qbe_il.t -> unit

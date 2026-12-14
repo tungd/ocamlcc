@@ -62,7 +62,6 @@ type fn_state = {
 type t = {
   prefix : string;
   target : Target.t;
-  inline_single_thread_rc : bool;
   may_suspend : Ident.t -> bool;
   optimize : bool;
   locs : Debuginfo.Scoped_location.t Ident.Map.t;
@@ -108,11 +107,10 @@ let fresh_fn_state ?(entry_label = "start") ?(self = None)
     last_loc = None;
     in_init }
 
-let create ?(target = Target.detect_host_target ()) ?(inline_single_thread_rc = false) ?(may_suspend = fun _ -> true)
+let create ?(target = Target.detect_host_target ()) ?(may_suspend = fun _ -> true)
     ?(optimize = true) ?(locs = Ident.Map.empty) prefix =
   { prefix;
     target;
-    inline_single_thread_rc;
     may_suspend;
     optimize;
     locs;
@@ -205,7 +203,6 @@ let finish_module b ~initializers =
 
 let open_label b = b.cur_fn.open_label
 let block_is_open b = b.cur_fn.term = None
-let inline_rc b = b.inline_single_thread_rc
 let may_suspend b id = b.may_suspend id
 let optimize b = b.optimize
 let compact_arc b = b.cur_fn.compact_arc
@@ -664,50 +661,6 @@ let cmp_of_ocaml : Lambda.integer_comparison -> Cmp.t = function
 (* Header offsets are relative to the [ArcHeader] base: its 32-bit count,
    16-bit tag, and collector flags at byte 12. Keep the collector's first
    candidate registration and all destruction in the runtime. *)
-let emit_single_thread_rc b operation value done_ =
-  let header = ptr_offset b value (-16) "rc_header" in
-  let count = fresh_temp b "rc_count" in
-  let immortal = fresh_temp b "rc_immortal" in
-  let mortal = fresh_label b "rc_mortal" in
-  emit b (Load (Loadw, Word, count, header));
-  emit b (Cmp (Eq, Word, immortal, count, Int (-1L)));
-  close_block b (Br (immortal, done_, mortal));
-  start_block b mortal;
-  let update op =
-    let next = emit_binop b "rc_next" op Word count (Int 1L) in
-    emit b (Store (Storew, next, header));
-    close_block b (Jmp done_)
-  in
-  match operation with
-  | `Retain -> update Add
-  | `Release ->
-      let shared = fresh_label b "rc_shared" in
-      let decrement = fresh_label b "rc_decrement" in
-      let slow = fresh_label b "rc_release_slow" in
-      let has_other_owner = emit_cmp b "rc_shared" Ult Word (Int 1L) count in
-      close_block b (Br (has_other_owner, shared, slow));
-      start_block b shared;
-      let flags_addr = ptr_offset b header 12 "rc_flags_ptr" in
-      let flags = fresh_temp b "rc_flags" in
-      let buffered = fresh_temp b "rc_buffered" in
-      emit b (Load (Loadw, Word, flags, flags_addr));
-      emit b (Binop (And, Word, buffered, flags, Int 4L));
-      let tag = fresh_temp b "rc_object_tag" in
-      let tag_addr = ptr_offset b header 4 "rc_tag_ptr" in
-      emit b (Load (Loaduh, Word, tag, tag_addr));
-      let leaf_index = fresh_temp b "rc_leaf_index" in
-      let leaf = fresh_temp b "rc_leaf" in
-      emit b (Binop (Sub, Word, leaf_index, tag, Int (Int64.of_int arc_tag_string)));
-      emit b (Cmp (Ult, Word, leaf, leaf_index,
-                  Int (Int64.of_int (arc_tag_custom - arc_tag_string + 1))));
-      let can_decrement = emit_binop b "rc_can_decrement" Or Word buffered leaf in
-      close_block b (Br (can_decrement, decrement, slow));
-      start_block b decrement;
-      update Sub;
-      start_block b slow;
-      emit b (Call_void { fn = Global "arc_release"; args = [ (Long, value) ] });
-      close_block b (Jmp done_)
-
 let emit_atomic_rc b operation value done_ =
   let header = ptr_offset b value (-16) "rc_header" in
   let count = fresh_temp b "rc_count" in
@@ -790,10 +743,7 @@ let emit_arc_if_heap b operation value =
           close_block b (Br (is_heap, heap, done_));
           start_block b heap
         end;
-        if b.inline_single_thread_rc then
-          emit_single_thread_rc b operation value done_
-        else
-          emit_atomic_rc b operation value done_;
+        emit_atomic_rc b operation value done_;
         start_block b done_
       end
 

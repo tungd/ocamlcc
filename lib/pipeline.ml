@@ -75,7 +75,7 @@ let lower_source ?ast ?input ?resolve_imports ?(int_bits = 63) (request : Reques
 
 let compile_source_with_input ?ast ?input sink (request : Request.t) source =
   let open Sys_util.Result_syntax in
-  let { Request.filename; modname; emit_entry; inline_single_thread_rc; target;
+  let { Request.filename; modname; emit_entry; target;
         mode; debug_info; export_policy; _ } = request in
   let optimize = Build_mode.optimize mode in
   let* interface, anf, exported, inline_leaf, unicode_validation =
@@ -102,7 +102,7 @@ let compile_source_with_input ?ast ?input sink (request : Request.t) source =
   let anf, effects, borrowed = Arc_pass.run_with_effects ~exported anf in
   Compile_profile.mark modname "arc";
   let il, exports =
-    Codegen.compile_with_exports ~target ~emit_entry ~inline_single_thread_rc
+    Codegen.compile_with_exports ~target ~emit_entry
       ~optimize ~debug_info ~unicode_validation ~exported ~effects
       ~inline_leaf ~borrowed anf
   in

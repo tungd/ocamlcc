@@ -79,6 +79,4 @@ ocamlopt -I +unix -o stock unix.cmxa stock_fixture.ml entropy.o
 ./stock > stock.out
 "$runner" run > arc.out
 cmp stock.out arc.out
-"$runner" run --single-thread-rc > single.out
-cmp stock.out single.out
 cat stock.out

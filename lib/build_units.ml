@@ -95,7 +95,7 @@ let compile_entry_unit ~cache_dir ~hasher ~toolchain_key ~work_dir ~qbe ~(target
 
 let compile (request : Request.t) =
   let { Request.steps; parsed; work_dir; include_dirs; stdlib; nostdlib; nopervasives;
-        single_thread; include_main; publish_object; mode; debug_info; hasher;
+        include_main; publish_object; mode; debug_info; hasher;
         cache_dir; toolchain_key; qbe; target; verbose } =
     request
   in
@@ -161,8 +161,7 @@ let compile (request : Request.t) =
           let req =
             { (request prefix) with target; stdlib_dir; summaries; imports;
               emit_cmi = not has_mli; emit_entry = false;
-              export_policy = (if publish_object then Seal else Collect);
-              inline_single_thread_rc = single_thread }
+              export_policy = (if publish_object then Seal else Collect) }
           in
           let ssa = Filename.concat work_dir (base ^ ".ssa") in
           let* output = Pipeline.compile_prepared_to ~parsed ~kind:step.kind ~output:(File ssa) req in

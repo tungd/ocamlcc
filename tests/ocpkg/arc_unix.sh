@@ -517,4 +517,3 @@ let () =
 ML
 system=$(uname -s)
 "$runner" run -- "$system"
-"$runner" run --single-thread-rc -- "$system"

@@ -140,16 +140,15 @@ let runtime_sources override =
             ~installed:(fun dir -> List.find_map (fun name -> existing (Filename.concat dir name)) ["rt-src"; "runtime"])
             ~checkout:(fun () -> search_upwards "runtime"))
 
-let prebuilt_runtime ~single_thread override =
+let prebuilt_runtime override =
   match override with
   | Some _ -> override
   | None ->
       from_tool_layout
         ~installed:(fun dir ->
           let runtime = Filename.concat dir "rt" in
-          let archive = if single_thread then "libocamlrt_st.a" else "libocamlrt.a" in
-          if Sys.file_exists (Filename.concat runtime archive) then Some runtime else None)
-        ~checkout:(fun () -> checkout_resource existing (if single_thread then "rt-single" else "rt"))
+          if Sys.file_exists (Filename.concat runtime "libocamlrt.a") then Some runtime else None)
+        ~checkout:(fun () -> checkout_resource existing "rt")
 
 let stdlib_sources override =
   let bundle directory = Filename.concat directory "stdlib.sources" in

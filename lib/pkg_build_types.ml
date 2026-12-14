@@ -6,7 +6,6 @@ module Toolchain = struct
     qbe : string;
     stdlib : string;
     fingerprint : Sha256.t;
-    single_thread : bool;
     mode : Build_mode.t;
     debug_info : bool;
     cflags : string list;
@@ -30,7 +29,6 @@ module Workspace = struct
     depfile : string option;
     test_name : string option;
     extra_ldflags : string list;
-    single_thread : bool;
     verbose : bool;
     verify_cache : bool;
     contracts : bool;
