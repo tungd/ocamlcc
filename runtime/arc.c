@@ -116,15 +116,8 @@ static void tls_init_slot_pop(_Atomic int64_t *slot)
     }
 }
 
-#ifdef OCAMLCC_SINGLE_THREAD_RC
-_Atomic unsigned g_rc_owner_claimed;
-ARC_THREAD_LOCAL int tls_rc_owner;
-#endif
-
-
 int64_t ocamlcc_init_try_enter(_Atomic int64_t *slot)
 {
-    check_rc_thread();
     if (tls_init_slot_active(slot))
         return 0; /* re-entrant same-thread init; caller proceeds unblocked */
     for (;;) {
@@ -155,7 +148,6 @@ int arc_mutator_enter(void)
 {
     if (tls_os_mutator_active != 0)
         return 0;
-    check_rc_thread();
     for (;;) {
         while (atomic_load_explicit(&g_cc_waiting, memory_order_acquire) != 0)
             cpu_relax();
@@ -167,14 +159,6 @@ int arc_mutator_enter(void)
     tls_os_mutator_active = 1;
     return 1;
 }
-
-#ifdef OCAMLCC_SINGLE_THREAD_RC
-/* Generated modules with inline refcounts require this profile at link time. */
-int ocamlcc_arc_enter_single_thread(void)
-{
-    return arc_mutator_enter();
-}
-#endif
 
 void arc_mutator_leave(int entered)
 {
@@ -195,7 +179,7 @@ static _Atomic int64_t g_gc_collections = 0;
  * slot and remove their count only after clearing it. */
 _Atomic uint32_t ocamlcc_exn_active;
 
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
 int64_t ocamlcc_exn_slot;
 
 int64_t ocamlcc_get_exn(void) { return ocamlcc_exn_slot; }
@@ -542,7 +526,7 @@ static inline void drop_child_val(DropWorklist *w, int64_t val, ArcHeader **tail
 static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
                                                            int free_root)
 {
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
     const memory_order cc_order = memory_order_relaxed;
 #else
     const memory_order cc_order = memory_order_acquire;

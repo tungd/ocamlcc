@@ -17,7 +17,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 compile_runtime_unit() {
-    "$cc" -std=c11 -O2 -D_GNU_SOURCE -DOCAMLCC_SINGLE_THREAD_RC -DOCAMLCC_FREESTANDING \
+    "$cc" -std=c11 -O2 -D_GNU_SOURCE -DOCAMLCC_FREESTANDING \
         -ffreestanding -ffunction-sections -fdata-sections -fno-stack-protector \
         ${atomics:+"$atomics"} -I"$runtime" -c "$1" -o "$2"
 }

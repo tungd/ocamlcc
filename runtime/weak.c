@@ -63,7 +63,7 @@ void weak_unlink(ArcWeakArray *w)
 DEFINE_IMMORTAL_STR(g_inv_arg_weak_str, "Weak.create");
 static int arc_try_retain(ArcHeader *hdr)
 {
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
     uint32_t rc = atomic_load_explicit(&hdr->refcount, memory_order_relaxed);
     if (rc == 0u)
         return 0;

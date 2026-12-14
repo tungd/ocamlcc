@@ -70,7 +70,7 @@ static int g_watch_slots;
 static int g_waiter_free = -1;
 static int g_waiter_slots;
 
-#ifndef OCAMLCC_SINGLE_THREAD_RC
+#ifndef OCAMLCC_FREESTANDING
 static _Atomic uint32_t g_watch_lock = 0u;
 
 static inline void watch_lock(void)

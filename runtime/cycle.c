@@ -5,7 +5,7 @@
  * per-collection mmap/munmap/memset overhead. Protected by g_cc_collect_lock. */
 #define CC_SCRATCH_MAX_BYTES (4u * 1024u * 1024u)
 
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
 #define CC_SHARDS 1u
 #define CC_SHARD_RETAIN_MAX_BYTES CC_SCRATCH_MAX_BYTES
 #else
@@ -16,7 +16,7 @@
 #endif
 
 typedef struct __attribute__((aligned(64))) CCShard {
-#ifndef OCAMLCC_SINGLE_THREAD_RC
+#ifndef OCAMLCC_FREESTANDING
     ArcSpinLock lock;
 #endif
     CCVec roots;
@@ -29,7 +29,7 @@ static CCShard g_cc_shards[CC_SHARDS];
 
 static inline CCShard *cc_shard_for(const ArcHeader *hdr)
 {
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
     (void)hdr;
     return &g_cc_shards[0];
 #else
@@ -43,7 +43,7 @@ static inline CCShard *cc_shard_for(const ArcHeader *hdr)
 
 static inline void cc_shard_lock(CCShard *sh)
 {
-#ifndef OCAMLCC_SINGLE_THREAD_RC
+#ifndef OCAMLCC_FREESTANDING
     arc_lock(&sh->lock);
 #else
     (void)sh;
@@ -52,7 +52,7 @@ static inline void cc_shard_lock(CCShard *sh)
 
 static inline void cc_shard_unlock(CCShard *sh)
 {
-#ifndef OCAMLCC_SINGLE_THREAD_RC
+#ifndef OCAMLCC_FREESTANDING
     arc_unlock(&sh->lock);
 #else
     (void)sh;
@@ -432,7 +432,6 @@ static void cc_collect_outgoing_cb(int64_t val, void *ctx)
 /* Number reclaimed, or -1 when another mutator prevents a trial. */
 int64_t collect_cycles(int discover_finalizers)
 {
-    check_rc_thread();
     if (tls_os_mutator_active != 0) {
         /* Inside an active FFI mutator call: never block on g_cc_collect_lock
            (an external collector may hold it waiting for us to exit), and

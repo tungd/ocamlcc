@@ -2,7 +2,7 @@
 #include "arc_internal.h"
 
 typedef struct __attribute__((aligned(64))) SlabClass {
-#ifndef OCAMLCC_SINGLE_THREAD_RC
+#ifndef OCAMLCC_FREESTANDING
     ArcSpinLock lock;
 #endif
     SlabPage   *partial;
@@ -14,7 +14,7 @@ static SlabClass g_classes[SLAB_ARENAS][NUM_SIZE_CLASSES];
 
 static inline void slab_lock(SlabClass *sc)
 {
-#ifndef OCAMLCC_SINGLE_THREAD_RC
+#ifndef OCAMLCC_FREESTANDING
     arc_lock(&sc->lock);
 #else
     (void)sc;
@@ -23,7 +23,7 @@ static inline void slab_lock(SlabClass *sc)
 
 static inline void slab_unlock(SlabClass *sc)
 {
-#ifndef OCAMLCC_SINGLE_THREAD_RC
+#ifndef OCAMLCC_FREESTANDING
     arc_unlock(&sc->lock);
 #else
     (void)sc;
@@ -194,7 +194,7 @@ static void slab_drain_magazines(SlabMagazine *magazines)
     }
 }
 
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
 SlabMagazine single_magazines[NUM_SIZE_CLASSES];
 
 ArcCounterSnapshot arc_counter_snapshot(void)
@@ -324,7 +324,7 @@ static inline SlabThreadCache *slab_thread_cache(void)
 
 static SlabMagazine *slab_local_magazines(void)
 {
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
     return single_magazines;
 #else
     return tls_slab_cache == NULL ? NULL : tls_slab_cache->magazines;
@@ -349,7 +349,7 @@ int64_t slab_local_magazine_slots(void)
     return count;
 }
 
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
 void slab_spill_single(SlabMagazine *m, int cls)
 {
     /* No thread teardown will drain these slots. Age them out as
@@ -376,7 +376,7 @@ static ArcHeader *slab_alloc_with_cache(SlabThreadCache *cache, uint32_t total_b
 {
     int cls = size_class_for(total_bytes);
     if (cls >= 0) {
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
         (void)cache;
         SlabMagazine *m = &single_magazines[cls];
         if (m->count != 0)
@@ -400,7 +400,7 @@ static ArcHeader *slab_alloc_with_cache(SlabThreadCache *cache, uint32_t total_b
     return hdr;
 }
 
-#ifndef OCAMLCC_SINGLE_THREAD_RC
+#ifndef OCAMLCC_FREESTANDING
 void slab_free_slow(SlabThreadCache *cache, ArcHeader *hdr)
 {
     uint32_t total_bytes = (uint32_t)sizeof(ArcHeader) + hdr->byte_size;
@@ -428,7 +428,7 @@ void *alloc_object(uint16_t tag, uint16_t scan_fields, uint32_t byte_size)
 {
     if ((uint64_t)sizeof(ArcHeader) + (uint64_t)byte_size > (uint64_t)UINT32_MAX)
         pal_abort();
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
     SlabThreadCache *cache = NULL;
 #else
     SlabThreadCache *cache = slab_thread_cache();

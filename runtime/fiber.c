@@ -15,7 +15,7 @@ typedef struct FiberThreadState {
     int     poller_fd;
 } FiberThreadState;
 
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
 static FiberThreadState main_state = {
     .main_fiber = { .state = FIBER_RUNNING },
     .poller_fd = -1,
@@ -35,7 +35,7 @@ static _Atomic uint64_t g_next_effect_owner = 1;
  * fiber creation on this or another thread. */
 _Atomic uint32_t ocamlcc_stackful_fibers_created;
 
-#ifndef OCAMLCC_SINGLE_THREAD_RC
+#ifndef OCAMLCC_FREESTANDING
 static pthread_once_t g_fiber_tls_once = PTHREAD_ONCE_INIT;
 static pthread_key_t  g_fiber_tls_key;
 static int            g_fiber_tls_key_ok = 0;
@@ -77,7 +77,7 @@ static void fiber_free_buffers(Fiber *f)
     }
 }
 
-#ifndef OCAMLCC_SINGLE_THREAD_RC
+#ifndef OCAMLCC_FREESTANDING
 static void fiber_tls_cleanup(void *arg)
 {
     FiberThreadState *s = (FiberThreadState *)arg;
@@ -110,7 +110,7 @@ static void fiber_tls_key_init(void)
 
 static FiberThreadState *fiber_thread_state(void)
 {
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
     return current_state;
 #else
     FiberThreadState *s = current_state;

@@ -123,26 +123,6 @@ extern ARC_PRIVATE _Atomic int g_cc_waiting;
 extern ARC_PRIVATE _Atomic int g_active_mutators;
 extern ARC_PRIVATE ARC_THREAD_LOCAL int tls_os_mutator_active;
 
-#ifdef OCAMLCC_SINGLE_THREAD_RC
-extern ARC_PRIVATE _Atomic unsigned g_rc_owner_claimed;
-extern ARC_PRIVATE ARC_THREAD_LOCAL int tls_rc_owner;
-#endif
-
-static inline void check_rc_thread(void)
-{
-#ifdef OCAMLCC_SINGLE_THREAD_RC
-    if (tls_rc_owner)
-        return;
-
-    if (atomic_exchange_explicit(&g_rc_owner_claimed, 1u, memory_order_relaxed)) {
-        static const char message[] =
-            "ocamlcc: single-thread ARC runtime entered from another thread\n";
-        pal_stderr_write(message, sizeof(message) - 1);
-        pal_abort();
-    }
-    tls_rc_owner = 1;
-#endif
-}
 /* Opt-in Bacon-Rajan trial-deletion cycle collector state.
  * For cycle candidates (is_cycle_candidate_obj), ArcHeader.reserved encodes:
  *   bits [1:0]  : color (0 = black, 1 = gray, 2 = white, 3 = dead)
@@ -350,7 +330,7 @@ typedef struct FreeSlot {
     struct FreeSlot *next;
 } FreeSlot;
 
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
 #define SLAB_ARENAS 1u
 #else
 #define SLAB_ARENAS 16u
@@ -373,7 +353,7 @@ typedef struct {
     uint32_t count;
 } SlabMagazine;
 
-#ifndef OCAMLCC_SINGLE_THREAD_RC
+#ifndef OCAMLCC_FREESTANDING
 typedef struct SlabThreadCache {
     struct SlabThreadCache *prev;
     struct SlabThreadCache *next;
@@ -401,7 +381,7 @@ static inline size_t align_up_large(uint32_t total_bytes)
 
 typedef struct SlabThreadCache SlabThreadCache;
 
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
 extern ARC_PRIVATE SlabMagazine single_magazines[NUM_SIZE_CLASSES];
 ARC_PRIVATE void slab_spill_single(SlabMagazine *magazine, int cls);
 
@@ -479,7 +459,7 @@ static inline __attribute__((always_inline)) void cc_roots_add(ArcHeader *hdr)
     if ((atomic_load_explicit(&hdr->reserved, memory_order_relaxed) & CC_BUFFERED) != 0u ||
         !has_cycle_edges(hdr))
         return;
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
     if (is_small_immediate_block(hdr))
         return;
 #endif
@@ -501,7 +481,7 @@ static inline int might_be_weak_target(ArcHeader *hdr)
  * each have one writer, so counter updates avoid atomic read-modify-writes. */
 static inline void account_objects(_Atomic int64_t *counter, int64_t delta)
 {
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
     int64_t count = atomic_load_explicit(counter, memory_order_relaxed);
     atomic_store_explicit(counter, count + delta, memory_order_relaxed);
 #else
@@ -512,7 +492,7 @@ static inline void account_objects(_Atomic int64_t *counter, int64_t delta)
 static inline void arc_account_live_with_cache(SlabThreadCache *cache,
                                                int64_t objects, int64_t bytes)
 {
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
     (void)cache;
     account_objects(&g_live_objects, objects);
     account_objects(&g_live_bytes, bytes);
@@ -536,7 +516,7 @@ static inline void arc_account_live_delta(int64_t objects, int64_t bytes)
 
 static inline void account_words_with_cache(SlabThreadCache *cache, uint64_t words)
 {
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
     (void)cache;
     uint64_t count = atomic_load_explicit(&g_alloc_words, memory_order_relaxed);
     atomic_store_explicit(&g_alloc_words, count + words, memory_order_relaxed);
@@ -557,7 +537,7 @@ static inline void account_words(uint64_t words)
 
 static inline void account_reuse_hit(void)
 {
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
     account_objects(&g_reuse_hits, 1);
 #else
     SlabThreadCache *cache = tls_slab_cache;
@@ -662,7 +642,7 @@ static inline void init_live_header(ArcHeader *hdr, uint16_t tag,
    relaxed loads and stores suffice, and require no atomic read-modify-write. */
 static inline void refcount_add(ArcHeader *hdr, uint32_t old_rc, uint32_t n)
 {
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
     atomic_store_explicit(&hdr->refcount, old_rc + n, memory_order_relaxed);
 #else
     (void)old_rc;
@@ -672,7 +652,7 @@ static inline void refcount_add(ArcHeader *hdr, uint32_t old_rc, uint32_t n)
 
 static inline int refcount_drop_last(ArcHeader *hdr, uint32_t old_rc)
 {
-#ifdef OCAMLCC_SINGLE_THREAD_RC
+#ifdef OCAMLCC_FREESTANDING
     atomic_store_explicit(&hdr->refcount, old_rc - 1u, memory_order_relaxed);
     return old_rc == 1u;
 #else
