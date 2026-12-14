@@ -67,8 +67,7 @@ test name for `Math.midpoint` and `midpoint`.
 
 Run `ocpkg build` and `ocpkg test` directly. Let `ocpkg` schedule independent
 packages and modules in parallel. Do not wrap these commands in a compiler
-lock or wait for unrelated builds. The `--single-thread-rc` flag controls
-the runtime of the resulting program and has no effect on build parallelism.
+lock or wait for unrelated builds.
 
 1. **Establish the baseline.** Run `ocpkg version`, `ocpkg env` and
    `ocpkg verify` to identify the tools and check the lock and vendor tree.

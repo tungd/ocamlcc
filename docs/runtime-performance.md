@@ -13,8 +13,9 @@ Select one project with `sandmark`, `js_of_ocaml`, `domainslib`, `batteries`,
 `containers`, `binarytrees`, `map`, `jsont`, `cmarkit` or `lexifi_g2pp` in
 place of `all`. The runner fetches pinned sources into
 `build/runtime-bench`. Each compiler gets a fresh directory containing the
-same bytes. These single-threaded workloads use `ocamlopt -O3` and
-`occ build --release --single-thread-rc`.
+same bytes. These workloads use `ocamlopt -O3` and `occ build --release`
+(historical baselines prior to the desktop single-thread runtime collapse
+used `--single-thread-rc`, which was removed in `ef032af`).
 Both retain language bounds checks and assertions. Build time is excluded.
 A warmup pair precedes the measured pairs, alternating which binary runs
 first. The runner checks exit status and compares stdout byte for byte,
@@ -374,3 +375,51 @@ the 8-domain collapse (`raw_domain_binarytrees`, `depth=17`, `loadavg_1m`
   (`loadavg_1m` `21.65–29.97`), median single-core CPU stayed consistent relative
   to stock: `0.716 s` vs stock `0.310 s` (`+131.4%`, vs earlier `1.338 s` vs
   `0.605 s`, `+121.3%`).
+
+### Unified default runtime (TLS hoist + inline atomic RC)
+
+To eliminate the ~21–31% gap between the thread-safe default runtime and the
+former desktop `--single-thread-rc` profile—and collapse desktop/POSIX to a single
+unified runtime alongside `runtime/embedded/` + `OCAMLCC_FREESTANDING`—three
+changes were landed sequentially:
+
+1. **TLS hoist and inline magazine free (`4be30f6`)**: added
+   `arc_tls_cache()` / `*_with_cache` helpers in `runtime/arc_internal.h` and
+   `slab_free_with_cache()` so `alloc_object()` and `release_subtree()` hoist
+   the thread-local `SlabThreadCache *` pointer once instead of hitting TLS on
+   every header init, accounting update, and small-slot free.
+2. **Inline atomic RC in QBE (`52c0a11`, `c4c3fab`, `5a43915`)**: added
+   `atincw`/`atdecw` (`Oatincw`/`Oatdecw`) to vendored QBE with a `load.c`
+   aliasing barrier and `rega.c` live-result preservation across `amd64_*`,
+   `arm64`/`arm64_apple` (LSE `stadd`/`ldaddal`), `arm64_apple_ios` (LL/SC using
+   `w16`/`w17` with `IP0` reserved in `RGLOB` so `x18` stays untouched), and `rv64`;
+   emitted inline atomic retains/decrements from `lib/codegen_ctx.ml` calling
+   `ocamlcc_release_dead()` only when the last reference drops to zero (keeping
+   `compact_arc` `arc_release_val` calls on error/raise cold paths).
+3. **Desktop profile collapse (`ef032af`, `aa5629b`)**: removed `--single-thread-rc`,
+   `--inline-single-thread-rc`, `single_thread_rc`, `libocamlrt_st.a`, and
+   `build/rt-single`, and folded all no-TLS single-thread C paths into
+   `OCAMLCC_FREESTANDING`.
+
+Running [runtime-bench.py](../tools/runtime-bench.py) and
+[parallel-bench.py](../tools/parallel-bench.py) sequentially on the same Apple M4
+Pro host after committing the unified runtime ([`binarytrees` CSV](runtime-samples-binarytrees-unified.csv),
+[`parallel` CSV](parallel-scaling-unified.csv)):
+
+- **Single-thread `binarytrees` (`depth=18`, `--pairs 7`, `loadavg_1m` `3.63–4.02`)**:
+  unified default OCamlCC (`occ build --release`) achieved a median of
+  **`0.703 s` wall / `0.701 s` CPU** (`min 0.697 s`, `max 0.714 s`) vs stock
+  `0.294 s` wall / `0.292 s` CPU (`+140.50%` CPU)—matching the retired
+  single-thread profile's speed while keeping full thread safety.
+- **Multi-core scaling (`loadavg_1m` `3.30–3.50`)**:
+
+| Experiment | Domains | Unified OCamlCC wall / CPU (speedup) | Stock wall / CPU (speedup) |
+| --- | ---: | ---: | ---: |
+| `raw_domain_binarytrees` (`depth=17`, `pairs=1..4`) | 1 | 0.313 s / 0.312 s (1.00×) | 0.105 s / 0.103 s (1.00×) |
+| `raw_domain_binarytrees` (`depth=17`, `pairs=1..4`) | 2 | 0.167 s / 0.315 s (1.87×) | 0.052 s / 0.084 s (2.01×) |
+| `raw_domain_binarytrees` (`depth=17`, `pairs=1..4`) | 4 | 0.144 s / 0.430 s (2.17×) | 0.034 s / 0.090 s (3.05×) |
+| `raw_domain_binarytrees` (`depth=17`, `pairs=1..4`) | 8 | 0.153 s / 0.592 s (2.05×) | 0.028 s / 0.106 s (3.72×) |
+| `domainslib_spectralnorm` (`n=2000`, `pairs=1..6`) | 1 | 0.185 s / 0.183 s (1.00×) | 0.307 s / 0.305 s (1.00×) |
+| `domainslib_spectralnorm` (`n=2000`, `pairs=1..6`) | 2 | 0.141 s / 0.185 s (1.31×) | 0.161 s / 0.313 s (1.91×) |
+| `domainslib_spectralnorm` (`n=2000`, `pairs=1..6`) | 4 | 0.075 s / 0.197 s (2.45×) | 0.088 s / 0.334 s (3.48×) |
+| `domainslib_spectralnorm` (`n=2000`, `pairs=1..6`) | 8 | 0.045 s / 0.231 s (4.11×) | 0.056 s / 0.392 s (5.44×) |

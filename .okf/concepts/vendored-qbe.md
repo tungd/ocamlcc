@@ -32,12 +32,14 @@ tarball and replace the tree[^qbe-upstream].
 QBE compiles out-of-tree: objects land in `build/qbe/`, `config.h` is
 generated into `build/qbe/` by `tools/gen-config.sh` (mirroring the logic in
 `vendor/qbe/Makefile`), and all target generators (`amd64_sysv`, `amd64_apple`,
-`amd64_win`, `arm64`, `arm64_apple`, `rv64`) are compiled so target selection
+`amd64_win`, `arm64`, `arm64_apple`, `arm64_apple_ios`, `rv64`) are compiled so target selection
 stays a runtime choice of the `qbe` driver. QBE 1.3 adds `gvn.c`, `gcm.c`,
-`ifopt.c`, `amd64/winabi.c`, upstream `R18`/`IP1` reservation on Darwin arm64,
-and `extern $sym` PIC addressing (`:got:`/`:got_lo12:` on ELF arm64,
+`ifopt.c`, `amd64/winabi.c`, upstream `R18`/`IP1` reservation (plus `IP0` in
+`RGLOB` on ARM64 so LL/SC scratch sequences never clobber `x18`),
+`extern $sym` PIC addressing (`:got:`/`:got_lo12:` on ELF arm64,
 `@gotpcrel`/`@plt` on ELF amd64, `@gotpage`/`@gotpageoff` on Apple arm64,
-`la` on rv64).
+`la` on rv64), and inline atomic reference-count instructions (`atincw`,
+`atdecw`).
 
 # CFG optimization
 
@@ -140,6 +142,29 @@ calls. Parser reset releases token and temporary-name storage on success
 and failure.[^allocations]
 The [compile-memory measurements](/concepts/compile-memory.md#qbe-function-arenas)
 cover the standalone library and both compiler toolchains.
+
+# Atomic reference-count ops (`atincw` / `atdecw`)
+
+`vendor/qbe` extends the SSA IR with two 32-bit atomic refcount instructions (`Oatincw`,
+`Oatdecw`) for inline Perceus ARC retain/release codegen: `atincw %ptr` atomically
+adds `1` to `*(uint32_t *)%ptr`, and `%last =w atdecw %ptr` atomically subtracts
+`1` and returns `1` iff the previous value was `1` (otherwise `0`, with acquire
+synchronization on the last-drop path):
+
+- **Barriers & liveness**: `load.c` stops backward load forwarding across
+  `isatomic(i->op)` (`Oatincw`/`Oatdecw`), and `rega.c` keeps `Oatdecw` live even
+  when its boolean result register is unused.
+- **ARM64 targets**: `Target.lse` distinguishes Apple macOS/Simulator
+  (`arm64_apple`, `.lse = 1`, emitting LSE `stadd` / `ldaddal` + `dmb ishld` +
+  `cmp wN, #1; cset wOut, eq`) from `arm64_apple_ios` (`.apple = 1, .lse = 0`
+  for baseline iOS `-arch arm64` compatibility without LSE) and generic Linux
+  `arm64` (`.lse = 0`), which emit LL/SC `ldxr`/`stxr` and `ldaxr`/`stlxr` loops
+  using `IP0`/`IP1` (`w16`/`w17`, reserved in `RGLOB` so `x18` stays untouched).
+- **AMD64 & RV64**: `amd64` lowers `atincw` to `lock incl` and `atdecw` to
+  `movl $-1, %r; lock xaddl %r, (%ptr); cmpl $1, %r; sete` (`amd64/isel.c`,
+  `amd64/emit.c`); `rv64` emits `amoadd.w` / `amoadd.w.aq` (`rv64/emit.c`).
+- Verified across all seven QBE targets by `ninja test_qbe_atomic_rc`
+  (`tests/qbe_atomic_rc.sh`) and `tests/driver_test.ml` (`ios-xcframework`).
 
 QBE 1.3 is now embedded directly inside `occ` via `build/qbe/libqbe.a`
 (`vendor/qbe/qbe_lib.{h,c}` + `lib/qbe_embed.{ml,mli}` + `lib/qbe_embed_stub.c`).

@@ -47,14 +47,13 @@ On the main fiber, sleeping, descriptor waits, condition waits, and task
 joins share the scheduler drive loop. Each caller supplies its completion
 test and handles an idle scheduler according to the operation's contract.
 
-## Fiber state in the single-thread runtime
+## Fiber state in freestanding builds (`OCAMLCC_FREESTANDING`)
 
-The single-thread ARC Fiber object uses a process-owned main state, current
-fiber pointer and effect owner. Prebuilt archives and source-built runtimes
-select that layout. The ARC owner check still rejects entry from a second
-native thread. The shared runtime maintains per-thread state and its
-pthread destructor. Both profiles save and restore the exception slot when
-switching fibers, and keep their main stack outside shadow-root tracking.
+Under `-DOCAMLCC_FREESTANDING`, the Fiber object uses a process-owned main state,
+current fiber pointer and effect owner with no TLS. The default runtime maintains
+per-thread state and its pthread destructor. Both configurations save and restore
+the exception slot when switching fibers, and keep their main stack outside
+shadow-root tracking.
 
 ## Batched shadow roots
 
@@ -68,10 +67,8 @@ Over-application uses the batch API for argument tails. Growing a shadow
 stack preserves its older entries through both normal resumption and
 abandonment.
 
-In a macOS ARM64 C probe with four value roots and two reuse tokens per
-frame, two five-million-frame runs measured 15.55 and 16.08 ns per frame
-with scalar calls and 8.52 and 8.45 ns with the batch. All four runs used
-the single-thread runtime without Fiber TLS.
+(Historical probe note: the four five-million-frame batch-root runs in that
+comparison used the earlier single-thread runtime build without Fiber TLS.)
 
 ## Owned values and stack teardown
 
@@ -123,7 +120,7 @@ after a task completes. Descriptor waiters likewise resume with a private
 completion cell that holds no reference back to the task.
 `ninja test_fiber_wait` exercises typed task completion, deadline
 expiry, zero-timeout readiness, and cancellation with a second waiter
-still registered under both ARC profiles.
+still registered under the unified default runtime.
 
 ## Poller registration batches
 
@@ -135,8 +132,8 @@ readiness, the runtime reports those failures and checks for ready events
 with a zero timeout. A failed registration resumes only its waiter with
 `Invalid_argument`. Linux applies the additions with `epoll_ctl` before
 `epoll_wait`. The default ARC runtime synchronizes the shared watch
-registry. The single-thread ARC archive compiles the registry without its
-spinlock.
+registry with a spinlock; `-DOCAMLCC_FREESTANDING` compiles the registry
+without it.
 
 The PAL test combines a closed fd and two waiters on a ready pipe, then
 checks that the same pipe remains independently registered on a second

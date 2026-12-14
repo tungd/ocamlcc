@@ -23,7 +23,7 @@ The top-level `build.ninja` drives the build.[^build-ninja]
 
 | Artifact | Rule chain |
 |----------|------------|
-| `build/qbe/qbe` | `cc -c` each `vendor/qbe/*.c` (amd64 sysv/winabi, arm64/_apple, rv64, plus `gvn`/`gcm`/`ifopt`) → link. `config.h` is generated out-of-tree by `tools/gen-config.sh` (host default target). |
+| `build/qbe/qbe` | `cc -c` each `vendor/qbe/*.c` (amd64 sysv/winabi, arm64/_apple/_apple_ios, rv64, plus `gvn`/`gcm`/`ifopt`) → link. `config.h` is generated out-of-tree by `tools/gen-config.sh` (host default target). |
 | `build/rt/libocamlrt.a` | `cc -c -fPIC` `runtime/*.c` (with `main_entry.c` separated from `builtins.c` so `.so`/`.dylib` libraries do not pull `main`) + `runtime/pal_ctx.S` → `ar rcs`. |
 | `build/bin/occ` | Ninja compiles the host OCaml units with `ocamlopt` and links the compiler archive against compiler-libs. |
 | `build/bin/ocpkg` | Ninja links the package-manager archive, host C stubs, and libcurl. |
@@ -209,14 +209,14 @@ by `ocpkg`.) `test/occ_cache_mode_test.ml` verifies Debug/Release codegen,
 
 # Runtime objects
 
-The default, single-thread, ASan and TSan archives include separate ARC,
+The default (`libocamlrt.a`), ASan, and TSan archives include separate ARC,
 slab, cycle, weak and primitive objects. The driver uses the same source
 list to build a runtime for a different target or an installed toolchain.
 
-The compiler uses the thread-safe ARC profile by default. Pass
-`--single-thread-rc` to `build` to enable inline single-thread ARC and select
-`libocamlrt_st.a` or build matching target objects. The driver test exercises
-the prebuilt archive and the compiled-from-source path.
+Desktop and POSIX builds always use the unified thread-safe inline-atomic ARC
+runtime; the legacy `--single-thread-rc` / `libocamlrt_st.a` profile was
+removed (`ef032af`). Target selection uses `arm64_apple_ios` for iOS device
+builds so QBE lowers atomic refcounts with baseline ARMv8.0 LL/SC instead of LSE.
 
 # Shared filesystem and process operations
 

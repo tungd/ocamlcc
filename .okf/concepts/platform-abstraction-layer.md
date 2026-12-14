@@ -97,9 +97,9 @@ The Pico SDK and Zephyr firmware provide the board startup and UART output.
 `test_freestanding_linux` puts compiled OCaml and the core runtime into an
 archive. A separate Linux host supplies startup, the PAL, and syscall shims.
 The test checks an allocating closure, ARC cleanup, uncaught
-exception exit, and ELF program headers. The probe uses the single-threaded
-runtime build and checks that the resulting binary has no interpreter,
-dynamic dependencies, or TLS segment.[^linux-archive-probe]
+exception exit, and ELF program headers. The probe compiles the core runtime
+with `-DOCAMLCC_FREESTANDING` and checks that the resulting binary has no
+interpreter, dynamic dependencies, or TLS segment.[^linux-archive-probe]
 The archive linked and ran on Linux ARM64 and emulated Linux AMD64 on
 2026-12-02 using QBE IL emitted by the macOS compiler.
 
