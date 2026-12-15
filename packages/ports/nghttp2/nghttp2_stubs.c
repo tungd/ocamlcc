@@ -281,11 +281,12 @@ static value create(const value *args)
     struct connection *c = calloc(1, sizeof *c);
     nghttp2_session_callbacks *callbacks = NULL;
     nghttp2_option *options = NULL;
+    value limits = args[4];
     nghttp2_settings_entry settings[] = {
-        { NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, 128 },
+        { NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, Int_val(Field(limits, 0)) },
         { NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE, Int_val(args[2]) },
-        { NGHTTP2_SETTINGS_MAX_FRAME_SIZE, Int_val(args[4]) },
-        { NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE, Int_val(args[3]) },
+        { NGHTTP2_SETTINGS_MAX_FRAME_SIZE, Int_val(args[3]) },
+        { NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE, Int_val(Field(limits, 1)) },
     };
     if (!c || nghttp2_session_callbacks_new(&callbacks) ||
         nghttp2_option_new(&options))
@@ -307,7 +308,7 @@ static value create(const value *args)
         nghttp2_submit_settings(c->session, NGHTTP2_FLAG_NONE, settings,
                                 sizeof settings / sizeof *settings) ||
         nghttp2_session_set_local_window_size(c->session, NGHTTP2_FLAG_NONE, 0,
-                                              4194304))
+                                              Int_val(Field(limits, 2))))
         goto fail;
     nghttp2_session_callbacks_del(callbacks);
     nghttp2_option_del(options);
@@ -325,9 +326,9 @@ static struct connection *connection(value handle)
     return (struct connection *)(intptr_t)Nativeint_val(handle);
 }
 
-value arc_h2_create(value client, value fd, value max_headers, value window, value frame)
+value arc_h2_create(value client, value fd, value max_headers, value frame, value limits)
 {
-    value args[] = {client, fd, max_headers, window, frame};
+    value args[] = {client, fd, max_headers, frame, limits};
     return ocamlcc_caml_call(create, args);
 }
 
@@ -437,22 +438,28 @@ static int resume_data(nghttp2_session *session, int32_t id)
     return err == NGHTTP2_ERR_INVALID_ARGUMENT ? 0 : err;
 }
 
-value arc_h2_chunk(value handle, value id, value bytes, value address, value size)
+static value queue_chunk(value handle, value id, value owner, const uint8_t *bytes, value size)
 {
     struct connection *c = connection(handle);
     struct stream *stream = *find(c, Int_val(id));
     if (!stream || stream->chunk || stream->finished) return Val_int(NGHTTP2_ERR_INVALID_STATE);
-    if (Nativeint_val(address)) {
-        stream->chunk = (const uint8_t *)(uintptr_t)Nativeint_val(address);
-    } else {
-        arc_retain_val(bytes);
-        stream->owner = bytes;
-        stream->chunk = Bytes_val(bytes);
-    }
+    arc_retain_val(owner);
+    stream->owner = owner;
+    stream->chunk = bytes;
     stream->len = Long_val(size);
     int err = resume_data(c->session, Int_val(id));
     if (err) clear_chunk(stream);
     return Val_int(err);
+}
+
+value arc_h2_chunk(value handle, value id, value bytes, value offset, value size)
+{
+    return queue_chunk(handle, id, bytes, Bytes_val(bytes) + Long_val(offset), size);
+}
+
+value arc_h2_borrow(value handle, value id, value address, value size)
+{
+    return queue_chunk(handle, id, Val_unit, (const uint8_t *)(uintptr_t)Nativeint_val(address), size);
 }
 
 value arc_h2_finish(value handle, value id)

@@ -21,11 +21,15 @@ Submission functions return negative codes on failure.
   Call `consume` as the application reads incoming DATA. A stalled stream
   holds only its own receive credit.
 - Wait for `Drained` between writes. A normal `write` retains its string.
+  For a reusable buffer, `write_slice t id bytes offset length` retains
+  the buffer without copying. Leave those bytes unchanged until drain.
   Use `unsafe_borrow` only with a stable native address and hold its lease
   through drain, stream closure or connection destruction.
 - Use `finish` for a normal end, or `trailers` after the last drain for
   a streaming response with trailing headers. Reset cancels one stream.
   Use `goaway` before draining a server connection.
+- Configure `~max_streams:1` for a single active RPC per connection.
+  Set `~stream_window` and `~connection_window` independently in bytes.
 
 Run `ninja ocpkg_nghttp2` from the toolchain checkout. The example in
 `tests/ocpkg/nghttp2_smoke.ml` connects two sessions entirely in memory.

@@ -9,23 +9,28 @@ type event =
   | Closed of int
   | Drained of int
 
-external create_raw : bool -> int -> int -> int -> int -> nativeint = "arc_h2_create"
+external create_raw : bool -> int -> int -> int -> (int * int * int) -> nativeint = "arc_h2_create"
 external destroy_raw : nativeint -> unit = "arc_h2_destroy"
 external step : nativeint -> bytes option -> int -> int * string * event list = "arc_h2_step"
 external submit : nativeint -> int -> (string * string) list -> bool -> int = "arc_h2_submit"
 external consume_raw : nativeint -> int -> int -> int = "arc_h2_consume"
-external chunk : nativeint -> int -> string -> nativeint -> int -> int = "arc_h2_chunk"
+external chunk : nativeint -> int -> string -> int -> int -> int = "arc_h2_chunk"
+external borrow : nativeint -> int -> nativeint -> int -> int = "arc_h2_borrow"
 external finish_raw : nativeint -> int -> int = "arc_h2_finish"
 external trailers_raw : nativeint -> int -> (string * string) list -> int = "arc_h2_trailers"
 external reset_raw : nativeint -> int -> bool -> int = "arc_h2_reset"
 external goaway_raw : nativeint -> int = "arc_h2_goaway"
 
-let create ?fd ?(max_headers=16384) ?(stream_window=262144) ?(max_frame=16384) role =
+let create ?fd ?(max_headers=16384) ?(max_streams=128) ?(stream_window=262144)
+    ?(connection_window=4194304) ?(max_frame=16384) role =
   let descriptor = Option.value ~default:(-1) fd in
   if (Option.is_some fd && descriptor < 0) || max_headers <= 0 || max_headers > 0x7fffffff ||
+     max_streams < 0 || max_streams > 0x7fffffff ||
+     connection_window < 0 || connection_window > 0x7fffffff ||
      stream_window < 0 || stream_window > 0x7fffffff || max_frame < 16384 || max_frame > 0xffffff
   then invalid_arg "Nghttp2.create";
-  let handle = create_raw (role = Client) descriptor max_headers stream_window max_frame in
+  let handle = create_raw (role = Client) descriptor max_headers max_frame
+      (max_streams, stream_window, connection_window) in
   if handle = 0n then failwith "Cannot initialize HTTP/2";
   { handle; direct = Option.is_some fd }
 
@@ -56,10 +61,13 @@ let consume t id n =
   consume_raw (handle t) id n
 let write t id bytes =
   if bytes = "" then invalid_arg "Nghttp2.write";
-  chunk (handle t) id bytes 0n (String.length bytes)
+  chunk (handle t) id bytes 0 (String.length bytes)
+let write_slice t id bytes off len =
+  if off < 0 || len <= 0 || off > Bytes.length bytes - len then invalid_arg "Nghttp2.write_slice";
+  chunk (handle t) id (Bytes.unsafe_to_string bytes) off len
 let unsafe_borrow t id address length =
   if address = 0n || length <= 0 then invalid_arg "Nghttp2.unsafe_borrow";
-  chunk (handle t) id "" address length
+  borrow (handle t) id address length
 let finish t id = finish_raw (handle t) id
 let trailers t id fields = trailers_raw (handle t) id fields
 let reset ?(internal=false) t id = reset_raw (handle t) id internal
