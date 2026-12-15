@@ -10,7 +10,8 @@ let () =
     let headers = Request.headers request in
     assert (Headers.find Headers.host headers = Some "example.org");
     assert (Headers.find Headers.cookie headers = Some "a=1; b=2");
-    Response.text 200 (Result.get_ok (Body.to_string (Request.body request)))
+    let headers = Headers.empty |> Headers.add_set_cookie "v=1" |> Headers.add_set_cookie "v=2" in
+    Response.text ~headers 200 (Result.get_ok (Body.to_string (Request.body request)))
   in
   let task = Fiber.spawn (fun () ->
       Webs_http2.serve ~cancel ~max_body_bytes:4 server handler) in
@@ -34,6 +35,9 @@ let () =
       ignore (Nghttp2.flush peer);
       if List.mem (Nghttp2.End small) seen && List.mem (Nghttp2.End big) seen then begin
         assert (List.mem (Nghttp2.Header (big,":status","413")) seen);
+        let cookies = List.filter_map (function
+          | Nghttp2.Header (_, "set-cookie", v) -> Some v | _ -> None) (List.rev seen) in
+        assert (cookies = ["v=1"; "v=2"]);
         assert (List.mem (Nghttp2.Data (small,"test")) seen)
       end else begin
         assert (Fiber.fd_wait ~timeout_ms:3000 (Unix.File_descr.to_int client) Read = Ready);

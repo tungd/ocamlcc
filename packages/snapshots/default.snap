@@ -1508,6 +1508,18 @@ pkg zipc 0.2.0
   file zipc_deflate.ml <= src/zipc_deflate.ml
   file zipc_deflate.mli <= src/zipc_deflate.mli
 
+pkg webs-http2 0.1.0
+  dep arc-unix
+  dep bytesrw
+  dep nghttp2
+  dep webs
+  local ports/webs-http2
+  tree 03df2f821d849c6fe12d675e7b54c92ec68262a59ab9dd5906e98854aeadd72b
+  wrapped false
+  export Webs_http2
+  file webs_http2.ml <= webs_http2.ml
+  file webs_http2.mli <= webs_http2.mli
+
 # OCaml 5.5 host PPX ports
 
 pkg compiler-libs-parse 5.5.0
