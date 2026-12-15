@@ -118,7 +118,7 @@ let () =
                      "crunch"; "crunch-unix"; "curl"; "digestif"; "dispatch"; "domain-local-await";
                      "domainslib"; "eqaf"; "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "matrix";
                      "mirage-crypto"; "mirage-crypto-ec"; "mirage-crypto-rng"; "mirage-crypto-rng-unix";
-                     "mosaic_ui"; "multicore-magic"; "ocaml-compiler-libs-common";
+                     "mosaic_ui"; "multicore-magic"; "nghttp2"; "ocaml-compiler-libs-common";
                      "ocaml-compiler-libs-shadow"; "ppx_derivers"; "ppx_deriving_jsont"; "ppxlib";
                      "ppxlib-ast"; "ppxlib-astlib"; "ppxlib-metaquot"; "ppxlib-metaquot-lifters";
                      "ppxlib-print-diff"; "ppxlib-stdppx"; "ppxlib-traverse-builtins"; "ptime"; "re";
