@@ -70,3 +70,28 @@ let () =
   H.destroy client;
   assert (try ignore (H.next client); false with Invalid_argument _ -> true);
   print_endline "PASS independent stream credit, backpressure, reset and close"
+
+let () =
+  let client = H.create Client and server = H.create ~max_streams:1 ~connection_window:65535 Server in
+  let request path =
+    H.request client [":method","GET"; ":scheme","http"; ":authority","test"; ":path",path] in
+  Fun.protect ~finally:(fun () -> H.destroy client; H.destroy server) (fun () ->
+    ignore (transfer client server);
+    ignore (transfer server client);
+    let first = request "/first" in
+    let second = request "/second" in
+    check (H.finish client first);
+    check (H.finish client second);
+    let _, events = transfer client server in
+    assert (List.mem (H.Request first) events);
+    assert (not (List.mem (H.Request second) events));
+    check (H.respond server first [":status","200"] ~has_body:true);
+    let bytes = Bytes.of_string "xxbodyyy" in
+    assert (try ignore (H.write_slice server first bytes 5 4); false with Invalid_argument _ -> true);
+    check (H.write_slice server first bytes 2 4);
+    check (H.finish server first);
+    let _, events = transfer server client in
+    assert (List.mem (H.Data (first,"body")) events);
+    let _, events = transfer client server in
+    assert (List.mem (H.Request second) events));
+  print_endline "PASS stream concurrency and byte slice boundaries"
