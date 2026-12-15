@@ -1582,6 +1582,16 @@ pkg compiler-libs-platform 5.5.0
   file terminfo.ml <= terminfo.ml
   file terminfo.mli <= terminfo.mli
 
+pkg nghttp2 0.1.0
+  local ports/nghttp2
+  tree 21485be5ccb0b3e998dd7ac39293d20889ed76d3b471834316ec2f6324a7ceff
+  pkg_config libnghttp2
+  wrapped false
+  export Nghttp2
+  file nghttp2.ml <= nghttp2.ml
+  file nghttp2.mli <= nghttp2.mli
+  file nghttp2_stubs.c <= nghttp2_stubs.c
+
 pkg ocaml-compiler-libs-common v0.17.0
   local ports/ocaml-compiler-libs-common
   tree 3c2b84cda47ce19c33de96812d267d8d65e67da5a053476f362411ecd5b44c85
