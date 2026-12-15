@@ -1,9 +1,9 @@
 # Nghttp2
 
-Run `ocpkg add nghttp2` with pkg-config and the development files for
-libnghttp2 installed. The library must provide the nghttp2 v2 callback
-and memory APIs. The port has no dependency on Unix, Fiber, TLS or gRPC
-at the OCaml level. It uses the native ARC runtime and POSIX writev.
+Run `ocpkg add nghttp2` with the development files for libnghttp2 installed.
+The binding uses the POSIX ssize_t APIs available on Debian 12 and macOS.
+The port has no dependency on Unix, Fiber, TLS or gRPC at the OCaml level.
+It uses the native ARC runtime and POSIX writev.
 
 Each connection has one owner. Create a `Client` or `Server` and call
 `destroy` in a `Fun.protect` finalizer. Give `recv` the number of valid

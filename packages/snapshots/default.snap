@@ -1584,7 +1584,7 @@ pkg compiler-libs-platform 5.5.0
 
 pkg nghttp2 0.1.0
   local ports/nghttp2
-  tree 4d2ab97585661e8b4f1be487e195e617c77c626c283a3105e8a59c2dc17a59b0
+  tree 7fc7cc4474a84a747b385a0f857a3b2c0f8aa59d6e534c511d14dce978741b93
   pkg_config libnghttp2
   wrapped false
   export Nghttp2

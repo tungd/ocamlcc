@@ -171,7 +171,7 @@ static int flush_pending(struct connection *c)
     return 0;
 }
 
-static nghttp2_ssize read_data(nghttp2_session *session, int32_t id, uint8_t *buf,
+static ssize_t read_data(nghttp2_session *session, int32_t id, uint8_t *buf,
                               size_t size, uint32_t *flags,
                               nghttp2_data_source *source, void *user)
 {
@@ -196,7 +196,7 @@ static nghttp2_ssize read_data(nghttp2_session *session, int32_t id, uint8_t *bu
                 return NGHTTP2_ERR_CALLBACK_FAILURE;
         }
     }
-    return (nghttp2_ssize)size;
+    return (ssize_t)size;
 }
 
 static int send_data(nghttp2_session *session, nghttp2_frame *frame,
@@ -243,7 +243,7 @@ static int send_data(nghttp2_session *session, nghttp2_frame *frame,
     return 0;
 }
 
-static nghttp2_ssize write_socket(nghttp2_session *session, const uint8_t *bytes,
+static ssize_t write_socket(nghttp2_session *session, const uint8_t *bytes,
                                   size_t length, int flags, void *user)
 {
     (void)session;
@@ -294,7 +294,7 @@ static value create(const value *args)
     c->fd = Int_val(args[1]);
     c->max_headers = Int_val(args[2]);
     if (c->fd >= 0) {
-        nghttp2_session_callbacks_set_send_callback2(callbacks, write_socket);
+        nghttp2_session_callbacks_set_send_callback(callbacks, write_socket);
         nghttp2_session_callbacks_set_send_data_callback(callbacks, send_data);
     }
     nghttp2_session_callbacks_set_on_begin_headers_callback(callbacks, on_begin);
@@ -343,12 +343,12 @@ static value step(const value *args)
     struct connection *c = connection(args[0]);
     value events = Val_int(0);
     c->events = &events;
-    nghttp2_ssize result;
+    ssize_t result;
     const uint8_t *output = NULL;
     if (Is_block(args[1])) {
-        result = nghttp2_session_mem_recv2(c->session, Bytes_val(Field(args[1], 0)), Long_val(args[2]));
+        result = nghttp2_session_mem_recv(c->session, Bytes_val(Field(args[1], 0)), Long_val(args[2]));
     } else if (c->fd < 0) {
-        result = nghttp2_session_mem_send2(c->session, &output);
+        result = nghttp2_session_mem_send(c->session, &output);
     } else {
         c->blocked = 0;
         int err = flush_pending(c);
@@ -411,7 +411,7 @@ value arc_h2_submit(value handle, value id, value fields, value body)
     struct headers *headers = make_headers(fields);
     if (!headers) return Val_int(NGHTTP2_ERR_NOMEM);
     struct stream *stream = NULL;
-    nghttp2_data_provider2 provider = { .read_callback = read_data };
+    nghttp2_data_provider provider = { .read_callback = read_data };
     if (Bool_val(body)) {
         stream = calloc(1, sizeof *stream);
         if (!stream) { free(headers); return Val_int(NGHTTP2_ERR_NOMEM); }
@@ -419,8 +419,8 @@ value arc_h2_submit(value handle, value id, value fields, value body)
         provider.source.ptr = stream;
     }
     int result = n ?
-        nghttp2_submit_response2(c->session, n, headers->fields, headers->count, stream ? &provider : NULL) :
-        nghttp2_submit_request2(c->session, NULL, headers->fields, headers->count, &provider, NULL);
+        nghttp2_submit_response(c->session, n, headers->fields, headers->count, stream ? &provider : NULL) :
+        nghttp2_submit_request(c->session, NULL, headers->fields, headers->count, &provider, NULL);
     free(headers);
     if (result < 0) free(stream);
     else if (stream) {
