@@ -114,7 +114,7 @@ pkg arc-threads 0.1.0
 
 pkg arc-unix 0.1.0
   local ports/arc-unix
-  tree ebf027e95c6b58c35b1da654534e2ed64fc6c2a0799058ea958d22d5ac06a103
+  tree d6df371135b19a3a6daf5863a39752113c74d9cd16c4aa67f94c02d343ddbfa9
   wrapped false
   export Unix
   file unix.ml <= unix.ml
@@ -1798,3 +1798,277 @@ pkg stdlib-shims 0.3.0
   tree 494f5121d373357df641a4c1cc6b555c79dab5aa1f1fc27fffb7ae2766da6830
   wrapped false
   file stdlib_shims.ml <= stdlib_shims.ml
+
+# Native CI tooling
+
+pkg bisect-common 2.8.3
+  local ports/bisect-common
+  tree c34b78578ce506d099309ff10306695eb478994d8a2c26662018dd0287b50dff
+  wrapped false
+  license "MIT"
+  export Bisect_common
+  file bisect_common.ml <= bisect_common.ml
+  file bisect_common.mli <= bisect_common.mli
+
+pkg bisect-runtime 2.8.3
+  local ports/bisect-runtime
+  tree 9e575fa695a2a95c034ba09ec1b7b854382f40288613ae011025cde6084724f6
+  wrapped Bisect
+  license "MIT"
+  dep bisect-common
+  dep arc-unix
+  file runtime.ml <= runtime.ml
+  file runtime.mli <= runtime.mli
+
+pkg bisect_ppx 2.8.3
+  local ports/bisect_ppx
+  tree 87f4e8106fea97522b6adb2aee37d53bb07cf8e0c39c37b8d62a4443694871b4
+  wrapped false
+  license "MIT"
+  dep bisect-common
+  dep ppxlib
+  dep str
+  ppx true
+  preprocess ppxlib-metaquot
+  file exclude.ml <= exclude.ml
+  file exclude.mli <= exclude.mli
+  file exclude_lexer.ml <= exclude_lexer.ml
+  file exclude_parser.ml <= exclude_parser.ml
+  file exclude_parser.mli <= exclude_parser.mli
+  file exclusions.ml <= exclusions.ml
+  file exclusions.mli <= exclusions.mli
+  file instrument.ml <= instrument.ml
+  file instrument.mli <= instrument.mli
+  file register.ml <= register.ml
+
+pkg bisect-report 2.8.3
+  local ports/bisect-report
+  tree be88a519212b56cf924a3873b61e366a2445c68d51c21ea13575f9e4a1d7fe5d
+  wrapped false
+  license "MIT"
+  dep bisect-common
+  dep arc-unix
+  dep cmdliner
+  executable bisect-ppx-report
+  file assets.ml <= assets.ml
+  file cobertura.ml <= cobertura.ml
+  file cobertura.mli <= cobertura.mli
+  file coveralls.ml <= coveralls.ml
+  file coveralls.mli <= coveralls.mli
+  file html.ml <= html.ml
+  file html.mli <= html.mli
+  file input.ml <= input.ml
+  file input.mli <= input.mli
+  file main.ml <= main.ml
+  file merge.ml <= merge.ml
+  file merge.mli <= merge.mli
+  file text.ml <= text.ml
+  file text.mli <= text.mli
+  file util.ml <= util.ml
+  file util.mli <= util.mli
+
+pkg yojson 3.0.0
+  local ports/yojson
+  tree c68c17ca67dea4eb00abd6c9143cf8510d07e2a05530a349dafc6479a90b9115
+  wrapped Yojson
+  license "BSD-3-Clause"
+  file basic.ml <= basic.ml
+  file basic.mli <= basic.mli
+  file codec.ml <= codec.ml
+  file codec.mli <= codec.mli
+  file common.ml <= common.ml
+  file common.mli <= common.mli
+  file lexer_utils.ml <= lexer_utils.ml
+  file raw.ml <= raw.ml
+  file raw.mli <= raw.mli
+  file safe.ml <= safe.ml
+  file safe.mli <= safe.mli
+  file t.ml <= t.ml
+  file t.mli <= t.mli
+  file yojson.ml <= yojson.ml
+  file yojson.mli <= yojson.mli
+
+pkg jsonkit 1.0.0
+  url https://github.com/melange-community/jsonkit/archive/refs/tags/jsonkit.1.0.0.tar.gz
+  sha256 39a5039b980eb1a6a13b1ed4fbd42de702bdfc5c9e3f37f7a06e9e89c45f2400
+  root jsonkit-jsonkit.1.0.0
+  tree b38bdcaeba1dbd3bb9c91972d9dc7d770a3251180915e5c54039bf53a10fb514
+  wrapped false
+  license "LGPL-3.0-only AND MPL-2.0"
+  dep yojson
+  export Jsonkit
+  file jsonkit.ml <= src/native/jsonkit.ml
+  file jsonkit_classify.ml <= src/native/jsonkit_classify.ml
+  file jsonkit_errors.ml <= src/jsonkit_errors.ml
+
+pkg jsonkit-ppx 1.0.0
+  url https://github.com/melange-community/jsonkit/archive/refs/tags/jsonkit.1.0.0.tar.gz
+  sha256 39a5039b980eb1a6a13b1ed4fbd42de702bdfc5c9e3f37f7a06e9e89c45f2400
+  root jsonkit-jsonkit.1.0.0
+  tree b38bdcaeba1dbd3bb9c91972d9dc7d770a3251180915e5c54039bf53a10fb514
+  wrapped false
+  license "LGPL-3.0-only AND MPL-2.0"
+  dep ppxlib
+  ppx true
+  preprocess ppxlib-metaquot
+  file ast_helpers.ml <= ppx/native/common/ast_helpers.ml
+  file attrs.ml <= ppx/native/common/attrs.ml
+  file attrs.mli <= ppx/native/common/attrs.mli
+  file conv.ml <= ppx/native/common/conv.ml
+  file json_string_deriver.ml <= ppx/native/common/json_string_deriver.ml
+  file linter.ml <= ppx/native/common/linter.ml
+  file ppx_deriving_json_native.ml <= ppx/native/ppx_deriving_json_native.ml
+  file ppx_deriving_jsonschema.ml <= ppx/jsonschema/ppx_deriving_jsonschema.ml
+  file repr.ml <= ppx/native/common/repr.ml
+  file schema.ml <= ppx/jsonschema/schema.ml
+  file schema.mli <= ppx/jsonschema/schema.mli
+
+pkg cdp 0.1.0
+  url https://github.com/ahrefs/ocaml-cdp/releases/download/0.1.0/cdp-0.1.0.tbz
+  sha256 0ce3fc800198774007743cf1415a2c8c069ba65c22e43accfbce35db1be3144c
+  root cdp-0.1.0
+  tree f8bafc9f0fcb59211db6b8dd42c0195eb81aa1a676ec8b7244a4da80000b5933
+  wrapped false
+  license "MIT AND BSD-3-Clause"
+  dep jsonkit
+  dep yojson
+  dep ppx_deriving-runtime
+  preprocess jsonkit-ppx
+  preprocess ppx_deriving
+  file cdp.ml <= lib/cdp.ml
+  file cdp_base.ml <= lib/cdp_base.ml
+  file cdp_browser.ml <= lib/cdp_browser.ml
+  file cdp_browser_types.ml <= lib/cdp_browser_types.ml
+  file cdp_command.ml <= lib/cdp_command.ml
+  file cdp_debugger.ml <= lib/cdp_debugger.ml
+  file cdp_debugger_types.ml <= lib/cdp_debugger_types.ml
+  file cdp_dom.ml <= lib/cdp_dom.ml
+  file cdp_dom_types.ml <= lib/cdp_dom_types.ml
+  file cdp_emulation.ml <= lib/cdp_emulation.ml
+  file cdp_emulation_types.ml <= lib/cdp_emulation_types.ml
+  file cdp_envelope.ml <= lib/cdp_envelope.ml
+  file cdp_event.ml <= lib/cdp_event.ml
+  file cdp_io.ml <= lib/cdp_io.ml
+  file cdp_io_types.ml <= lib/cdp_io_types.ml
+  file cdp_json.ml <= lib/cdp_json.ml
+  file cdp_network.ml <= lib/cdp_network.ml
+  file cdp_network_types.ml <= lib/cdp_network_types.ml
+  file cdp_page.ml <= lib/cdp_page.ml
+  file cdp_page_types.ml <= lib/cdp_page_types.ml
+  file cdp_runtime.ml <= lib/cdp_runtime.ml
+  file cdp_runtime_types.ml <= lib/cdp_runtime_types.ml
+  file cdp_security.ml <= lib/cdp_security.ml
+  file cdp_security_types.ml <= lib/cdp_security_types.ml
+  file cdp_target.ml <= lib/cdp_target.ml
+  file cdp_target_types.ml <= lib/cdp_target_types.ml
+
+pkg testcontainers 0.1.0
+  url https://github.com/benodiwal/testcontainers-ocaml/archive/refs/tags/v0.1.0.tar.gz
+  sha256 043c4a5d5f52b7dcfeb132b1a42eef7156b6f2c10b3ce2be7bb39b577860ffee
+  root testcontainers-ocaml-0.1.0
+  tree 52e173261639e53027204064b4fa645bed4d42c3b7ed97dcbbd55d8c9b278ff7
+  wrapped Testcontainers
+  license "Apache-2.0"
+  dep arc-unix
+  dep arc-lwt-unix
+  dep lwt
+  dep yojson
+  dep uri
+  dep re
+  file container.ml <= lib/container.ml
+  file container_request.ml <= lib/container_request.ml
+  file docker_client.ml <= lib/docker_client.ml
+  file error.ml <= lib/error.ml
+  file network.ml <= lib/network.ml
+  file port.ml <= lib/port.ml
+  file testcontainers.ml <= lib/testcontainers.ml
+  file volume.ml <= lib/volume.ml
+  file wait_strategy.ml <= lib/wait_strategy.ml
+
+pkg testcontainers-postgres 0.1.0
+  url https://github.com/benodiwal/testcontainers-ocaml/archive/refs/tags/v0.1.0.tar.gz
+  sha256 043c4a5d5f52b7dcfeb132b1a42eef7156b6f2c10b3ce2be7bb39b577860ffee
+  root testcontainers-ocaml-0.1.0
+  tree 52e173261639e53027204064b4fa645bed4d42c3b7ed97dcbbd55d8c9b278ff7
+  wrapped Testcontainers_postgres
+  license "Apache-2.0"
+  dep testcontainers
+  file postgres_container.ml <= modules/postgres/postgres_container.ml
+
+pkg ppx_deriving-runtime 6.2.0
+  url https://github.com/ocaml-ppx/ppx_deriving/releases/download/6.2.0/ppx_deriving-6.2.0.tbz
+  sha256 93fd48d5ac52bb0d0eda8d4fb7037808be57dafc5981db4e662eb916c70df9b1
+  root ppx_deriving-6.2.0
+  tree 91f131f62a273b0e4041bca2b388a70634a5d376f1f9cd5e475de55151d815be
+  wrapped false
+  license "MIT"
+  export Ppx_deriving_runtime
+  file ppx_deriving_runtime.ml <= src/runtime/ppx_deriving_runtime.ml
+  file ppx_deriving_runtime.mli <= src/runtime/ppx_deriving_runtime.mli
+
+pkg ppx_deriving 6.2.0
+  local ports/ppx_deriving
+  tree 12e856b7698a324a3d6fef9cd259ab8dd4de86c96dcc1714a04eaf27694a1874
+  wrapped false
+  license "MIT"
+  dep ppxlib
+  dep ppx_derivers
+  dep ocaml-compiler-libs-common
+  ppx true
+  preprocess ppxlib-metaquot
+  file ppx_deriving.ml <= ppx_deriving.ml
+  file ppx_deriving.mli <= ppx_deriving.mli
+  file ppx_deriving_eq.ml <= ppx_deriving_eq.ml
+  file ppx_deriving_make.ml <= ppx_deriving_make.ml
+  file ppx_deriving_show.ml <= ppx_deriving_show.ml
+
+pkg jsonkit-jsonschema 1.0.0
+  url https://github.com/melange-community/jsonkit/archive/refs/tags/jsonkit.1.0.0.tar.gz
+  sha256 39a5039b980eb1a6a13b1ed4fbd42de702bdfc5c9e3f37f7a06e9e89c45f2400
+  root jsonkit-jsonkit.1.0.0
+  tree b38bdcaeba1dbd3bb9c91972d9dc7d770a3251180915e5c54039bf53a10fb514
+  wrapped false
+  license "LGPL-3.0-only AND MPL-2.0"
+  file Ppx_deriving_jsonschema_runtime_classify.ml <= src/native/jsonschema/Ppx_deriving_jsonschema_runtime_classify.ml
+  file ppx_deriving_jsonschema_runtime.ml <= src/jsonschema/ppx_deriving_jsonschema_runtime.ml
+  file ppx_deriving_jsonschema_runtime.mli <= src/native/jsonschema/ppx_deriving_jsonschema_runtime.mli
+  file ppx_deriving_jsonschema_runtime_primitives.ml <= src/jsonschema/ppx_deriving_jsonschema_runtime_primitives.ml
+  file ppx_deriving_jsonschema_runtime_primitives.mli <= src/jsonschema/ppx_deriving_jsonschema_runtime_primitives.mli
+
+pkg lwt 6.1.2
+  url https://github.com/ocsigen/lwt/archive/refs/tags/6.1.2.tar.gz
+  sha256 8d17156f4a5de94560a7f9edd444bee58f7eb447270b2a2d3e4483d819c6b0ab
+  root lwt-6.1.2
+  tree 16a716a82542e6d950520ba46e73f85eaf43a08815816b6c2db74f7a142aff3e
+  wrapped false
+  license "MIT"
+  export Lwt
+  export Lwt_list
+  export Lwt_seq
+  export Lwt_sequence
+  file lwt.ml <= src/core/lwt.ml
+  file lwt.mli <= src/core/lwt.mli
+  file lwt_list.ml <= src/core/lwt_list.ml
+  file lwt_list.mli <= src/core/lwt_list.mli
+  file lwt_rte.ml <= src/core/lwt_rte.without.ml
+  file lwt_rte.mli <= src/core/lwt_rte.mli
+  file lwt_seq.ml <= src/core/lwt_seq.ml
+  file lwt_seq.mli <= src/core/lwt_seq.mli
+  file lwt_sequence.ml <= src/core/lwt_sequence.ml
+  file lwt_sequence.mli <= src/core/lwt_sequence.mli
+
+pkg arc-lwt-unix 0.1.0
+  local ports/arc-lwt-unix
+  tree 98557736f007897cf911bcce9edf4110753f7db24364ad2eae30e322916a2d4b
+  wrapped false
+  license "MIT"
+  dep arc-unix
+  dep lwt
+  file lwt_io.ml <= lwt_io.ml
+  file lwt_io.mli <= lwt_io.mli
+  file lwt_main.ml <= lwt_main.ml
+  file lwt_main.mli <= lwt_main.mli
+  file lwt_process.ml <= lwt_process.ml
+  file lwt_process.mli <= lwt_process.mli
+  file lwt_unix.ml <= lwt_unix.ml
+  file lwt_unix.mli <= lwt_unix.mli

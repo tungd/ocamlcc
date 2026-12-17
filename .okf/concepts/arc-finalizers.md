@@ -102,8 +102,7 @@ in either direction. A `while` with a bounded condition and body checks on
 the first condition evaluation and every 64 evaluations thereafter. The
 compiler keeps an immediate local counter for that cadence. Other `while` loops check each condition evaluation. A due poll enters the
 dispatcher with live owners available for exception unwinding. With an empty
-registry, the check returns after a single relaxed load of the registration
-count. That count includes pending callbacks through dispatch. A nonempty
+registry, the check returns after relaxed loads of the registration count and pending signal flag. That count includes pending callbacks through dispatch. A nonempty
 registry checks for handed-off work or an exhausted allocation budget.
 Cycles without registrations await explicit collection. Straight-line
 allocations can cross the budget before execution reaches a poll.[^compiler][^abi][^runtime]

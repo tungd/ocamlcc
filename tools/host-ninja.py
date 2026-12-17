@@ -110,7 +110,7 @@ def runtime_edges(edge):
     common = ("pal", "pal_ctx", *arc, "closure", "fiber", "builtins", "main_entry")
     arc_headers = ("arc_internal.h", "arc.h", "pal.h", "fiber.h",
                    "ocamlcc_bigarray.h", "ocamlcc_bigarray_types.h")
-    primitives = ("bigarray.inc", "math_primitives.inc", "caml_compat.inc",
+    primitives = ("signals.inc", "bigarray.inc", "math_primitives.inc", "caml_compat.inc",
                   "caml/mlvalues.h", "caml/alloc.h", "caml/custom.h", "caml/callback.h",
                   "caml/fail.h", "caml/hash.h", "caml/intext.h")
     headers = {

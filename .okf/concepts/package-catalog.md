@@ -496,3 +496,13 @@ those callbacks alongside allocations on the Dispatch request queue.
 The Multi binding retains each attached easy handle and returns that same
 handle on completion. Removal and cleanup release the retained reference.
 The package smoke test checks handle identity and drains a file transfer.
+
+
+# Native test tooling
+
+The default catalog supplies flat CDP bindings with Jsonkit and
+ppx_deriving, the Testcontainers PostgreSQL client on the ARC Lwt Unix
+subset, and native Bisect instrumentation and reporting. See
+`packages/README.md` for source pins, generation and API boundaries.
+`tests/ocpkg/ci_ports.sh` exercises the consumer API and both normal and
+SIGTERM coverage flushes.

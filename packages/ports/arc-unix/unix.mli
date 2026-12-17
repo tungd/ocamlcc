@@ -240,6 +240,10 @@ val create_process_env :
   File_descr.t -> File_descr.t -> File_descr.t -> int
 (** Like [create_process], using the given environment in the child. *)
 
+val open_process_in : string -> in_channel
+(** Run the command through [/bin/sh -c] and read its standard output.
+    Use [close_process_in] to close the channel and reap the process. *)
+
 val open_process_args_in : string -> string array -> in_channel
 val close_process_in : in_channel -> process_status
 

@@ -97,3 +97,37 @@ verify selected source bytes, file paths, and executable bits. Vendoring
 preserves upstream archive contents and licenses, and refuses changed
 package directories. Native recipe code builds with the invoking user's
 access and the host SDK and system headers.
+
+## Instrumented test tools
+
+`ppx bisect_ppx` plus `require bisect-runtime 2.8.3` instruments a consumer.
+Build the reporter in a separate executable project named `bisect-report`
+with only `require bisect-report 2.8.3`. Run
+`sh tests/ocpkg/ci_ports.sh build/bin/ocpkg` from the repository root for
+the native signal, coverage, CDP, schema and Testcontainers API examples.
+
+The catalog pins the CDP 0.1.0, Jsonkit 1.0.0, Testcontainers 0.1.0 and Lwt
+6.1.2 release archives. The CDP package is flat as upstream intended. It
+exposes both `Cdp_page` and `Cdp.Page`. Consumers should give their own
+browser helpers a name distinct from the upstream `Cdp_browser`.
+
+The Lwt recipe selects the upstream core promise, sequence and list modules
+with runtime events disabled. `arc-lwt-unix` implements the POSIX subset in
+its interfaces using ARC fibers. It covers the Docker socket, channels,
+subprocesses, timers and signal hooks used by the Testcontainers runner.
+It does not provide all of lwt.unix. Upstream Testcontainers expects
+`/var/run/docker.sock`, publishes exposed ports on all interfaces by
+default and starts a container before its standard cleanup bracket.
+Callers needing loopback isolation and cleanup on readiness failure should
+configure the Docker request and bracket the created ID before startup.
+
+Local sources and generated inputs follow the upstream build rules.
+
+- Yojson 3.0.0 comes from the installed library after ocamllex and mucppo.
+- ppx_deriving 6.2.0 supplies show, eq and make. Expand both API files
+  with `cppo -n -V OCAML:5.5.0`. The runtime comes from the release archive.
+- Bisect uses upstream commit `7061d643ff492b0045796357ee6917ded21fb1f0`
+  for ppxlib 0.38 compatibility. The 2.8.3 catalog label identifies this
+  snapshot. Generate the exclusion parser with ocamlyacc, the lexer with
+  ocamllex and the reporter assets from the three files listed in
+  `src/report/dune`. The reporter runs as an executable directly.

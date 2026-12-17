@@ -19,6 +19,9 @@
 #define ARC_THREAD_LOCAL _Thread_local
 #endif
 
+extern _Atomic uint64_t ocamlcc_pending_signals;
+void ocamlcc_dispatch_signals(void);
+
 #define SLAB_SIZE        (64u * 1024u)
 #define LARGE_PAGE_ALIGN (16u * 1024u)
 #define NUM_SIZE_CLASSES 12
