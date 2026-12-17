@@ -9,9 +9,9 @@ import subprocess
 
 PACKAGE_MODULES = {
     "Ocpkg_types", "Ocpkg_format", "Pkg_archive", "Pkg_vendor", "Pkg_project",
-    "Tool_json", "Diagnostics", "Semantic_index", "Semantic_review", "Project_query", "Contracts", "Capability_analysis", "Proof_solver", "Proof_ir", "Verification",
+    "Tool_json", "Diagnostics", "Semantic_index", "Semantic_review", "Project_query", "Contracts", "Proof_ir", "Proof_lower", "Capability_analysis", "Proof_solver", "Verification",
     "Http_fetch", "Pkg_progress",
-    "Pkg_parallel", "Pkg_build_types", "Pkg_toolchain", "Pkg_compile", "Pkg_c_port", "Pkg_disk", "Pkg_prune", "Pkg_merlin", "Workspace",
+    "Pkg_parallel", "Pkg_build_types", "Pkg_toolchain", "Pkg_compile", "Library_contracts", "Pkg_c_port", "Pkg_disk", "Pkg_prune", "Pkg_merlin", "Workspace",
 }
 
 TEST_ARGS = {
@@ -21,6 +21,7 @@ TEST_ARGS = {
     "mutrec_closure_tail_test": ["$builddir/qbe/qbe"],
     "phi_split_test": ["$builddir/qbe/qbe"],
     "ocpkg_format_test": ["packages/snapshots/default.snap"],
+    "library_contracts_test": ["$builddir/bin/occ", "$builddir/qbe/qbe", "$builddir/stdlib/libocamlstdlib.a.opt"],
 }
 
 EXAMPLES = (

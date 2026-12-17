@@ -141,6 +141,15 @@ let with_parsed_env parse ~filename ~source ast f () =
   let parsetree = parse_source parse ~filename ~source ast in
   f parsetree (Compmisc.initial_env ())
 
+let with_interface_env ?(include_dirs = []) ?hidden_include_dirs ?(nostdlib = false)
+    ?(no_alias_deps = false) ?(open_modules = []) ~filename source f =
+  try
+    with_flags ~include_dirs ?hidden_include_dirs ~emit_cmi:false
+      ~nopervasives:false ~nostdlib ~no_alias_deps ~open_modules
+      (with_parsed_env Parse.interface ~filename ~source None (fun parsetree env ->
+        Ok (f env parsetree)))
+  with exn -> Error { msg = error_msg exn }
+
 let with_implementation ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?(emit_cmi = false)
     ?(nopervasives = false) ?(nostdlib = false) ?(no_alias_deps = false)
     ?(nolabels = false) ?(open_modules = [])

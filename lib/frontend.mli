@@ -3,6 +3,18 @@ type error = { msg : string }
 val error_msg : exn -> string
 val parse_file : (Lexing.lexbuf -> 'a) -> filename:string -> string -> 'a
 
+val with_interface_env :
+  ?include_dirs:string list ->
+  ?hidden_include_dirs:string list ->
+  ?nostdlib:bool ->
+  ?no_alias_deps:bool ->
+  ?open_modules:string list ->
+  filename:string ->
+  string ->
+  (Env.t -> Parsetree.signature -> 'a) ->
+  ('a, error) result
+(** Parse an interface source string and provide a temporary compiler typing environment. *)
+
 val split_function_type : Env.t -> Types.type_expr -> Types.type_expr list * Types.type_expr
 
 val iter_signature_slots : (Types.signature_item -> int option -> unit) -> Types.signature -> unit

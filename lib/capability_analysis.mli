@@ -8,6 +8,7 @@ type unknown_edge = {
 type summary = {
   capabilities : (Contracts.capability * string list) list;
   unknowns : unknown_edge list;
+  assumptions : string list;
 }
 
 type t
@@ -17,11 +18,14 @@ val create : unit -> t
 val add_implementation :
   t -> modname:string -> Typedtree.structure -> Types.signature -> unit
 
+val add_import : t -> canonical:string -> display:string -> summary -> unit
+
 type results
 
 val solve : t -> results
 val find : results -> string -> summary option
 val module_init : results -> string -> summary option
+val native_externals : results -> string -> string list
 val bindings : results -> (string * summary) list
 
 val format_path : string list -> string

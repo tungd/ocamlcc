@@ -8,6 +8,7 @@ type unknown_edge = {
 type summary = {
   capabilities : (Contracts.capability * string list) list;
   unknowns : unknown_edge list;
+  assumptions : string list;
 }
 
 type abs_val =
@@ -29,6 +30,7 @@ module CapMap = Map.Make (struct
 end)
 
 module StrMap = Map.Make (String)
+module StrSet = Set.Make (String)
 
 type node = {
   id : int;
@@ -38,6 +40,7 @@ type node = {
   arity : int;
   mutable direct_caps : string list CapMap.t;
   mutable direct_unknowns : unknown_edge list;
+  mutable direct_prims : StrSet.t;
   mutable edges : edge list;
   mutable alias : abs_val option;
   mutable return_val : abs_val;
@@ -48,6 +51,7 @@ type t = {
   nodes : (int, node) Hashtbl.t;
   by_ident : (Ident.t, int) Hashtbl.t;
   by_symbol : (string, int) Hashtbl.t;
+  imports : (string, string * summary) Hashtbl.t;
   module_members : (Ident.t, (string, abs_val) Hashtbl.t) Hashtbl.t;
   module_inits : (string, int) Hashtbl.t;
 }
@@ -55,6 +59,7 @@ type t = {
 type results = {
   summaries : (string, summary) Hashtbl.t;
   inits : (string, summary) Hashtbl.t;
+  prims : (string, string list) Hashtbl.t;
 }
 
 let normalize_stdlib_unit unit_name =
@@ -249,8 +254,12 @@ let create () =
     nodes = Hashtbl.create 64;
     by_ident = Hashtbl.create 64;
     by_symbol = Hashtbl.create 64;
+    imports = Hashtbl.create 32;
     module_members = Hashtbl.create 32;
     module_inits = Hashtbl.create 16 }
+
+let add_import t ~canonical ~display summary =
+  Hashtbl.replace t.imports canonical (display, summary)
 
 let new_node t ~canonical ~display ~public ~arity =
   let id = t.next_id in
@@ -259,12 +268,17 @@ let new_node t ~canonical ~display ~public ~arity =
     { id; canonical; display; public; arity;
       direct_caps = CapMap.empty;
       direct_unknowns = [];
+      direct_prims = StrSet.empty;
       edges = [];
       alias = None;
       return_val = Non_fun }
   in
   Hashtbl.replace t.nodes id node;
   node
+
+let record_prim_name node prim =
+  if String.length prim > 0 && prim.[0] <> '%' then
+    node.direct_prims <- StrSet.add prim node.direct_prims
 
 let add_cap node cap path =
   node.direct_caps <-
@@ -481,6 +495,7 @@ let analyze_structure t ~modname structure =
     | Prim_ref { display; prim; remaining } ->
         if argc < remaining then Prim_ref { display; prim; remaining = remaining - argc }
         else begin
+          record_prim_name current prim;
           (match Seed.classify_primitive prim with
            | Cap cap -> add_cap current cap [display]
            | Pure -> ()
@@ -733,6 +748,8 @@ let solve t =
         | Some prev -> StrMap.add u.reason (best_path prev u.path) m)
         StrMap.empty n.direct_unknowns)
   in
+  let assumptions = Array.make count StrSet.empty in
+  let prims = Array.init count (fun id -> (Hashtbl.find t.nodes id).direct_prims) in
   let unknown_list m =
     StrMap.bindings m |> List.map (fun (reason, path) -> { reason; path })
   in
@@ -747,29 +764,57 @@ let solve t =
             let callee = Hashtbl.find t.nodes id in
             `Node (id, callee.display)
         | None ->
-            let _ = caller in
-            `Ext (Seed.classify_external canonical display, display)
+            match Hashtbl.find_opt t.imports canonical with
+            | Some (imp_display, imp_summary) ->
+                `Imported (display, imp_display, imp_summary)
+            | None ->
+                let _ = caller in
+                `Ext (Seed.classify_external canonical display, display)
   in
-  (* Expand symbolic external edges and eta-reduced function aliases once before fixed-point propagation. *)
+  (* Expand symbolic external edges, imported library contracts, and eta-reduced function aliases before fixed-point propagation. *)
+  let record_cap id cap path =
+    caps.(id) <- CapMap.update cap (function
+      | None -> Some path
+      | Some prev -> Some (best_path prev path)) caps.(id)
+  in
   let record_unknown id reason path =
     unknowns.(id) <-
       match StrMap.find_opt reason unknowns.(id) with
       | None -> StrMap.add reason path unknowns.(id)
       | Some prev -> StrMap.add reason (best_path prev path) unknowns.(id)
   in
+  let apply_import id display imp_display (imp_summary : summary) =
+    let step path =
+      let p = if imp_display <> display && imp_display <> "" then prepend imp_display path else path in
+      prepend display p
+    in
+    List.iter (fun (cap, path) -> record_cap id cap (step path)) imp_summary.capabilities;
+    List.iter (fun (u : unknown_edge) -> record_unknown id u.reason (step u.path)) imp_summary.unknowns;
+    List.iter (fun a -> assumptions.(id) <- StrSet.add a assumptions.(id)) imp_summary.assumptions
+  in
   let rec expand_alias id = function
     | Prim_ref { display; prim; _ } ->
+        if String.length prim > 0 && prim.[0] <> '%' then
+          prims.(id) <- StrSet.add prim prims.(id);
         (match Seed.classify_primitive prim with
-         | Cap cap ->
-             caps.(id) <- CapMap.update cap (function
-               | None -> Some [display]
-               | Some prev -> Some (best_path prev [display])) caps.(id)
+         | Cap cap -> record_cap id cap [display]
          | Pure -> ()
          | Unknown reason -> record_unknown id reason [display])
+    | Sym_ref { canonical; display; _ } ->
+        (match Hashtbl.find_opt t.by_symbol canonical with
+         | Some _ -> ()
+         | None ->
+             match Hashtbl.find_opt t.imports canonical with
+             | Some (imp_display, imp_summary) -> apply_import id display imp_display imp_summary
+             | None ->
+                 match Seed.classify_external canonical display with
+                 | Cap cap -> record_cap id cap [display]
+                 | Pure -> ()
+                 | Unknown reason -> record_unknown id reason [display])
     | Param name -> record_unknown id ("opaque callback " ^ name) [name]
     | Unknown_callable desc -> record_unknown id ("unresolved alias (" ^ desc ^ ")") []
     | Multi xs -> List.iter (expand_alias id) xs
-    | Node_ref _ | Sym_ref _ | Non_fun -> ()
+    | Node_ref _ | Non_fun -> ()
   in
   for id = 0 to count - 1 do
     let node = Hashtbl.find t.nodes id in
@@ -777,10 +822,10 @@ let solve t =
     List.iter (fun edge ->
       match resolve_edge node edge with
       | `Node _ -> ()
+      | `Imported (display, imp_display, imp_summary) ->
+          apply_import id display imp_display imp_summary
       | `Ext (Cap cap, display) ->
-          caps.(id) <- CapMap.update cap (function
-            | None -> Some [display]
-            | Some prev -> Some (best_path prev [display])) caps.(id)
+          record_cap id cap [display]
       | `Ext (Pure, _) -> ()
       | `Ext (Unknown reason, display) ->
           record_unknown id reason [display]) node.edges
@@ -803,8 +848,18 @@ let solve t =
       let all_edges = node.edges @ alias_edges node in
       List.iter (fun edge ->
         match resolve_edge node edge with
-        | `Ext _ -> ()
+        | `Ext _ | `Imported _ -> ()
         | `Node (callee_id, callee_display) ->
+            let merged_assump = StrSet.union assumptions.(id) assumptions.(callee_id) in
+            if not (StrSet.equal merged_assump assumptions.(id)) then begin
+              assumptions.(id) <- merged_assump;
+              dirty := true
+            end;
+            let merged_prims = StrSet.union prims.(id) prims.(callee_id) in
+            if not (StrSet.equal merged_prims prims.(id)) then begin
+              prims.(id) <- merged_prims;
+              dirty := true
+            end;
             let step =
               if callee_display = node.display || (Hashtbl.find t.nodes callee_id).display = ""
               then [] else [callee_display]
@@ -861,18 +916,22 @@ let solve t =
       |> List.map (fun u -> { u with path = strip_self u.path })
       |> List.sort (fun a b -> String.compare a.reason b.reason)
     in
-    { capabilities; unknowns = unk }
+    { capabilities; unknowns = unk; assumptions = StrSet.elements assumptions.(id) }
   in
   let summaries = Hashtbl.create 64 in
+  let prim_tbl = Hashtbl.create 64 in
   Hashtbl.iter (fun symbol id ->
-    Hashtbl.replace summaries symbol (build_summary id)) t.by_symbol;
+    Hashtbl.replace summaries symbol (build_summary id);
+    Hashtbl.replace prim_tbl symbol (StrSet.elements prims.(id))) t.by_symbol;
   let inits = Hashtbl.create 16 in
   Hashtbl.iter (fun modname id ->
     Hashtbl.replace inits modname (build_summary id)) t.module_inits;
-  { summaries; inits }
+  { summaries; inits; prims = prim_tbl }
 
 let find results symbol = Hashtbl.find_opt results.summaries symbol
 let module_init results modname = Hashtbl.find_opt results.inits modname
+let native_externals results symbol =
+  match Hashtbl.find_opt results.prims symbol with Some ps -> ps | None -> []
 let bindings results =
   Hashtbl.fold (fun k v acc -> (k, v) :: acc) results.summaries []
   |> List.sort (fun (a, _) (b, _) -> String.compare a b)
@@ -898,6 +957,7 @@ let summary_json s =
         "reason", string u.reason;
         "via", list string u.path;
       ]) s.unknowns;
+    "assumptions", list string s.assumptions;
     "closed", string_of_bool (s.unknowns = []);
     "summary", string (format_summary s);
   ]

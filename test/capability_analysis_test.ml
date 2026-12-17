@@ -100,6 +100,7 @@ let () =
   let s_mixed = check "Demo.mixed_fs_and_cb" [Contracts.Filesystem] false in
   assert (Capability_analysis.format_summary s_mixed = "{filesystem} (incomplete)");
   let _ = check "Demo.calls_custom" [] false in
+  assert (List.mem "arc_unix_socket" (Capability_analysis.native_externals res "Demo.direct_net"));
   (match Capability_analysis.module_init res "Demo" with
    | Some s -> assert (List.map fst s.capabilities = [Contracts.Filesystem])
    | None -> failwith "missing module init");
@@ -126,6 +127,36 @@ let () =
     Capability_analysis.add_implementation t ~modname:"Parser" par_s par_sig;
     let res = Capability_analysis.solve t in
     match Capability_analysis.find res "Parser.accepts" with
-    | Some { capabilities = [Contracts.Filesystem, path]; unknowns = [] } ->
+    | Some { capabilities = [Contracts.Filesystem, path]; unknowns = []; assumptions = [] } ->
         assert (Capability_analysis.format_path path = "Config.present -> Sys.file_exists")
-    | _ -> failwith "expected Parser.accepts -> Config.present -> Sys.file_exists")
+    | _ -> failwith "expected Parser.accepts -> Config.present -> Sys.file_exists");
+
+  (* 3. Imported dependency contracts propagate capabilities and native assumptions *)
+  Sys_util.with_temp_dir "cap-import" (fun dir ->
+    let compile_unit modname src =
+      let ml = Filename.concat dir (String.uncapitalize_ascii modname ^ ".ml") in
+      Sys_util.write_file ml src;
+      let ast = Frontend.parse_file Parse.implementation ~filename:ml ml in
+      let output_prefix = Filename.concat dir (String.uncapitalize_ascii modname) in
+      match Frontend.with_implementation ~ast ~include_dirs:[dir] ~hidden_include_dirs:[]
+          ~output_prefix ~emit_cmi:true ~nostdlib:false ~no_alias_deps:false
+          ~open_modules:[] ~filename:ml ~modname ""
+          (fun _ impl -> impl.structure, impl.signature)
+      with
+      | Ok pair -> pair
+      | Error e -> failwith e.Frontend.msg
+    in
+    let _ = compile_unit "Extclock" "let gettimeofday () = 0.0\n" in
+    let cal_s, cal_sig = compile_unit "Caller" "let now_helper () = Extclock.gettimeofday ()\n" in
+    let t = Capability_analysis.create () in
+    Capability_analysis.add_implementation t ~modname:"Caller" cal_s cal_sig;
+    Capability_analysis.add_import t ~canonical:"Extclock.gettimeofday" ~display:"Extclock.gettimeofday"
+      { capabilities = [Contracts.Clock, []];
+        unknowns = [];
+        assumptions = ["arc-unix Unix.gettimeofday (native arc_unix_gettimeofday)"] };
+    let res = Capability_analysis.solve t in
+    match Capability_analysis.find res "Caller.now_helper" with
+    | Some { capabilities = [Contracts.Clock, path]; unknowns = [];
+             assumptions = ["arc-unix Unix.gettimeofday (native arc_unix_gettimeofday)"] } ->
+        assert (Capability_analysis.format_path path = "Extclock.gettimeofday")
+    | _ -> failwith "expected imported assumption propagation")
