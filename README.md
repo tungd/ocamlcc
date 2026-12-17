@@ -7,9 +7,13 @@ a runtime with automatic reference counting (ARC).
 **Use `ocpkg` inside a project** to inspect typed code, build, test and
 review changes. **Use `occ` directly** to compile files, inspect intermediate
 code or generate C bindings. Both developers and coding agents can use the
-same CLI. The goal is to make formal verification part of everyday OCaml
-development. Write a property once in an interface, check it during tests
+same CLI. Write a property once in an interface, check it during tests
 and ask the verifier to find inputs that violate it.
+
+Our priorities are safety, predictable memory use and efficient use of
+tokens and disk space. The compiler should explain a change with minimal
+context, share unchanged build artifacts across worktrees and keep
+execution fast enough for the application.
 
 [Quick start](#quick-start) · [Compared with stock OCaml](#compared-with-stock-ocaml) ·
 [Agent workflow](#agent-workflow) · [Example proof](#example-proof) ·
@@ -181,9 +185,21 @@ SMT-LIB export and editable Lean theorems.
 
 ## Roadmap
 
-The [language roadmap](.okf/concepts/roadmap.md#development-priorities)
-prioritizes compiler feedback, semantic tools, review and formal verification.
-Application frameworks and library development are deferred.
+Today, `ocpkg diff` reports changes in contracts, possible exceptions and
+fiber suspension. The next question is whether a change can introduce
+filesystem access into a function whose signature stayed the same.
+
+The [implementation plan](docs/verification-plan.md) proposes inferring
+capabilities and checking them as part of formal verification. Libraries
+we maintain would ship contracts in their `.mli` files. The `ocpkg` catalog
+would supply optional `.mlc` files for third-party code. The plan also covers
+compact change reports, incremental checking and memory accounting.
+
+The [disk usage plan](docs/disk-usage-plan.md) targets the extra space
+each worktree consumes, including debug symbols, cached units and test
+binaries. It covers safe sharing while multiple agents are working.
+See the [roadmap](.okf/concepts/roadmap.md#development-priorities) for
+priorities and the evidence behind current features.
 
 The [compiler design](docs/design.md) describes
 [bounds-check validation](docs/verified-compilation.md),

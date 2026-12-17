@@ -33,6 +33,10 @@ cached artifacts it checks. `ocpkg clean` clears local build artifacts, and
 `ocpkg clean --global` clears the shared compiled artifacts, stat index, and
 downloaded archives. `ocpkg version` prints the tool version.
 
+The [disk usage plan](../docs/disk-usage-plan.md) describes which artifacts
+are shared today and proposes reuse across worktrees, relocatable debug
+information and selective eviction of unused build artifacts.
+
 ## Check the workspace
 
 `ocpkg check` typechecks the root sources in dependency order. It uses the
@@ -53,6 +57,16 @@ and caller impact. [Review a revision](../docs/semantic-review.md) with
 `ocpkg test --contracts` to check calls or [`ocpkg prove`](../docs/verification.md)
 to generate and solve obligations. The package command `ocpkg verify` checks
 the workspace lock and vendor tree.
+
+## Proposed library contracts
+
+The [catalog plan](../docs/verification-plan.md#library-contracts) keeps
+first-party contracts beside the declarations we maintain, such as
+[arc-unix/unix.mli](ports/arc-unix/unix.mli). Only third-party sources
+use separate `.mlc` files, including locally vendored code such as
+[Eqaf](ports/eqaf/README.md). The proposal covers matching those files to
+locked recipes, offline distribution and proof status. Current snapshots
+contain no such contract packs.
 
 ## Editor setup
 

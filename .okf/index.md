@@ -4,11 +4,11 @@ okf_version: "0.2"
 
 # OCamlCC knowledge bundle
 
-Start with the [roadmap](concepts/roadmap.md) for the eight development
-priorities, from compiler feedback and semantic review to optional formal
-verification. The repository
-design document at `docs/design.md` describes the native toolchain and the
-proposed verification architecture.
+Start with the [roadmap](concepts/roadmap.md) for priorities and current
+evidence. The proposal in `docs/verification-plan.md` describes
+proposed capability checks, library contracts, compact review and memory
+accounting. See `docs/disk-usage-plan.md` for worktree storage and
+`docs/design.md` for the current architecture.
 
 ## Concepts
 
@@ -28,7 +28,7 @@ proposed verification architecture.
 | [/concepts/wren-fibers.md](/concepts/wren-fibers.md) | stable | Stackful fibers, shadow stack, and async poller (Phase 3). |
 | [/concepts/platform-abstraction-layer.md](/concepts/platform-abstraction-layer.md) | stable | Platform hooks, runtime profiles, and the Linux archive probe. |
 | [Exception backtraces](concepts/exception-backtraces.md) | stable | Native source frames and the Printexc interface. |
-| [/concepts/roadmap.md](/concepts/roadmap.md) | stable | Development priorities, verification examples and original compiler milestones. |
+| [/concepts/roadmap.md](/concepts/roadmap.md) | stable | Safety, token efficiency, memory predictability, worktree storage and verification milestones. |
 | [/concepts/stdlib-compatibility.md](/concepts/stdlib-compatibility.md) | stable | Upstream stdlib overlays and native test execution. |
 | [/concepts/package-catalog.md](/concepts/package-catalog.md) | draft | Locked package recipes, verified vendoring, incremental builds, and standalone bundles. |
 | [/concepts/self-hosting.md](/concepts/self-hosting.md) | draft | Stage 0 through Stage 3 self-hosting, fixed-point verification, and reusable Stage 2 outputs. |

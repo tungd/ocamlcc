@@ -30,6 +30,17 @@ behavior and check proofs.
    Keep target SDKs and system libraries explicit in cross builds.
 5. **Support hosted and embedded execution.** Use OS services for Linux and
    macOS. Let a board SDK supply startup and I/O for the embedded C subset.
+6. **Make memory costs predictable.** Account separately for allocation,
+   live data, allocator capacity and external buffers. Explain what keeps
+   a value alive and where ownership transfers.
+7. **Use fewer tokens per change.** Answer a focused query with the relevant
+   facts, their evidence and any gaps. Let the reader request the call path
+   or proof details separately. Measure runtime speed against application
+   needs alongside these costs.
+8. **Limit disk growth across worktrees.** Reuse unchanged artifacts,
+   preserve independent debug sessions and account for shared storage
+   when measuring a build. The [disk usage plan](disk-usage-plan.md)
+   covers cache identity, concurrent readers and reclamation.
 
 ### Non-Goals
 
@@ -227,6 +238,20 @@ exception cleanup, fiber disposal and native calls.
 Source proofs still trust their translation, compiler and runtime. The
 models describe selected rules. Connecting every concrete implementation
 step to these models and proving backend correctness remain open.
+
+### 6.5 Planned verification across module boundaries
+
+The [implementation plan](verification-plan.md) extends interface contracts
+to the services a function can use. Infer behavior from typed calls and
+check it against an optional declaration. Keep the inferred behavior, the
+author's specification and the verifier's verdict separate. A caller must
+be able to see which dependencies its proof trusts.
+
+First-party libraries such as `arc-unix` keep contracts in their `.mli`
+files. For third-party code, a sparse `.mlc` file would attach clauses to the
+public signature selected by the package lock. The same facts would feed
+verification and semantic review. In particular, a declaration supplied
+by a third party cannot justify removing a runtime check.
 
 ## 7. Key Risks & Mitigations
 

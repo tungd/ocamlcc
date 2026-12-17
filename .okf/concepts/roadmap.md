@@ -1,13 +1,19 @@
 ---
 type: Concept
 title: Roadmap
-description: Eight priorities for OCamlCC, from compiler feedback to formal verification, and the current compiler and runtime milestones.
+description: Priorities for safety, token efficiency, predictable memory and disk use, with current evidence and planned verification work.
 tags: [roadmap, tooling, formal-verification, runtime]
 status: stable
 generated:
   by: codex/1
-  at: 2026-12-12T17:33:00Z
+  at: 2026-12-15T06:00:35Z
 sources:
+  - id: disk-plan
+    resource: ../../docs/disk-usage-plan.md
+    title: Worktree disk use and shared artifact lifetime
+  - id: verification-plan
+    resource: ../../docs/verification-plan.md
+    title: Proposed capability checks, library contracts and resource accounting
   - id: semantic-tooling
     resource: ../../docs/semantic-tooling.md
     title: Typed navigation
@@ -54,15 +60,41 @@ sources:
 
 # Development priorities
 
-OCamlCC aims to make it practical to check that an implementation meets a
-specification, whether a developer or an AI agent wrote it. Start with ordinary
-OCaml. Add contracts where a property matters, then use proof tools when
-tests alone cannot cover the input space.
+OCamlCC should make an ordinary OCaml change safe to review and cheap to
+understand. Prioritize safety, predictable memory overhead, token
+efficiency and modest disk use across worktrees over peak throughput.
+Keep execution fast enough for the application and let developers adopt
+contracts one module at a time.
 
-The implementation order is **1 → 2 → 3 → 5 → 6 → 7 → 8**. Priority 4
-is deferred while work focuses on the language. The first three share
-infrastructure with verification, so design source locations, symbol identities
-and incremental dependency tracking with proof diagnostics in mind.[^design-doc]
+## Next work
+
+The plan in `docs/verification-plan.md` connects these
+goals to specific changes and regression cases.[^verification-plan]
+
+- **Safety.** Infer which services a function can use. Check an optional
+  capability restriction as a proof obligation. Start with filesystem
+  access through a helper, then follow calls across package boundaries.
+  Keep unknown effects and trusted assumptions visible to callers.
+- **Adoption.** Keep first-party contracts in `.mli` files, including
+  `arc-unix`. Ship sparse `.mlc` files only for third-party code through
+  the [package catalog](package-catalog.md). Match each file to the
+  locked recipe and actual typed signature.
+- **Token efficiency.** Show the changed guarantee, its origin and the
+  shortest useful explanation first. Reuse unaffected summaries and proofs.
+  Compare tokens spent on the same repair, including failed attempts.
+- **Memory predictability.** Explain allocation, retention and external
+  buffers separately. Track costs across input sizes and thread counts.
+  Extend verification to writes and handle lifetimes as the model grows.
+- **Disk use.** Measure the extra bytes per checkout, including shared
+  cache growth, test binaries and debug symbols. Reuse unchanged inputs
+  across worktrees without sharing writable outputs. Preserve debugging
+  and active readers when reclaiming storage.[^disk-plan]
+
+## Existing work areas
+
+The numbers below identify the original work areas. The next changes span
+several of them, sharing symbol identities, locations and evidence across
+tools.[^design-doc] Application platform work (4) remains deferred.
 
 | Priority | Work | What a developer should be able to do |
 | --- | --- | --- |
@@ -80,6 +112,9 @@ effect abstractions belong in libraries. The compiler supplies general tools
 that work independently of the editor, coding agent or model.
 
 ## Implementation plan and evidence
+
+The table records current functionality. Capability clauses and package
+contracts are proposals.
 
 | Priority | Implementation | Reproduce with `ninja` |
 | --- | --- | --- |
@@ -260,6 +295,8 @@ the same fixture. [Bootstrap verification](self-hosting.md#embedded-c-verificati
 [^verified-compilation]: `docs/verified-compilation.md`
 [^sccp-validation]: `docs/sccp-validation.md`
 [^ownership-proofs]: `docs/ownership-proofs.md`
+[^disk-plan]: `docs/disk-usage-plan.md` records the storage baseline and planned comparisons.
+[^verification-plan]: `docs/verification-plan.md` describes the proposed work.
 [^design-doc]: `docs/design.md` §6 describes the verification architecture.
 [^bounds-test]: `test/bounds_test.ml` contains the `edge` and `plus_one` regression cases.
 [^pipeline]: `lib/pipeline.ml` selects 63-bit integers by default and 31 bits for embedded C.

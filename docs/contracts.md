@@ -77,3 +77,10 @@ the standard OCaml operators independently of locally defined operators.
 
 Use [automated verification](verification.md) to check the same interface
 contracts across modeled inputs, including target-specific overflow.
+
+## Planned extensions
+
+The [verification plan](verification-plan.md) proposes optional `needs`
+clauses and reading contracts from dependencies. First-party contracts
+belong in `.mli` files. Separate `.mlc` files are reserved for third-party
+sources. The current parser supports neither `needs` nor `.mlc` files.

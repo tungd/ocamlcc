@@ -4,8 +4,14 @@ title: Native package catalog and workspace builder
 description: Pinned package metadata, verified vendoring, offline incremental compilation, and the Crunch integration.
 status: draft
 tags: [packages, supply-chain, build-cache, compatibility]
-generated: { by: codex/1, at: 2026-12-11T09:38:30Z }
+generated: { by: codex/1, at: 2026-12-15T06:00:35Z }
 sources:
+  - id: disk-plan
+    resource: ../../docs/disk-usage-plan.md
+    title: Worktree disk use and shared artifact lifetime
+  - id: verification-plan
+    resource: ../../docs/verification-plan.md
+    title: Proposed capability checks, library contracts and resource accounting
   - id: user-design
     resource: conversation:ocamlcc-package-companion-2026-11-18
     title: User-approved direction and ocaml-crunch MVP target
@@ -72,6 +78,20 @@ text formats.
 
 [^package-schema]: The schema contains the validated package name, source
     path, and compilation input types used by the package tool.
+
+## Proposed contract packs
+
+First-party libraries such as `arc-unix` would ship contracts directly in
+their `.mli` files. The plan in `docs/verification-plan.md` reserves
+digest-pinned `.mlc` packs for third-party sources, including locally
+vendored libraries such as Eqaf.[^verification-plan]
+Two current packages export `Unix.gettimeofday`, so a symbol alone cannot
+select a contract. Keep pack identity separate from the verified source
+tree and match each declaration against the selected public signature.
+The current lock has no contract field.
+
+[^verification-plan]: The proposal covers offline distribution, evidence
+    and package upgrades.
 
 # Host PPX packages
 
@@ -296,6 +316,17 @@ to their sources, supply compiler arguments with `cflag`, and supply
 downstream executable or shared-library linker arguments with `ldflag`.
 C source and header names may contain hyphens, so recipes can preserve
 upstream header names and their corresponding includes.
+
+## Proposed reuse across worktrees
+
+Application units, proofs and link receipts currently live under each
+workspace's `.ocpkg/cache/`. The plan in `docs/disk-usage-plan.md` would
+share immutable units and successful proofs with matching inputs.
+Path-sensitive output, worktree-specific debug locations and safe
+eviction during concurrent use need separate handling.[^disk-plan]
+
+[^disk-plan]: The disk plan distinguishes workspace growth, shared cache
+    growth and temporary build files.
 
 ## Native C dependencies
 
