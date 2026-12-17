@@ -111,6 +111,15 @@ val apply_cb : (int -> bool) -> int -> bool
 
 val mixed_cb : (int -> bool) -> int -> bool
 (*@ r = mixed_cb f n needs {} *)
+
+val trav_pure : string list -> bool
+(*@ r = trav_pure xs needs {} *)
+
+val trav_fs : string list -> bool
+(*@ r = trav_fs xs needs {} *)
+
+val trav_opaque : (string -> bool) -> string list -> bool
+(*@ r = trav_opaque cb xs needs {} *)
 """
     )
     (src / "cases.ml").write_text(
@@ -138,12 +147,26 @@ let clock_bad () = Sys.time ()
 
 let apply_cb f n = f n
 let mixed_cb f n = if n > 0 then Config.present () else f n
+
+let rec traverse f xs = match xs with [] -> true | x :: rest -> f x && traverse f rest
+let trav_pure xs = traverse (fun s -> String.length s > 0) xs
+let trav_fs xs = traverse (fun s -> Sys.file_exists s) xs
+let trav_opaque cb xs = traverse cb xs
 """
     )
 
-    for sym in ["Cases.shadowed", "Cases.unused_ref", "Cases.partial", "Cases.pure_even", "Cases.clock_now"]:
+    for sym in [
+        "Cases.shadowed", "Cases.unused_ref", "Cases.partial",
+        "Cases.pure_even", "Cases.clock_now", "Cases.trav_pure",
+    ]:
         res = prove(root, tool, sym)
         assert [(o["kind"], o["status"]) for o in res] == [("needs", "proved")], (sym, res)
+
+    trav_fs = prove(root, tool, "Cases.trav_fs", fails=True)
+    assert trav_fs[0]["status"] == "conflict" and trav_fs[0]["forbidden"] == ["filesystem"], trav_fs
+
+    trav_op = prove(root, tool, "Cases.trav_opaque", fails=True)
+    assert trav_op[0]["status"] == "unknown" and trav_op[0]["unknowns"], trav_op
 
     ping = prove(root, tool, "Cases.fs_ping", fails=True)
     assert ping[0]["status"] == "conflict" and ping[0]["forbidden"] == ["filesystem"], ping

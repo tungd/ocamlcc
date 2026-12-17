@@ -159,4 +159,54 @@ let () =
     | Some { capabilities = [Contracts.Clock, path]; unknowns = [];
              assumptions = ["arc-unix Unix.gettimeofday (native arc_unix_gettimeofday)"] } ->
         assert (Capability_analysis.format_path path = "Extclock.gettimeofday")
-    | _ -> failwith "expected imported assumption propagation")
+    | _ -> failwith "expected imported assumption propagation");
+
+  (* 4. Higher-order callback effect propagation (same-module & cross-module & wrappers) *)
+  Sys_util.with_temp_dir "cap-callback" (fun dir ->
+    let compile_unit modname src =
+      let ml = Filename.concat dir (String.uncapitalize_ascii modname ^ ".ml") in
+      Sys_util.write_file ml src;
+      let ast = Frontend.parse_file Parse.implementation ~filename:ml ml in
+      let output_prefix = Filename.concat dir (String.uncapitalize_ascii modname) in
+      match Frontend.with_implementation ~ast ~include_dirs:[dir] ~hidden_include_dirs:[]
+          ~output_prefix ~emit_cmi:true ~nostdlib:false ~no_alias_deps:false
+          ~open_modules:[] ~filename:ml ~modname ""
+          (fun _ impl -> impl.structure, impl.signature)
+      with
+      | Ok pair -> pair
+      | Error e -> failwith e.Frontend.msg
+    in
+    let trav_s, trav_sig = compile_unit "Iter" {|
+      let rec traverse f xs =
+        match xs with
+        | [] -> true
+        | x :: rest -> f x && traverse f rest
+      let wrap f xs = traverse f xs
+    |} in
+    let use_s, use_sig = compile_unit "Use_iter" {|
+      let pure_use xs = Iter.traverse (fun x -> x >= 0) xs
+      let pure_via_wrap xs = Iter.wrap (fun x -> x >= 0) xs
+      let fs_use xs = Iter.traverse (fun p -> Sys.file_exists p) xs
+      let opaque_use f xs = Iter.traverse f xs
+    |} in
+    let t = Capability_analysis.create () in
+    Capability_analysis.add_implementation t ~modname:"Iter" trav_s trav_sig;
+    Capability_analysis.add_implementation t ~modname:"Use_iter" use_s use_sig;
+    let res = Capability_analysis.solve t in
+    (match Capability_analysis.find res "Iter.traverse" with
+     | Some s -> assert (s.capabilities = [] && s.unknowns <> [])
+     | None -> failwith "missing Iter.traverse");
+    (match Capability_analysis.find res "Use_iter.pure_use" with
+     | Some { capabilities = []; unknowns = []; _ } -> ()
+     | Some s -> failwith ("expected pure_use closed {}, got " ^ Capability_analysis.format_summary s)
+     | None -> failwith "missing Use_iter.pure_use");
+    (match Capability_analysis.find res "Use_iter.pure_via_wrap" with
+     | Some { capabilities = []; unknowns = []; _ } -> ()
+     | Some s -> failwith ("expected pure_via_wrap closed {}, got " ^ Capability_analysis.format_summary s)
+     | None -> failwith "missing Use_iter.pure_via_wrap");
+    (match Capability_analysis.find res "Use_iter.fs_use" with
+     | Some { capabilities = [Contracts.Filesystem, _]; unknowns = []; _ } -> ()
+     | _ -> failwith "expected fs_use to inherit filesystem cleanly");
+    (match Capability_analysis.find res "Use_iter.opaque_use" with
+     | Some s -> assert (s.unknowns <> [])
+     | None -> failwith "missing Use_iter.opaque_use"))
