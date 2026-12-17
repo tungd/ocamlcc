@@ -378,6 +378,43 @@ let test_supervisor () =
        with _ -> exit 1)
   | child -> assert (Unix.waitpid [] child = (child, Unix.WEXITED 23))
 
+let test_sys_signals () =
+  let signo = Sys.sigusr1 in
+  let native = Unix.signal_number signo in
+  assert (Sys.signal_to_int signo = native);
+  assert (Sys.signal_of_int native = signo);
+  let seen = ref [] in
+  let send () =
+    Unix.kill (Unix.getpid ()) signo;
+    for _ = 1 to 256 do ignore (Sys.opaque_identity !seen) done
+  in
+  let previous = Sys.signal native (Sys.Signal_handle (fun n -> seen := n :: !seen)) in
+  Fun.protect ~finally:(fun () -> Sys.set_signal signo previous) (fun () ->
+    send ();
+    assert (!seen = [signo]);
+    let restore = Sys.signal signo Sys.Signal_ignore in
+    assert (match restore with Sys.Signal_handle _ -> true | _ -> false);
+    send ();
+    assert (!seen = [signo]);
+    assert (Sys.signal signo restore = Sys.Signal_ignore);
+    send ();
+    assert (!seen = [signo; signo]);
+    Sys.set_signal signo (Sys.Signal_handle (fun _ ->
+        Sys.set_signal signo Sys.Signal_ignore;
+        raise Exit));
+    assert (match send () with exception Exit -> true | () -> false);
+    send ();
+    assert (Sys.signal signo Sys.Signal_default = Sys.Signal_ignore);
+    assert (Sys.signal signo Sys.Signal_ignore = Sys.Signal_default));
+  List.iter (fun invalid ->
+    assert (match Sys.set_signal invalid Sys.Signal_ignore with
+            | exception Invalid_argument _ -> true | () -> false))
+    [0; min_int; max_int; Sys.sigkill; Sys.sigstop];
+  let channel = Unix.open_process_in "printf shell; exit 6" in
+  assert (In_channel.input_all channel = "shell");
+  assert (Unix.close_process_in channel = Unix.WEXITED 6);
+  print_endline "ARC Unix Sys.signal: PASS"
+
 let test_signal_events () =
   let module Signals = Unix.Signal_events in
   assert (install_term_handler ());
@@ -513,6 +550,7 @@ let () =
   print_endline "ARC Unix process channels and local clock: PASS";
   test_local_calendar ();
   print_endline "ARC Unix local calendar normalization: PASS";
+  test_sys_signals ();
   test_signal_events ()
 ML
 system=$(uname -s)

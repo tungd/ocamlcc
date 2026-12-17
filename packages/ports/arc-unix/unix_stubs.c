@@ -778,36 +778,18 @@ value arc_unix_mktime(value timestamp)
     return boxed(0, pair(0, ocamlcc_alloc_float((double)seconds), calendar_value(&calendar)));
 }
 
-/* Indices are the negated Sys.sig* constants. Zero means unavailable. */
-static const int native_signals[] = {
-    0, SIGABRT, SIGALRM, SIGFPE, SIGHUP, SIGILL, SIGINT, SIGKILL,
-    SIGPIPE, SIGQUIT, SIGSEGV, SIGTERM, SIGUSR1, SIGUSR2, SIGCHLD,
-    SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU, SIGVTALRM, SIGPROF, SIGBUS,
-#ifdef SIGPOLL
-    SIGPOLL,
-#else
-    0,
-#endif
-    SIGSYS, SIGTRAP, SIGURG, SIGXCPU, SIGXFSZ, SIGIO, SIGWINCH
-};
+/* Share the runtime's Sys.signal mapping, including platform aliases. */
+extern value caml_sys_convert_signal_number(value);
+extern value caml_sys_rev_convert_signal_number(value);
 
-static int signal_to_native(int64_t signal)
+static int signal_to_native(int64_t signo)
 {
-    if (signal >= 0)
-        return signal <= INT_MAX ? (int)signal : -1;
-    if (-signal >= (int64_t)(sizeof native_signals / sizeof native_signals[0]))
-        return -1;
-    int native = native_signals[-signal];
-    return native != 0 ? native : -1;
+    return (int)(caml_sys_convert_signal_number(integer(signo)) >> 1);
 }
 
-static int signal_from_native(int signal)
+static int signal_from_native(int signo)
 {
-    for (size_t i = 1; i < sizeof native_signals / sizeof native_signals[0]; i++) {
-        if (native_signals[i] == signal)
-            return -(int)i;
-    }
-    return signal;
+    return (int)(caml_sys_rev_convert_signal_number(integer(signo)) >> 1);
 }
 
 value arc_unix_signal_number(value signal)

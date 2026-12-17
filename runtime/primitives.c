@@ -1434,11 +1434,16 @@ int64_t caml_atomic_make_contended(int64_t v)
 
 /* ---- Sys / Env / FS / Runtime (constants/backtraces/Callback in CamlinternalSys) ---- */
 
+#include "signals.inc"
+
 static int    g_argc = 0;
 static char **g_argv = NULL;
 
 void ocamlcc_set_argv(int argc, char **argv)
 {
+#ifndef OCAMLCC_FREESTANDING
+    pthread_once(&initial_thread_once, record_initial_thread);
+#endif
     g_argc = argc;
     g_argv = argv;
 #ifndef OCAMLCC_FREESTANDING
@@ -1740,14 +1745,6 @@ int64_t caml_ml_condition_broadcast(int64_t c_val)
 
 static _Thread_local int64_t tls_thread_block;
 static _Atomic int32_t next_thread_id = 1; /* 0 marks the initial thread */
-static pthread_t initial_thread;
-static pthread_once_t initial_thread_once = PTHREAD_ONCE_INIT;
-
-static void record_initial_thread(void)
-{
-    initial_thread = pthread_self();
-}
-
 void ocamlcc_c_thread_free(void *p)
 {
     free(p);

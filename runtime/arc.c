@@ -974,6 +974,8 @@ int64_t ocamlcc_finalizers_due(void)
 {
     /* Pending registrations stay counted through dispatch. An empty
        registry can skip both the dispatch state and allocation budget. */
+    if (atomic_load_explicit(&ocamlcc_pending_signals, memory_order_acquire))
+        return tag_int(1);
     if (!has_finalizers())
         return 1;
     enum DispatchState state = atomic_load_explicit(&finalizer_dispatch, memory_order_relaxed);
@@ -1053,6 +1055,14 @@ int64_t caml_gc_major(int64_t ignored)
 
 int64_t ocamlcc_poll_finalizers(void)
 {
+    if (atomic_load_explicit(&ocamlcc_pending_signals, memory_order_acquire) &&
+        ocamlcc_get_exn() == 0) {
+        ocamlcc_dispatch_signals();
+        if (ocamlcc_get_exn() != 0) {
+            atomic_store_explicit(&ocamlcc_automatic_finalizer_raised, 1, memory_order_relaxed);
+            return 1;
+        }
+    }
     return run_finalizers(1);
 }
 

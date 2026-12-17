@@ -90,7 +90,7 @@ let table =
      "caml_ephe_get_data_copy"; "caml_ephe_unset_data"; "caml_ephe_check_data"; "caml_gc_stat";
      "caml_gc_quick_stat"; "caml_ml_gc_ramp_up"];
   add ~raises:true 2
-    ["ocamlcc_weak_get"; "ocamlcc_weak_get_copy"; "ocamlcc_weak_check"; "caml_sys_rename";
+    ["caml_install_signal_handler"; "ocamlcc_weak_get"; "ocamlcc_weak_get_copy"; "ocamlcc_weak_check"; "caml_sys_rename";
      "caml_sys_mkdir"; "caml_ml_condition_wait"; "caml_ba_get_generic"; "caml_ba_get_1";
      "caml_ba_change_layout"; "caml_ba_slice"; "caml_ba_blit"; "caml_ba_fill"; "caml_ba_reshape";
      "caml_obj_block"; "caml_floatarray_get"; "caml_ephe_get_key"; "caml_ephe_get_key_copy";
@@ -111,7 +111,8 @@ let table =
 
   add ~immediate:true 0 ["ocamlcc_finalizers_due"];
   add ~immediate:true 1
-    ["ocamlcc_fiber_is_done"; "ocamlcc_fiber_is_main"; "ocamlcc_fiber_sched_set";
+    ["caml_sys_convert_signal_number"; "caml_sys_rev_convert_signal_number";
+     "ocamlcc_fiber_is_done"; "ocamlcc_fiber_is_main"; "ocamlcc_fiber_sched_set";
      "ocamlcc_monotonic_ns"; "ocamlcc_set_at_exit_fn"; "ocamlcc_caml_install_lookup";
      "ocamlcc_lexing_install_engine"; "ocamlcc_raw_fd_isatty"; "ocamlcc_stdio_flush";
      "ocamlcc_ptr_id"; "ocamlcc_marshal_kind"; "caml_obj_tag"; "ocamlcc_sys_is_win32";

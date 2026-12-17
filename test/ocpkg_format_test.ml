@@ -111,17 +111,22 @@ let () =
     let packages = require (parse_snapshot catalog) in
     let names = List.map (fun package -> Package_name.to_string package.package.name) packages in
     assert (names = ["alcotest"; "alcotest-engine"; "alcotest-stdlib-ext"; "alcotest-stubs"; "angstrom";
-                     "arc-threads"; "arc-unix"; "astring"; "backoff"; "base64"; "bigstringaf"; "bos";
-                     "bytesrw"; "cmarkit"; "cmdliner"; "compiler-libs-parse"; "compiler-libs-parsetree";
-                     "compiler-libs-platform"; "console"; "console-input"; "console-text"; "console-width";
-                     "crunch"; "crunch-unix"; "cstruct"; "curl"; "digestif"; "dispatch"; "domain-local-await";
-                     "domainslib"; "encore"; "eqaf"; "fmt"; "fpath"; "jsonm"; "jsont"; "logs"; "matrix";
-                     "mirage-crypto"; "mirage-crypto-ec"; "mirage-crypto-rng"; "mirage-crypto-rng-unix";
-                     "mosaic_ui"; "multicore-magic"; "nghttp2"; "ocaml-compiler-libs-common";
-                     "ocaml-compiler-libs-shadow"; "optint"; "ppx_derivers"; "ppx_deriving_jsont"; "ppxlib";
-                     "ppxlib-ast"; "ppxlib-astlib"; "ppxlib-metaquot"; "ppxlib-metaquot-lifters";
-                     "ppxlib-print-diff"; "ppxlib-stdppx"; "ppxlib-traverse-builtins"; "ptime"; "re";
-                     "rresult"; "saturn"; "sexplib0"; "sqlite3"; "stdlib-shims"; "str"; "stringext";
-                     "thread-table"; "toffee"; "tree_sitter"; "tree_sitter_json"; "tyxml"; "uri"; "uucp";
-                     "uuseg"; "uutf"; "webs"; "yaml"; "zipc"])
+                     "arc-lwt-unix"; "arc-threads"; "arc-unix"; "astring"; "backoff"; "base64";
+                     "bigstringaf"; "bisect-common"; "bisect-report"; "bisect-runtime"; "bisect_ppx";
+                     "bos"; "bytesrw"; "cdp"; "cmarkit"; "cmdliner"; "compiler-libs-parse";
+                     "compiler-libs-parsetree"; "compiler-libs-platform"; "console"; "console-input";
+                     "console-text"; "console-width"; "crunch"; "crunch-unix"; "cstruct"; "curl";
+                     "digestif"; "dispatch"; "domain-local-await"; "domainslib"; "encore"; "eqaf";
+                     "fmt"; "fpath"; "jsonkit"; "jsonkit-jsonschema"; "jsonkit-ppx"; "jsonm"; "jsont";
+                     "logs"; "lwt"; "matrix"; "mirage-crypto"; "mirage-crypto-ec"; "mirage-crypto-rng";
+                     "mirage-crypto-rng-unix"; "mosaic_ui"; "multicore-magic"; "nghttp2";
+                     "ocaml-compiler-libs-common"; "ocaml-compiler-libs-shadow"; "optint";
+                     "ppx_derivers"; "ppx_deriving"; "ppx_deriving-runtime"; "ppx_deriving_jsont";
+                     "ppxlib"; "ppxlib-ast"; "ppxlib-astlib"; "ppxlib-metaquot";
+                     "ppxlib-metaquot-lifters"; "ppxlib-print-diff"; "ppxlib-stdppx";
+                     "ppxlib-traverse-builtins"; "ptime"; "re"; "rresult"; "saturn"; "sexplib0";
+                     "sqlite3"; "stdlib-shims"; "str"; "stringext"; "testcontainers";
+                     "testcontainers-postgres"; "thread-table"; "toffee"; "tree_sitter";
+                     "tree_sitter_json"; "tyxml"; "uri"; "uucp"; "uuseg"; "uutf"; "webs";
+                     "webs-http2"; "yaml"; "yojson"; "zipc"])
   end

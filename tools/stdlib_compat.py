@@ -285,7 +285,6 @@ _EXTERNAL_OVERRIDES: dict[str, dict[tuple[str, str], str | Signature]] = {
         **system_aliases([(name, name, name) for name in ("runtime_variant", "runtime_parameters")]),
         **system_aliases([(name, name, name) for name in ("enable_runtime_warnings", "runtime_warnings_enabled")],
                          prefix="caml_ml_"),
-        ("signal", "caml_install_signal_handler"): 'let signal _sig _beh = Signal_default',
     },
     "marshal.mli": {
         ("to_bytes", "caml_output_value_to_bytes"): Signature.KEEP,

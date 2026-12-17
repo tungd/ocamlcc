@@ -86,8 +86,8 @@ let get_proc_self_exe () : string option = None
 let io_buffer_size () = 65536
 let runtime_variant () = ""
 let runtime_parameters () = ""
-let convert_signal_number (s : int) = s
-let rev_convert_signal_number (s : int) = s
+external convert_signal_number : int -> int = "caml_sys_convert_signal_number"
+external rev_convert_signal_number : int -> int = "caml_sys_rev_convert_signal_number"
 let enable_runtime_warnings (b : bool) = warnings_enabled.contents <- b
 let runtime_warnings_enabled () = warnings_enabled.contents
 

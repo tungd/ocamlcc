@@ -680,6 +680,9 @@ let open_process_args_in program argv =
     started setup (Input channel) pid;
     channel)
 
+let open_process_in command =
+  open_process_args_in "/bin/sh" [| "sh"; "-c"; command |]
+
 let open_process_args_full program argv environment =
   let open Process_channels in
   with_setup (fun setup ->
