@@ -46,6 +46,8 @@ val read : file_descr -> bytes -> int -> int -> int
 val write : file_descr -> bytes -> int -> int -> int
 val single_write : file_descr -> bytes -> int -> int -> int
 val gettimeofday : unit -> float
+(*@ r = gettimeofday u
+    needs {clock} *)
 val time : unit -> float
 val gethostname : unit -> string
 

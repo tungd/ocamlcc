@@ -51,7 +51,12 @@ let collect workspace opts =
     List.iter (fun (spec, value_work) ->
       value_work := Some (try Ok (Proof_lower.lower opts.bits spec impl)
         with IR.Unsupported (loc, reason) -> Error (loc, reason))) (Hashtbl.find_all specs modname) in
-  let* () = Workspace.inspect workspace ~interface ~implementation () in
+  let on_contracts store =
+    List.iter (fun (canonical, display, summary) ->
+      Capability_analysis.add_import caps ~canonical ~display summary)
+      (Library_contracts.capability_imports store)
+  in
+  let* () = Workspace.inspect workspace ~on_contracts ~interface ~implementation () in
   if !work = [] then Error "no matching interface contracts"
   else Ok (List.rev !work, Capability_analysis.solve caps)
 

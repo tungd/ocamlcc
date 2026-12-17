@@ -76,9 +76,17 @@ let index ?source_root ~holes ~tests ~review workspace =
     Semantic_index.implementation index ~modname:("test:" ^ name ^ "." ^ modname)
       unit.structure []
   in
+  let on_contracts =
+    if review then
+      Some (fun store ->
+        List.iter (fun (canonical, display, summary) ->
+          Capability_analysis.add_import caps ~canonical ~display summary)
+          (Library_contracts.capability_imports store))
+    else None
+  in
   let on_test = if tests then Some on_test else None in
   let+ () = Misc.protect_refs [Misc.R (Clflags.keep_docs, true)] (fun () ->
-    Workspace.inspect workspace ?source_root ?on_test ~rewrite
+    Workspace.inspect workspace ?source_root ?on_contracts ?on_test ~rewrite
       ~interface ~implementation ()) in
   if review then begin
     let solved = Capability_analysis.solve caps in

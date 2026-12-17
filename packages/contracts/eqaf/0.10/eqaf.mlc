@@ -1,0 +1,3 @@
+val bool_of_int : int -> bool
+(*@ r = bool_of_int n
+    ensures r = (n <> 0) *)

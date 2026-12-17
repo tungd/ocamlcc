@@ -1250,14 +1250,71 @@ let inspection_sources (workspace : Pkg_project.t) = function
         Ok {Pkg_project.root; manifest = {manifest with c_sources = []; link_objects = [];
           c_port = C_port.empty}}
 
-let inspect workspace ?source_root ?on_test ?(rewrite = Fun.id) ?(interface = fun ~modname:_ _ -> ())
+let load_workspace_contracts tools ~vendor ~rewriters packs =
+  let sources_by_name =
+    List.fold_left (fun found pack ->
+      Packages.add (dep_name pack.source) pack.source found)
+      Packages.empty packs
+  in
+  let dependencies = dep_dependencies sources_by_name in
+  let step acc pack =
+    let* acc = acc in
+    let name = dep_name pack.source in
+    let package = Package_name.to_string name in
+    let needed = select_packs ~dependencies packs (dependencies pack.source) in
+    let dep_scope = package_scope needed in
+    let wrapping = dep_wrapping pack.source in
+    let exports = dep_exports pack.source in
+    let rewriter = Packages.find_opt name rewriters in
+    match pack.source with
+    | Path_pkg pkg ->
+        let* pairs, _ = collect_manifest_inputs ~root:pkg.path_root pkg.path_manifest in
+        let sources = module_sources (List.map snd pairs) in
+        let+ store = Library_contracts.load_package ~tools ~scope:dep_scope
+          ~wrapping ~exports ?rewriter ~imports:acc ~package ~version:"path"
+          ~cmi_dir:pack.directory ~sources ()
+        in
+        Library_contracts.merge acc store
+    | Vendored recipe ->
+        let src_root = Pkg_vendor.path_for vendor recipe in
+        let pack_dir, pack_digest = match recipe.contract_pack with
+          | Some cp -> Some (Pkg_vendor.contract_pack_path vendor recipe), Some (Sha256.to_hex cp.digest)
+          | None -> None, None
+        in
+        with_temp_dir "ocpkg-dep-src-" (fun staging ->
+          let staged_files =
+            List.filter_map (fun item ->
+              let unit_name = Comp_input.name item in
+              if has_ocaml_suffix unit_name then
+                let src = Rel_path.resolve ~root:src_root (Comp_input.source item) in
+                let dst = Filename.concat staging unit_name in
+                clone_file ~src ~dst;
+                Some dst
+              else None) recipe.files
+          in
+          let+ store = Library_contracts.load_package ~tools ~scope:dep_scope
+            ~wrapping ~exports ?rewriter ~imports:acc ~package ~version:recipe.package.version
+            ?pack_digest ?pack_dir ~cmi_dir:pack.directory ~sources:staged_files ()
+          in
+          Library_contracts.merge acc store)
+  in
+  List.fold_left step (Ok Library_contracts.empty) packs
+
+let inspect workspace ?source_root ?on_contracts ?on_test ?(rewrite = Fun.id) ?(interface = fun ~modname:_ _ -> ())
     ?(implementation = fun ~modname:_ _ -> ()) () =
   protect (fun () ->
     Pkg_project.with_dependencies workspace (fun workspace ->
       let options = {defaults with jobs = 1; progress = false} in
       with_verified_toolchain ~held:false workspace options ~target:"host" (fun tools lock ->
-        let* {packs; rewriter; _} =
+        let* {packs; rewriter; rewriters; _} =
           prepare_workspace_dependencies tools ~held:false ~apply_root:true workspace lock in
+        let* () = match on_contracts with
+          | None -> Ok ()
+          | Some visit ->
+              let+ store = load_workspace_contracts tools ~vendor:(Pkg_project.vendor_dir workspace)
+                ~rewriters packs in
+              visit store
+        in
         let* workspace = inspection_sources workspace source_root in
         let* sources, _, _ = resolve_root_inputs workspace None in
         let manifest = workspace.manifest in
