@@ -30,3 +30,19 @@ val ensure :
 val ensure_file :
   ?hasher:hasher -> store:string -> key:Sha256.t -> string ->
   (string -> (unit, string) result) -> (string, string) result
+
+type lease
+
+val acquire_lease : store:string -> key:Sha256.t -> lease
+(** Hold an advisory OS-level reader lock for [key] under [store/.leases]. *)
+
+val release_lease : lease -> unit
+
+val is_leased : store:string -> key_hex:string -> bool
+(** True if another live process currently holds a reader lease for [key_hex]. *)
+
+val last_used : string -> float
+(** Return the entry's last-used modification timestamp, falling back to its seal. *)
+
+val try_evict : store:string -> key_hex:string -> [ `Removed | `Leased | `Missing ]
+(** Atomically remove [store/key_hex] unless missing or held by a live reader lease. *)

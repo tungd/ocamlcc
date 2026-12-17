@@ -33,7 +33,36 @@ let () =
       Error "simulated compiler failure"
     in
     assert (Result.is_error (Build_cache.ensure ~store:cache ~key:broken interrupted));
-    assert (not (Build_cache.ensure ~store:cache ~key:broken build |> require).hit))
+    assert (not (Build_cache.ensure ~store:cache ~key:broken build |> require).hit);
+    let leased_key = Build_cache.key ["lease", "1"] in
+    ignore (Build_cache.ensure ~store:cache ~key:leased_key build |> require);
+    let hex = Sha256.to_hex leased_key in
+    let ready_r, ready_w = Unix.pipe ~cloexec:true () in
+    let done_r, done_w = Unix.pipe ~cloexec:true () in
+    flush_all ();
+    match Unix.fork () with
+    | 0 ->
+        Unix.close ready_r;
+        Unix.close done_w;
+        let _lease = Build_cache.acquire_lease ~store:cache ~key:leased_key in
+        ignore (Unix.write ready_w (Bytes.of_string "1") 0 1);
+        Unix.close ready_w;
+        let buf = Bytes.create 1 in
+        (try ignore (Unix.read done_r buf 0 1) with _ -> ());
+        Unix._exit 0
+    | pid ->
+        Unix.close ready_w;
+        Unix.close done_r;
+        let buf = Bytes.create 1 in
+        assert (Unix.read ready_r buf 0 1 = 1);
+        Unix.close ready_r;
+        assert (Build_cache.is_leased ~store:cache ~key_hex:hex);
+        assert (Build_cache.try_evict ~store:cache ~key_hex:hex = `Leased);
+        Unix.close done_w;
+        ignore (Unix.waitpid [] pid);
+        assert (not (Build_cache.is_leased ~store:cache ~key_hex:hex));
+        assert (Build_cache.try_evict ~store:cache ~key_hex:hex = `Removed);
+        assert (Build_cache.try_evict ~store:cache ~key_hex:hex = `Missing))
 
 let () =
   let root = Filename.temp_dir "ocpkg-stat-" "" in

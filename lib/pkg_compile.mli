@@ -5,7 +5,8 @@ val compile :
   exports:string list -> ?cache:string -> ?cflags:string list ->
   ?rewriter:Rewriter.t -> ?source_path:(string -> string) ->
   ?contracts:bool -> ?unit_renames:(string * string) list ->
-  ?held:bool -> ?stage_objects:bool -> ?on_event:(int -> event -> unit) ->
+  ?held:bool -> ?stage_objects:bool -> ?leases:Build_cache.lease list ref ->
+  ?on_event:(int -> event -> unit) ->
   sources:string list -> c_sources:string list ->
   directory:string -> unit -> (output, string) result
 

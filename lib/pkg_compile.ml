@@ -244,7 +244,7 @@ end
 
 let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
     ?rewriter ?(source_path = Fun.id) ?(contracts = false) ?(unit_renames = []) ?(held = false)
-    ?(stage_objects = false) ?on_event ~sources ~c_sources ~directory () =
+    ?(stage_objects = false) ?leases ?on_event ~sources ~c_sources ~directory () =
   let* { Plan.layout; effective_name; parsed; dag_groups; prelude_steps; ending_steps;
          all_ocaml_steps; implementation_interfaces; include_dirs; output_dir } =
     prepare ~scope ~directory ~wrapping ~exports ~sources ~unit_renames ~source_path ~rewriter ~tools in
@@ -380,6 +380,7 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
     | Ocaml_group ([step], _) when Option.is_some cache -> (
         let store = Option.get cache in
         let* key = unit_key available step in
+        Option.iter (fun r -> r := Build_cache.acquire_lease ~store ~key :: !r) leases;
         match Build_cache.peek ~hasher:(Digest_index.hasher tools.index) ~store ~key () with
         | Some entry ->
             let out = unit_output step entry.directory ~hit:true in

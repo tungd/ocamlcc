@@ -299,7 +299,7 @@ let select_packs ~dependencies packs roots =
   let needed = Reachable_packages.collect ~expand roots in
   List.filter (fun pack -> Package_names.mem (dep_name pack.source) needed) packs
 
-let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter source =
+let prepare_package_task tools ~vendor ~held ?leases ~prior ~dependencies ~rewriter source =
   let selected = select_packs ~dependencies prior (dependencies source) in
   let scope = package_scope selected in
   let port = dep_c_port source in
@@ -331,6 +331,7 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
         Ok (key, link_objects, fun () -> Ok files)
   in
   let store = Filename.concat tools.cache "pkg" in
+  Option.iter (fun r -> r := Build_cache.acquire_lease ~store ~key :: !r) leases;
   let finish_pack ~hit ~compiled ~elapsed directory =
     let units = read_file (Filename.concat directory "units") |> String.split_on_char '\n'
                 |> List.filter (fun unit -> unit <> "") in
@@ -381,7 +382,7 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
             let stage_objects = match source with Path_pkg _ -> true | Vendored _ -> false in
             let* output =
               Pkg_compile.compile ~tools ~scope ~wrapping:(dep_wrapping source) ~exports:(dep_exports source)
-                ?cache ?rewriter ~source_path ~cflags:extra_cflags ~held ~stage_objects
+                ?cache ?rewriter ~source_path ~cflags:extra_cflags ~held ~stage_objects ?leases
                 ~on_event:(fun total ev -> report (Pkg_unit (total, ev)))
                 ~sources ~c_sources ~directory ()
             in
@@ -398,7 +399,7 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
         let elapsed = Unix.gettimeofday () -. started in
         finish_pack ~hit:entry.hit ~compiled:!compiled_count ~elapsed entry.directory))
 
-let prepare_dependencies tools ~vendor ~held ~dependencies ~rewriters sources =
+let prepare_dependencies tools ~vendor ~held ?leases ~dependencies ~rewriters sources =
   let sources = Array.of_list sources in
   let n = Array.length sources in
   if n = 0 then Ok []
@@ -446,7 +447,7 @@ let prepare_dependencies tools ~vendor ~held ~dependencies ~rewriters sources =
       in
       let source = sources.(i) in
       let rewriter = Packages.find_opt (dep_name source) rewriters in
-      prepare_package_task tools ~vendor ~held:child_held ~prior ~dependencies ~rewriter source
+      prepare_package_task tools ~vendor ~held:child_held ?leases ~prior ~dependencies ~rewriter source
     in
     let res =
       Pkg_parallel.run_dag ~pool:tools.pool ~held ~index:tools.index
@@ -513,9 +514,10 @@ let output_name tools kind name =
       in
       "lib" ^ name ^ ext
 
-let entry_point tools store modules =
+let entry_point tools ?leases store modules =
   let key = Build_cache.key (["toolchain", Sha256.to_hex tools.Pkg_toolchain.fingerprint; "entry", "1"]
       @ List.map (fun name -> "module", name) modules) in
+  Option.iter (fun r -> r := Build_cache.acquire_lease ~store ~key :: !r) leases;
   Build_cache.ensure_file ~hasher:(Digest_index.hasher tools.Pkg_toolchain.index) ~store ~key "entry.o" (fun obj ->
     let ssa = Filename.remove_extension obj ^ ".ssa" in
     let entry = Codegen.entry_point modules in
@@ -667,7 +669,7 @@ let link tools ~workspace ~work_dir ~kind ~output ~user_objects ~internal_object
       output)
   end
 
-let app_shims tools ~held ~parsed scope (workspace : Pkg_project.t) options ~sources ~cache ~output ~compiled_dir =
+let app_shims tools ~held ?leases ~parsed scope (workspace : Pkg_project.t) options ~sources ~cache ~output ~compiled_dir =
   let files =
     match workspace.manifest.public_mli, options.emit_header with
     | [], Some _ -> List.filter (fun path -> Filename.check_suffix path ".mli") sources
@@ -686,6 +688,7 @@ let app_shims tools ~held ~parsed scope (workspace : Pkg_project.t) options ~sou
       let dependencies = Build_cache.digest_fields "dependency" scope.package_keys in
       let key = Build_cache.key (["toolchain", Sha256.to_hex tools.fingerprint; "bindings", "1"; "header", header]
           @ dependencies @ digests @ List.concat_map (Ppx.Prepared.cache_fields parsed) files) in
+      Option.iter (fun r -> r := Build_cache.acquire_lease ~store:cache ~key :: !r) leases;
       let* entry = Build_cache.ensure ~hasher:(Digest_index.hasher tools.Pkg_toolchain.index) ~store:cache ~key (fun directory ->
         let headers = Filename.concat directory "headers" in
         let* generated = C_bindgen.generate_headers ~parsed ~include_dirs ~nopervasives:false ~nostdlib:true
@@ -722,7 +725,7 @@ type workspace_dependencies = {
   path_packages : Pkg_project.path_package list;
 }
 
-let prepare_workspace_dependencies (tools : Pkg_toolchain.t) ~held ~apply_root workspace (lock : lock) =
+let prepare_workspace_dependencies (tools : Pkg_toolchain.t) ~held ?leases ~apply_root workspace (lock : lock) =
   let vendor = Pkg_project.vendor_dir workspace in
   let* path_packages = Pkg_project.resolve_paths workspace in
   let all = List.map (fun recipe -> Vendored recipe) lock.packages
@@ -746,7 +749,7 @@ let prepare_workspace_dependencies (tools : Pkg_toolchain.t) ~held ~apply_root w
     prepare_rewriters ~vendor ~held ~host ~sources ~dependencies in
   let* rewriter = if apply_root then select_rewriter workspace.manifest.ppx else Ok None in
   let* rewriters = rewriters_for_packages target_closure in
-  let+ packs = prepare_dependencies tools ~vendor ~held ~dependencies ~rewriters target_closure in
+  let+ packs = prepare_dependencies tools ~vendor ~held ?leases ~dependencies ~rewriters target_closure in
   { packs; rewriter; rewriters; driver_paths = driver_paths (); path_packages }
 
 let with_workers ?pool ?progress (options : options) run =
@@ -782,12 +785,14 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
   if (kind = Ppx || workspace.manifest.kind = Ppx) && Option.is_none selected_test then
     Error "build a PPX package through a consumer's ppx directive"
   else
+  let leases = ref [] in
+  Fun.protect ~finally:(fun () -> List.iter Build_cache.release_lease !leases) (fun () ->
   with_verified_toolchain ?pool ?progress ~held workspace options ~target (fun tools lock ->
   let port = workspace.manifest.c_port in
   let* native = Pkg_c_port.resolve ?sysroot:tools.sysroot ~target:tools.target
       ~package:(Package_name.to_string workspace.manifest.project) port in
   let* { packs; rewriter; driver_paths; path_packages } =
-    prepare_workspace_dependencies tools ~held ~apply_root:true workspace lock in
+    prepare_workspace_dependencies tools ~held ~leases ~apply_root:true workspace lock in
   let catalog_exe =
     if workspace.manifest.source_dirs = [] && workspace.manifest.source_files = [] &&
        workspace.manifest.entry = None
@@ -881,7 +886,7 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
         let res =
           Pkg_compile.compile ~tools:{tools with cflags = native.cflags} ~scope ~wrapping ~exports
             ~cache ~cflags ~source_path ~unit_renames ~contracts:options.contracts
-            ?rewriter ~held ~on_event ~sources ~c_sources ~directory:compiled_dir ()
+            ?rewriter ~held ~leases ~on_event ~sources ~c_sources ~directory:compiled_dir ()
         in
         Option.iter (fun s ->
           let elapsed = Pkg_progress.format_duration (Unix.gettimeofday () -. app_started) in
@@ -908,10 +913,10 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
       write_if_changed (Filename.concat root "cache/unit-manifest.json") (manifest_json ^ "\n");
       if tools.verbose then
         Printf.eprintf "%d fresh units, %d cached units\n%!" app.compiled app.hits;
-      let* shims = app_shims tools ~held ~parsed:app.parsed scope workspace options ~sources ~cache ~output ~compiled_dir in
+      let* shims = app_shims tools ~held ~leases ~parsed:app.parsed scope workspace options ~sources ~cache ~output ~compiled_dir in
       let modules = List.concat_map (fun pack -> pack.units) packs @ app.units in
       let* entry = match kind with
-        | Exe -> let+ obj = entry_point tools cache modules in [obj]
+        | Exe -> let+ obj = entry_point tools ~leases cache modules in [obj]
         | _ -> Ok []
       in
       let archives =
@@ -968,7 +973,7 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
           Printf.sprintf "%s: %s\n" (escape built) (String.concat " " (List.map escape unique_deps))
         in
         write_if_changed dep_path content) options.depfile;
-      built))
+      built)))
 
 let protect f =
   io_result (fun () ->

@@ -9,6 +9,7 @@ let usage = {|Usage: ocpkg <command>
   upgrade [name ...]      Adopt catalog recipes for selected dependencies
   clean [--global]       Clear workspace or shared cache artifacts
   disk [--json]           Report workspace and shared cache disk usage
+  prune [options]         Safely remove old or corrupt cache entries
   version                 Show the tool version
   vendor [--offline]      Freeze and verify the workspace vendor tree
   tidy                    Canonicalize requirements and update the lock
@@ -190,6 +191,10 @@ let run = function
       clean cache ["pkg"; "path-unit"; "unit"; "proof"; "ppx"; "ppx-entry"; "ppx-ast"; "stdlib"; "runtime"; "stat-index"; "archives"; "occ-unit"; "occ-obj"; "occ-c"]
   | (["disk"] | ["disk"; "--json"]) as args ->
       let+ output = Pkg_disk.run ~json:(List.mem "--json" args) () in
+      print_string output;
+      if not (String.ends_with ~suffix:"\n" output) then print_newline ()
+  | "prune" :: args ->
+      let+ output = Pkg_prune.run args in
       print_string output;
       if not (String.ends_with ~suffix:"\n" output) then print_newline ()
   | ["version"] | ["--version"] -> print_endline ("ocpkg " ^ Ocpkg_version.value); Ok ()
