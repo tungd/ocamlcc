@@ -705,7 +705,7 @@ let emit_arc_if_heap b operation value =
   | Int n when n = 0L || Int64.logand n 1L = 1L -> ()
   | _ ->
       let guarded = not (is_known_heap b value) in
-      if b.inline_single_thread_rc && b.cur_fn.compact_arc then
+      if b.cur_fn.compact_arc then
         call ~tagged:guarded
       else if not guarded && not b.inline_single_thread_rc then call ~tagged:false
       else begin

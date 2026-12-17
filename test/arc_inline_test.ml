@@ -77,7 +77,12 @@ let () =
   check "int_store" "storel " true;
   check "no_item" "%oldf" true;
   List.iter (fun name -> check name "arc_release_val" false)
-    ["int_store"; "no_item"; "set_pointer"; "set_int"];
+    ["int_store"; "no_item"];
+  (* Array arguments need compact drops when the entry poll raises. *)
+  List.iter (fun name ->
+    check name "arc_release_val" true;
+    check name "call extern $arc_release(" true)
+    ["set_int"; "set_pointer"];
   List.iter (fun name ->
     check name "arc_retain_val" false;
     check name "call extern $arc_retain(" true)
@@ -190,7 +195,7 @@ let () =
   if contains single "call extern $ocamlcc_get_exn(" then
     failwith "single-thread exception check still calls the runtime"
 
-let () =
+let check_cold_cleanup inline_single_thread_rc =
   let source = {|
     external risky : int -> int = "probe_risky"
     external keep : string -> int = "probe_keep" [@@noalloc]
@@ -202,7 +207,7 @@ let () =
   let il =
     match Pipeline.compile_source
       { (Pipeline.Request.create ~filename:"arc_cold.ml" ~modname:"Arc_cold") with
-        nopervasives = true; nostdlib = true; inline_single_thread_rc = true } source with
+        nopervasives = true; nostdlib = true; inline_single_thread_rc } source with
     | Ok { Pipeline.Output.ssa = il; _ } -> il
     | Error error -> failwith error
   in
@@ -219,14 +224,17 @@ let () =
     let cleanup = String.sub il error (success - error) in
     if not (contains cleanup "call extern $arc_release_val(") then
       failwith (fn ^ ": missing compact release in exception cleanup");
-    if contains cleanup "%rc_count." then
+    let guard = if inline_single_thread_rc then "%rc_count." else "%rc_is_heap." in
+    if contains cleanup guard then
       failwith (fn ^ ": inlined reference counts in exception cleanup");
     let normal = String.sub il success (find "\n}" success - success) in
-    if not (contains normal "%rc_count.") then
+    if not (contains normal guard) then
       failwith (fn ^ ": lost inline reference counts on the normal path")
   in
   check "call" "exn_err" "exn_ok";
   check "branch" "then" "else"
+
+let () = List.iter check_cold_cleanup [false; true]
 
 let () =
   let source = {|

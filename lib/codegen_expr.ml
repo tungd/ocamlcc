@@ -971,7 +971,7 @@ and[@inline never] compile_releases hooks b tail cleanup =
     | rest -> rest
   in
   let body =
-    if (inline_rc b) && not (compact_arc b) && ends_in_raise cleanup
+    if not (compact_arc b) && ends_in_raise cleanup
     then with_compact_arc b (fun () -> emit_releases cleanup)
     else emit_releases cleanup
   in
