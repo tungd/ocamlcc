@@ -252,13 +252,24 @@ type prepared_pack = {
   elapsed : float;
 }
 
+let short_path ~root path =
+  let strip prefix path =
+    let prefix = if String.ends_with ~suffix:Filename.dir_sep prefix then prefix else prefix ^ Filename.dir_sep in
+    if String.starts_with ~prefix path then
+      Some (String.sub path (String.length prefix) (String.length path - String.length prefix))
+    else None
+  in
+  match strip root path with
+  | Some rel -> rel
+  | None -> Option.value ~default:path (strip (realpath_or_self root) path)
+
 let path_pkg_fingerprint_key ~tools ~scope ~rewriter ~c_port_fields
     (pkg : Pkg_project.path_package) files link_objects =
   let m = pkg.path_manifest in
   let hasher = Digest_index.file tools.Pkg_toolchain.index in
   let* file_fields = Result_list.map (fun (rel_name, disk_path) ->
     let+ d = hasher disk_path in
-    ["source_path", disk_path; "file:" ^ rel_name, Sha256.to_hex d]) files in
+    ["source_path", rel_name; "file:" ^ rel_name, Sha256.to_hex d]) files in
   let* obj_fields = Result_list.map (fun obj ->
     let+ d = hasher obj in "link_object", Sha256.to_hex d) link_objects in
   let fields =
@@ -348,8 +359,9 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
                 target, disk_source) staged_pairs in
             let source_path path =
               match List.assoc_opt path files, source with
-              | Some original, _ -> original
-              | None, Path_pkg pkg -> Filename.concat pkg.path_root ("aliases/" ^ Filename.basename path)
+              | Some original, Path_pkg pkg -> short_path ~root:pkg.path_root original
+              | Some original, Vendored _ -> original
+              | None, Path_pkg pkg -> "aliases/" ^ Filename.basename path
               | None, Vendored _ -> path
             in
             let files = List.map fst files in
@@ -702,12 +714,6 @@ let app_shims tools ~held ~parsed scope (workspace : Pkg_project.t) options ~sou
         Ok (files_with_extensions entry.directory [".o"])
       end
 
-let short_path ~root path =
-  let prefix = if String.ends_with ~suffix:Filename.dir_sep root then root else root ^ Filename.dir_sep in
-  if String.starts_with ~prefix path then
-    String.sub path (String.length prefix) (String.length path - String.length prefix)
-  else path
-
 type workspace_dependencies = {
   packs : pack list;
   rewriter : Pkg_compile.Rewriter.t option;
@@ -819,7 +825,8 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
     if sources = [] && catalog_exe = None then Error "no OCaml sources in the project"
     else
       let compiled_dir = Filename.concat work_dir "units" in
-      let cache = Filename.concat root "cache/unit" in
+      let cache = Filename.concat tools.cache "unit" in
+      let source_path = short_path ~root:workspace.root in
       let scope = package_scope packs in
       let app_scope = ref None in
       let app_done = ref 0 in
@@ -862,10 +869,18 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
           | _ -> []
       in
       let* app =
-        let cflags = Pkg_c_port.include_flags ~root:workspace.root port in
+        let debug_prefix_flags =
+          if not tools.debug_info then []
+          else
+            let real = realpath_or_self workspace.root in
+            if real <> workspace.root then
+              ["-fdebug-prefix-map=" ^ workspace.root ^ "=."; "-fdebug-prefix-map=" ^ real ^ "=."]
+            else ["-fdebug-prefix-map=" ^ workspace.root ^ "=."]
+        in
+        let cflags = Pkg_c_port.include_flags ~root:workspace.root port @ debug_prefix_flags in
         let res =
           Pkg_compile.compile ~tools:{tools with cflags = native.cflags} ~scope ~wrapping ~exports
-            ~cache ~cflags ~unit_renames ~contracts:options.contracts
+            ~cache ~cflags ~source_path ~unit_renames ~contracts:options.contracts
             ?rewriter ~held ~on_event ~sources ~c_sources ~directory:compiled_dir ()
         in
         Option.iter (fun s ->
@@ -877,6 +892,20 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
           Pkg_progress.end_scope ?summary s) !app_scope;
         res
       in
+      mkdir_p (Filename.concat root "cache");
+      let source_map =
+        List.sort_uniq String.compare (sources @ c_sources)
+        |> List.map (fun abs -> source_path abs, Tool_json.string abs)
+      in
+      let manifest_json =
+        Tool_json.object_ [
+          "worktree", Tool_json.string workspace.root;
+          "shared_unit_store", Tool_json.string cache;
+          "source_map", Tool_json.object_ source_map;
+          "objects", Tool_json.list Tool_json.string app.objects;
+        ]
+      in
+      write_if_changed (Filename.concat root "cache/unit-manifest.json") (manifest_json ^ "\n");
       if tools.verbose then
         Printf.eprintf "%d fresh units, %d cached units\n%!" app.compiled app.hits;
       let* shims = app_shims tools ~held ~parsed:app.parsed scope workspace options ~sources ~cache ~output ~compiled_dir in
@@ -965,10 +994,11 @@ let merlin (workspace : Pkg_project.t) =
              @ inputs @ Build_cache.digest_fields "dependency" scope.package_keys
              @ Option.fold ~none:[] ~some:Pkg_compile.Rewriter.cache_fields rewriter) in
           let cache = Filename.concat state "cache" in
+          let shared_units = Filename.concat tools.cache "unit" in
           let* entry = Build_cache.ensure ~hasher ~store:(Filename.concat cache "merlin") ~key
             (fun directory ->
               let+ _ = Pkg_compile.compile ~tools ~scope ~wrapping ~exports:manifest.exports
-                ~cache:(Filename.concat cache "unit") ?rewriter ~sources ~c_sources:[] ~directory () in
+                ~cache:shared_units ~source_path:(short_path ~root) ?rewriter ~sources ~c_sources:[] ~directory () in
               ()) in
           let own = match wrapping with
             | Flat -> [entry.directory], None

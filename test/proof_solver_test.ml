@@ -30,15 +30,35 @@ let () =
     assert (Result.is_error (run "echo unsat; exit 7"));
     assert (Result.is_error (run "echo unsat; echo malformed"));
     assert (require (run ~timeout_ms:50 "echo unsat; exec sleep 5") = (Unknown "solver timeout",false)));
-  match initial, Sys_util.find_in_path "z3" with
+  Sys_util.with_temp_dir "mock-proof-reuse-" (fun cache ->
+    Sys_util.with_temp_dir "worktrees-" (fun root ->
+      let exe = Filename.concat root "z3" in
+      Sys_util.write_file exe "#!/bin/sh\necho unsat\n";
+      Unix.chmod exe 0o700;
+      Unix.putenv "OCC_CACHE" cache;
+      Unix.putenv "OCC_Z3" exe;
+      let wt1 = Filename.concat root "wt1" in
+      let wt2 = Filename.concat root "wt2" in
+      Sys_util.mkdir_p wt1;
+      Sys_util.mkdir_p wt2;
+      let s1 = require (create ~root:wt1 ~timeout_ms:4000 ~export:None) in
+      let s2 = require (create ~root:wt2 ~timeout_ms:4000 ~export:None) in
+      assert (require (solve s1 ~name:"Range.safe" ~inputs:[] ~smt:safe) = (Proved, false));
+      assert (require (solve s2 ~name:"Range.safe" ~inputs:[] ~smt:safe) = (Proved, true));
+      assert (require (solve s2 ~name:"Range.safe" ~inputs:[] ~smt:("; altered\n" ^ safe)) = (Proved, false));
+      assert (Sys.file_exists (Filename.concat wt1 ".ocpkg/cache/proof/manifest.txt"));
+      assert (Sys.file_exists (Filename.concat wt2 ".ocpkg/cache/proof/manifest.txt"))));
+  (match initial, Sys_util.find_in_path "z3" with
   | Some z3, _ | None, Some z3 -> Unix.putenv "OCC_Z3" z3
-  | None, None -> print_endline "Skipping real Z3 examples (set OCC_Z3)"; exit 0
+  | None, None -> print_endline "Skipping real Z3 examples (set OCC_Z3)"; exit 0)
 
 let () =
-  Sys_util.with_temp_dir "proof solver-" (fun root ->
-    let solver = require (create ~root ~timeout_ms:4000 ~export:None) in
-    let solve = solve solver ~name:"Range.safe" ~inputs:["x","v0"] in
-    assert (require (solve ~smt:safe) = (Proved, false)))
+  Sys_util.with_temp_dir "proof-cache-isolated-" (fun cache ->
+    Unix.putenv "OCC_CACHE" cache;
+    Sys_util.with_temp_dir "proof solver-" (fun root ->
+      let solver = require (create ~root ~timeout_ms:4000 ~export:None) in
+      let solve = solve solver ~name:"Range.safe" ~inputs:["x","v0"] in
+      assert (require (solve ~smt:safe) = (Proved, false))))
 
 let unsafe = {|
 (set-logic QF_AUFBV)
@@ -59,6 +79,7 @@ let () =
 
 let () =
   Sys_util.with_temp_dir "solver-cache-" (fun root ->
+    Unix.putenv "OCC_CACHE" (Filename.concat root "cache");
     let solver = require (create ~root ~timeout_ms:4000 ~export:None) in
     let solve smt = require (solve solver ~name:"Range.safe" ~inputs:["x","v0"] ~smt) in
     assert (solve safe = (Proved,false));
@@ -69,6 +90,7 @@ let () =
 
 let () =
   Sys_util.with_temp_dir "proof export-" (fun root ->
+    Unix.putenv "OCC_CACHE" (Filename.concat root "cache");
     let dir = Filename.concat root "replay" in
     let solver = require (create ~root ~timeout_ms:4000 ~export:(Some dir)) in
     let name = "../../Range.safe" in

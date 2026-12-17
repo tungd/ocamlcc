@@ -187,7 +187,7 @@ let run = function
   | ["clean"] -> with_project (fun workspace -> clean (Filename.concat workspace.root ".ocpkg") ["bin"; "cache"])
   | ["clean"; "--global"] ->
       let* cache = Pkg_project.cache_dir () in
-      clean cache ["pkg"; "path-unit"; "ppx-ast"; "stdlib"; "runtime"; "stat-index"; "archives"; "occ-unit"; "occ-obj"; "occ-c"]
+      clean cache ["pkg"; "path-unit"; "unit"; "proof"; "ppx"; "ppx-entry"; "ppx-ast"; "stdlib"; "runtime"; "stat-index"; "archives"; "occ-unit"; "occ-obj"; "occ-c"]
   | (["disk"] | ["disk"; "--json"]) as args ->
       let+ output = Pkg_disk.run ~json:(List.mem "--json" args) () in
       print_string output;

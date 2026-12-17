@@ -5,6 +5,7 @@ type t = {
   solver : string;
   timeout_ms : int;
   cache : string;
+  manifest : string;
   fingerprint : string;
   export : string option;
 }
@@ -28,8 +29,9 @@ let create ~root ~timeout_ms ~export =
             let+ verifier_hash = Digest_index.file index verifier in
             solver_hash, verifier_hash) in
         let fingerprint = Sha256.to_hex solver_hash ^ Sha256.to_hex verifier_hash in
-        let cache = Filename.concat root ".ocpkg/cache/proof" in
-        {solver; timeout_ms; cache; fingerprint; export})
+        let shared = Filename.concat cache "proof" in
+        let manifest = Filename.concat root ".ocpkg/cache/proof/manifest.txt" in
+        {solver; timeout_ms; cache = shared; manifest; fingerprint; export})
 
 let rec retry f =
   match f () with
@@ -144,6 +146,19 @@ let export_script ~key ~name ~inputs ~script directory =
     Printf.bprintf header "; %s = %s\n" (String.escaped symbol) (String.escaped label)) inputs;
   Sys_util.write_if_changed (Filename.concat directory filename) (Buffer.contents header ^ script)
 
+let record_manifest manifest ~key ~name =
+  let entry = Printf.sprintf "%s %s" key name in
+  let existing =
+    if Sys.file_exists manifest then
+      Sys_util.read_file manifest |> String.split_on_char '\n' |> List.filter (fun s -> s <> "")
+    else []
+  in
+  if not (List.mem entry existing) then begin
+    Sys_util.mkdir_p (Filename.dirname manifest);
+    let updated = String.concat "\n" (existing @ [entry]) ^ "\n" in
+    Sys_util.write_atomic manifest updated
+  end
+
 let solve t ~name ~inputs ~smt =
   Sys_util.io_result (fun () ->
     let script = smt ^ "\n(check-sat)\n" in
@@ -157,10 +172,14 @@ let solve t ~name ~inputs ~smt =
       | exception Unix.Unix_error (Unix.ENOENT, _, _) -> false
       | stat -> stat.st_kind = Unix.S_REG && Sys_util.read_file path = receipt
     in
-    if cached then Ok (Proved, true)
-    else
+    if cached then begin
+      record_manifest t.manifest ~key ~name;
+      Ok (Proved, true)
+    end else
       let+ verdict = run t inputs script in
       (match verdict with
-       | Proved -> Sys_util.write_atomic path receipt
+       | Proved ->
+           Sys_util.write_atomic path receipt;
+           record_manifest t.manifest ~key ~name
        | Counterexample _ | Unknown _ -> ());
       verdict, false)

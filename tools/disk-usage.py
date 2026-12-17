@@ -35,6 +35,10 @@ def classify_cache(rel_parts):
         return "cache_archives"
     if top in ("pkg", "path-unit"):
         return "cache_packages"
+    if top == "unit":
+        return "cache_units"
+    if top == "proof":
+        return "cache_proofs"
     if top == "stdlib":
         return "cache_stdlib"
     if top == "runtime":
@@ -143,8 +147,9 @@ def main():
         "build_qbe", "build_examples", "build_bootstrap", "build_other",
     ]
     order_cache = [
-        "cache_archives", "cache_packages", "cache_stdlib", "cache_runtime",
-        "cache_ppx", "cache_occ", "cache_index", "cache_other",
+        "cache_archives", "cache_packages", "cache_units", "cache_proofs",
+        "cache_stdlib", "cache_runtime", "cache_ppx", "cache_occ",
+        "cache_index", "cache_other",
     ]
     rows = []
     for k in order_build:
