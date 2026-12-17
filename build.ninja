@@ -486,8 +486,9 @@ build ocpkg_prove: check_workspace tests/ocpkg/prove.py | toolchain
 build ocpkg_capabilities: check_workspace tests/ocpkg/capabilities.py | toolchain
 build ocpkg_library_contracts: check_workspace tests/ocpkg/library_contracts.py | toolchain packages/snapshots/default.snap packages/contracts/index packages/contracts/eqaf/0.10/eqaf.mlc
 build ocpkg_contract_coverage: check_rules tests/ocpkg/contract_coverage.py | tools/contract-coverage.py packages/snapshots/default.snap packages/contracts/index packages/contracts/eqaf/0.10/eqaf.mlc
+build ocpkg_summary_cache: check_workspace tests/ocpkg/summary_cache.py | toolchain
 build ocpkg_review: check_workspace tests/ocpkg/review.py | toolchain
-build ocpkg_test: phony ocpkg_review ocpkg_capabilities ocpkg_library_contracts ocpkg_contract_coverage ocpkg_contracts ocpkg_check ocpkg_queries ocpkg_ppx ocpkg_ppx_jsont ocpkg_merlin ocpkg_pkg_config ocpkg_network_packages ocpkg_native_cli ocpkg_workspace_incremental ocpkg_wrapped_packages ocpkg_publish ocpkg_native_library ocpkg_arc_unix ocpkg_threads ocpkg_parallel_progress ocpkg_debug_release ocpkg_domainslib ocpkg_saturn_ws_deque ocpkg_tree_sitter ocpkg_sqlite3_callbacks ocpkg_path_packages ocpkg_worktree_reuse
+build ocpkg_test: phony ocpkg_review ocpkg_capabilities ocpkg_library_contracts ocpkg_contract_coverage ocpkg_summary_cache ocpkg_contracts ocpkg_check ocpkg_queries ocpkg_ppx ocpkg_ppx_jsont ocpkg_merlin ocpkg_pkg_config ocpkg_network_packages ocpkg_native_cli ocpkg_workspace_incremental ocpkg_wrapped_packages ocpkg_publish ocpkg_native_library ocpkg_arc_unix ocpkg_threads ocpkg_parallel_progress ocpkg_debug_release ocpkg_domainslib ocpkg_saturn_ws_deque ocpkg_tree_sitter ocpkg_sqlite3_callbacks ocpkg_path_packages ocpkg_worktree_reuse
 
 rule run_ocpkg_package_smoke
   command = sh tests/ocpkg/package_smoke.sh $builddir/bin/ocpkg $package $extra_packages

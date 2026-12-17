@@ -80,6 +80,7 @@ let category_specs = [
   "shared_packages", "Shared compiled packages", Shared_cache;
   "shared_units", "Shared compiled root units", Shared_cache;
   "shared_proofs", "Shared solver proofs", Shared_cache;
+  "shared_summaries", "Shared verification summaries", Shared_cache;
   "shared_stdlib", "Shared stdlib builds", Shared_cache;
   "shared_runtime", "Shared runtime builds", Shared_cache;
   "shared_ppx", "Shared PPX artifacts", Shared_cache;
@@ -144,6 +145,7 @@ let classify_shared parts =
     | ("pkg" | "path-unit") :: _ -> "shared_packages"
     | "unit" :: _ -> "shared_units"
     | "proof" :: _ -> "shared_proofs"
+    | "summary" :: _ -> "shared_summaries"
     | "stdlib" :: _ -> "shared_stdlib"
     | "runtime" :: _ -> "shared_runtime"
     | ("ppx" | "ppx-entry" | "ppx-ast") :: _ -> "shared_ppx"

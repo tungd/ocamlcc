@@ -39,7 +39,7 @@ let () =
         ~suspends:(if dir = root then None else Some false);
       Ok index
     in
-    let report = get (Semantic_review.run ~root ~revision ~json:true ~inspect) in
+    let report = get (Semantic_review.run ~root ~revision ~compact:false ~json:true ~inspect) in
     List.iter (includes report) ["\"changes\""; "\"symbol\":\"Module.value\""; "\"kind\":\"api\"";
       "\"before\":\"val value : int\""; "\"after\":\"val value : bool\"";
       "\"symbol\":\"Module.removed\""; "\"symbol\":\"Module.added\""; "\"callers\""; "\"tests\""];

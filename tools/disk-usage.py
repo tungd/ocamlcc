@@ -39,6 +39,8 @@ def classify_cache(rel_parts):
         return "cache_units"
     if top == "proof":
         return "cache_proofs"
+    if top == "summary":
+        return "cache_summaries"
     if top == "stdlib":
         return "cache_stdlib"
     if top == "runtime":

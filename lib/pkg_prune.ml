@@ -176,16 +176,18 @@ let scan_stores ?workspace ~shared_cache ~now ~dry_run () =
           end) names) build_stores;
 
   let proof_dirs =
-    [Filename.concat shared_cache "proof"]
+    [Filename.concat shared_cache "proof"; Filename.concat shared_cache "summary"]
     @ match workspace with
       | None -> []
-      | Some root -> [Filename.concat root ".ocpkg/cache/proof"]
+      | Some root ->
+          [Filename.concat root ".ocpkg/cache/proof";
+           Filename.concat root ".ocpkg/cache/summary"]
   in
   List.iter (fun dir ->
     if is_dir dir then
       let names = try Sys.readdir dir with Sys_error _ -> [||] in
       Array.iter (fun name ->
-        if Filename.check_suffix name ".proved" then
+        if Filename.check_suffix name ".proved" || Filename.check_suffix name ".sum" then
           let path = Filename.concat dir name in
           match lstat_disk path with
           | Ok st when st.kind = 0 ->

@@ -343,7 +343,7 @@ let reference_json (r : reference) =
   let open Tool_json in
   object_ ["symbol", string r.symbol; "caller", string r.caller; "location", location r.location]
 
-let query index ~json command symbol =
+let query index ?(compact = false) ~json command symbol =
   let open Result.Syntax in
   if command = "holes" then begin
     let matches (hole : Hole.t) =
@@ -388,8 +388,20 @@ let query index ~json command symbol =
       || (Filename.check_suffix symbol ".ml" || Filename.check_suffix symbol ".mli")
          && not (Symbols.is_empty (roots index symbol))) then begin
     let {callers; tests} = impact index symbol in
-    report Tool_json.["callers", list string callers; "tests", list string tests]
-      (callers @ List.map (fun name -> "test " ^ name) tests)
+    let imp_summary =
+      { Semantic_summary.symbol;
+        fact = Printf.sprintf "%d affected callers, %d tests" (List.length callers) (List.length tests);
+        status = "impact";
+        location = definition;
+        path = (match callers with c :: _ -> Some c | [] -> None);
+        caller_count = List.length callers;
+        test_count = List.length tests }
+    in
+    if compact && not json then Ok (Semantic_summary.format_compact imp_summary)
+    else
+      report Tool_json.["summary", Semantic_summary.to_json imp_summary;
+                        "callers", list string callers; "tests", list string tests]
+        (callers @ List.map (fun name -> "test " ^ name) tests)
   end else if definition = None && not (Names.mem symbol index.units) && refs = [] then
     Error ("unknown symbol: " ^ symbol)
   else match command with
@@ -404,14 +416,39 @@ let query index ~json command symbol =
         | Some {raises; suspends} ->
             Tool_json.object_ ["raises", encode raises; "suspends", encode suspends],
             ["raises: " ^ fact raises; "suspends: " ^ fact suspends] in
-      let caps_json, cap_lines = match capabilities index symbol with
-        | None -> "null", []
+      let caps_json, cap_lines, cap_fact, cap_path, cap_status = match capabilities index symbol with
+        | None -> "null", [], "", None, "ok"
         | Some summary ->
+            let p = match summary.capabilities with
+              | (_, p) :: _ ->
+                  if p = [] then None else Some (Capability_analysis.format_path p)
+              | [] -> None
+            in
+            let st = if summary.unknowns = [] then "closed" else "incomplete" in
             Capability_analysis.summary_json summary,
-            ["capabilities: " ^ Capability_analysis.format_summary summary] in
+            ["capabilities: " ^ Capability_analysis.format_summary summary],
+            Capability_analysis.format_summary summary, p, st in
       let contract = contract index symbol in
-      report [declarations; location; use_sites; "effects", effects;
-              "capabilities", caps_json;
-              "contract", Option.fold ~none:"null" ~some:Tool_json.string contract]
-        (List.map text selected @ Option.to_list contract @ descriptions @ cap_lines @ locations @ callers)
+      let imp = impact index symbol in
+      let ctx_summary =
+        let sig_text = match selected with d :: _ -> d.signature | [] -> "" in
+        let joined_fact =
+          List.filter ((<>) "") [sig_text; Option.value ~default:"" contract; cap_fact]
+          |> String.concat " | "
+        in
+        { Semantic_summary.symbol;
+          fact = joined_fact;
+          status = cap_status;
+          location = definition;
+          path = cap_path;
+          caller_count = List.length imp.callers;
+          test_count = List.length imp.tests }
+      in
+      if compact && not json then Ok (Semantic_summary.format_compact ctx_summary)
+      else
+        report [declarations; location; use_sites; "effects", effects;
+                "capabilities", caps_json;
+                "contract", Option.fold ~none:"null" ~some:Tool_json.string contract;
+                "summary", Semantic_summary.to_json ctx_summary]
+          (List.map text selected @ Option.to_list contract @ descriptions @ cap_lines @ locations @ callers)
   | _ -> Error ("unknown query: " ^ command)

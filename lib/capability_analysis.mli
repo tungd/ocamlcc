@@ -26,6 +26,7 @@ val solve : t -> results
 val find : results -> string -> summary option
 val module_init : results -> string -> summary option
 val native_externals : results -> string -> string list
+val definition_fingerprint : results -> string -> string option
 val bindings : results -> (string * summary) list
 
 val format_path : string list -> string

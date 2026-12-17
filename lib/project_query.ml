@@ -95,11 +95,11 @@ let index ?source_root ~holes ~tests ~review workspace =
   end;
   index
 
-let run workspace ~json command target =
+let run workspace ?(compact = false) ~json command target =
   if command = "diff" then
-    Semantic_review.run ~root:workspace.Pkg_project.root ~revision:target ~json
+    Semantic_review.run ~root:workspace.Pkg_project.root ~revision:target ~compact ~json
       ~inspect:(fun source_root -> index ~source_root ~holes:false ~tests:true ~review:true workspace)
   else
   let* index = index ~holes:(command = "holes") ~tests:(command = "impact")
     ~review:(command = "context") workspace in
-  Semantic_index.query index ~json command target
+  Semantic_index.query index ~compact ~json command target

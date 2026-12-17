@@ -3,6 +3,7 @@ module IR = Proof_ir
 
 type options = {
   json : bool;
+  compact : bool;
   bits : int;
   timeout_ms : int;
   export : string option;
@@ -12,6 +13,7 @@ type options = {
 let rec options o = function
   | [] -> Ok o
   | "--json" :: rest -> options {o with json=true} rest
+  | "--compact" :: rest -> options {o with compact=true} rest
   | "--target" :: ("native" | "embedded" as target) :: rest ->
       options {o with bits=(if target = "native" then 63 else 31)} rest
   | "--export" :: path :: rest -> options {o with export=Some path} rest
@@ -21,11 +23,25 @@ let rec options o = function
        | _ -> Error "expected a positive timeout in milliseconds")
   | arg :: rest when not (String.starts_with ~prefix:"-" arg) && o.symbol = None ->
       options {o with symbol=Some arg} rest
-  | _ -> Error "expected prove [Module.function] [--target native|embedded] [--timeout-ms N] [--export DIR] [--json]"
+  | _ -> Error "expected prove [Module.function] [--target native|embedded] [--timeout-ms N] [--export DIR] [--compact] [--json]"
+
+let imports_digest store =
+  let entries =
+    Library_contracts.entries store
+    |> List.sort (fun (a : Library_contracts.entry) b -> String.compare a.symbol b.symbol)
+    |> List.map (fun (e : Library_contracts.entry) ->
+         Printf.sprintf "%s|%s|%s|%s|%s|%s" e.symbol (Contracts.canonical e.spec)
+           (Library_contracts.origin_string e.origin)
+           (Option.fold ~none:"" ~some:Library_contracts.evidence_string e.needs_evidence)
+           (Option.fold ~none:"" ~some:Library_contracts.evidence_string e.value_evidence)
+           (String.concat ";" e.assumptions))
+  in
+  Sha256.to_hex (Sha256.string (String.concat "\n" entries))
 
 let collect workspace opts =
   let specs = Hashtbl.create 8 and work = ref [] in
   let caps = Capability_analysis.create () in
+  let imported_digest = ref (imports_digest Library_contracts.empty) in
   let interface ~modname (sg : Typedtree.signature) =
     let filename = !Location.input_name in
     match Contracts.parse ~filename (Sys_util.read_file filename) with
@@ -52,17 +68,20 @@ let collect workspace opts =
       value_work := Some (try Ok (Proof_lower.lower opts.bits spec impl)
         with IR.Unsupported (loc, reason) -> Error (loc, reason))) (Hashtbl.find_all specs modname) in
   let on_contracts store =
+    imported_digest := imports_digest store;
     List.iter (fun (canonical, display, summary) ->
       Capability_analysis.add_import caps ~canonical ~display summary)
       (Library_contracts.capability_imports store)
   in
   let* () = Workspace.inspect workspace ~on_contracts ~interface ~implementation () in
   if !work = [] then Error "no matching interface contracts"
-  else Ok (List.rev !work, Capability_analysis.solve caps)
+  else Ok (List.rev !work, Capability_analysis.solve caps, !imported_digest)
 
 let run workspace args =
-  let* opts = options {json=false; bits=63; timeout_ms=10000; export=None; symbol=None} args in
-  let* work, cap_results = collect workspace opts in
+  let started = Unix.gettimeofday () in
+  let* opts = options {json=false; compact=false; bits=63; timeout_ms=10000; export=None; symbol=None} args in
+  let* work, cap_results, imp_digest = collect workspace opts in
+  let* sum_cache = Summary_cache.create ~root:workspace.root in
   let solver_state = ref None in
   let get_solver () =
     match !solver_state with
@@ -73,9 +92,19 @@ let run workspace args =
         s
   in
   let failed = ref false and results = ref [] in
+  let reused = ref 0 and computed = ref 0 in
   let verify (symbol, (spec : Contracts.t), value_work) =
     let report (loc : Location.t) kind status cached inputs ?(via = []) ?(forbidden = []) ?(unknowns = []) ?(assumptions = []) reason =
       if status <> "proved" && status <> "conditional" then failed := true;
+      let summary =
+        { Semantic_summary.symbol;
+          fact = (if reason <> "" then reason else kind ^ ": " ^ Contracts.canonical spec);
+          status;
+          location = Some loc;
+          path = (match via with p :: _ -> Some p | [] -> None);
+          caller_count = 0;
+          test_count = 0 }
+      in
       let result = if opts.json then
         Tool_json.(object_ [
           "symbol", string symbol; "kind", string kind; "status", string status;
@@ -83,7 +112,10 @@ let run workspace args =
           "contract", string (Contracts.canonical spec); "reason", string reason;
           "via", list string via; "forbidden", list string forbidden;
           "unknowns", list string unknowns; "assumptions", list string assumptions;
+          "summary", Semantic_summary.to_json summary;
           "inputs", object_ (List.map (fun (k,v) -> k,string v) inputs)])
+        else if opts.compact then
+          Semantic_summary.format_compact summary ^ (if cached then " (cached)" else "")
         else
           let pos = loc.loc_start in
           let model = List.map (fun (k,v) -> k ^ "=" ^ v) inputs in
@@ -96,38 +128,57 @@ let run workspace args =
     (match spec.needs with
      | None -> ()
      | Some { caps = allowed; loc } ->
-         match Capability_analysis.find cap_results symbol with
+         let body_digest =
+           Option.value ~default:"missing" (Capability_analysis.definition_fingerprint cap_results symbol)
+         in
+         let ckey =
+           Summary_cache.key ~target_bits:opts.bits ~symbol
+             ~contract:(Contracts.canonical spec) ~body_digest ~imports_digest:imp_digest
+         in
+         match Summary_cache.lookup sum_cache ~key:ckey with
+         | Some hit ->
+             incr reused;
+             report loc "needs" hit.status true [] ~via:hit.via ~forbidden:hit.forbidden
+               ~unknowns:hit.unknowns ~assumptions:hit.assumptions hit.reason
          | None ->
-             report loc "needs" "unsupported" false [] "missing implementation"
-         | Some { capabilities; unknowns; assumptions } ->
-             let forbidden =
-               List.filter (fun (c, _) -> not (List.mem c allowed)) capabilities
+             incr computed;
+             let emit status reason via forbidden unknowns assumptions =
+               Summary_cache.store sum_cache ~key:ckey
+                 { status; reason; via; forbidden; unknowns; assumptions };
+               report loc "needs" status false [] ~via ~forbidden ~unknowns ~assumptions reason
              in
-             let unk_strs =
-               List.map (fun (u : Capability_analysis.unknown_edge) ->
-                 if u.path = [] then u.reason
-                 else u.reason ^ " via " ^ Capability_analysis.format_path u.path) unknowns
-             in
-             if forbidden <> [] then
-               let forbidden_names = List.map (fun (c, _) -> Contracts.capability_name c) forbidden in
-               let via =
-                 List.filter_map (fun (_, p) ->
-                   if p = [] then None else Some (Capability_analysis.format_path p)) forbidden
-               in
-               let reason =
-                 List.map (fun (c, p) ->
-                   let tag = "+" ^ Contracts.capability_name c in
-                   if p = [] then tag else tag ^ " via " ^ Capability_analysis.format_path p)
-                   forbidden
-                 |> String.concat "; "
-               in
-               report loc "needs" "conflict" false [] ~via ~forbidden:forbidden_names ~unknowns:unk_strs ~assumptions reason
-             else if unknowns <> [] then
-               report loc "needs" "unknown" false [] ~unknowns:unk_strs ~assumptions (String.concat "; " unk_strs)
-             else if assumptions <> [] then
-               report loc "needs" "conditional" false [] ~assumptions ("assuming " ^ String.concat "; " assumptions)
-             else
-               report loc "needs" "proved" false [] "");
+             match Capability_analysis.find cap_results symbol with
+             | None ->
+                 emit "unsupported" "missing implementation" [] [] [] []
+             | Some { capabilities; unknowns; assumptions } ->
+                 let forbidden =
+                   List.filter (fun (c, _) -> not (List.mem c allowed)) capabilities
+                 in
+                 let unk_strs =
+                   List.map (fun (u : Capability_analysis.unknown_edge) ->
+                     if u.path = [] then u.reason
+                     else u.reason ^ " via " ^ Capability_analysis.format_path u.path) unknowns
+                 in
+                 if forbidden <> [] then
+                   let forbidden_names = List.map (fun (c, _) -> Contracts.capability_name c) forbidden in
+                   let via =
+                     List.filter_map (fun (_, p) ->
+                       if p = [] then None else Some (Capability_analysis.format_path p)) forbidden
+                   in
+                   let reason =
+                     List.map (fun (c, p) ->
+                       let tag = "+" ^ Contracts.capability_name c in
+                       if p = [] then tag else tag ^ " via " ^ Capability_analysis.format_path p)
+                       forbidden
+                     |> String.concat "; "
+                   in
+                   emit "conflict" reason via forbidden_names unk_strs assumptions
+                 else if unknowns <> [] then
+                   emit "unknown" (String.concat "; " unk_strs) [] [] unk_strs assumptions
+                 else if assumptions <> [] then
+                   emit "conditional" ("assuming " ^ String.concat "; " assumptions) [] [] [] assumptions
+                 else
+                   emit "proved" "" [] [] [] []);
     match !value_work with
     | None -> Ok ()
     | Some (Error (loc, reason)) -> report loc "implementation" "unsupported" false [] reason; Ok ()
@@ -142,6 +193,7 @@ let run workspace args =
           | None ->
           let name = symbol ^ "-" ^ c.kind in
           let+ outcome, cached = Proof_solver.solve solver ~name ~inputs:c.inputs ~smt:c.smt in
+          if cached then incr reused else incr computed;
           let record status cached inputs reason =
             if status <> "proved" && c.kind <> "ensures" then prerequisite := Some c.kind;
             report c.loc c.kind status cached inputs reason in
@@ -153,7 +205,15 @@ let run workspace args =
           | Counterexample values, false -> record "counterexample" false values "") checks
   in
   let* () = Sys_util.Result_list.iter verify work in
+  let elapsed_ms = int_of_float ((Unix.gettimeofday () -. started) *. 1000.0) in
   let results = List.rev !results in
-  print_endline (if opts.json then Tool_json.(object_ ["obligations",list Fun.id results])
+  let stats =
+    Tool_json.object_ [
+      "reused", Tool_json.int !reused;
+      "computed", Tool_json.int !computed;
+      "elapsed_ms", Tool_json.int elapsed_ms;
+    ]
+  in
+  print_endline (if opts.json then Tool_json.(object_ ["obligations",list Fun.id results; "summary_stats", stats])
     else String.concat "\n" results);
   if !failed then Error "unresolved proof obligations" else Ok ()

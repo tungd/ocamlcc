@@ -115,7 +115,18 @@ let changes baseline current =
        {symbol; namespace; property; before; after; via;
         impact = Sys_util.memoized impacts symbol (fun () -> impact symbol)})
 
-let render ~json ~revision changes =
+let compact_of_change (d : change) =
+  let b = Option.value ~default:"none" d.before in
+  let a = Option.value ~default:"none" d.after in
+  { Semantic_summary.symbol = d.symbol;
+    fact = Printf.sprintf "%s: %s -> %s" (property_name d.property) b a;
+    status = "changed";
+    location = None;
+    path = (match d.via with p :: _ -> Some p | [] -> None);
+    caller_count = List.length d.impact.callers;
+    test_count = List.length d.impact.tests }
+
+let render ?(compact = false) ~json ~revision changes =
   if json then
     let open Tool_json in
     let optional = Option.fold ~none:"null" ~some:string in
@@ -123,9 +134,15 @@ let render ~json ~revision changes =
       object_ ["symbol", string d.symbol; "namespace", string d.namespace; "kind", string (property_name d.property);
                "before", optional d.before; "after", optional d.after;
                "via", list string d.via;
-               "callers", list string d.impact.callers; "tests", list string d.impact.tests]
+               "callers", list string d.impact.callers; "tests", list string d.impact.tests;
+               "summary", Semantic_summary.to_json (compact_of_change d)]
     in
     object_ ["revision", string revision; "changes", list change changes]
+  else if compact then
+    match changes with
+    | [] -> "No semantic changes detected"
+    | changes ->
+        String.concat "\n" (List.map (fun d -> Semantic_summary.format_compact (compact_of_change d)) changes)
   else
     let change d =
       let line sign = Option.fold ~none:[] ~some:(fun text -> [sign ^ text]) in
@@ -139,9 +156,9 @@ let render ~json ~revision changes =
     | [] -> "No semantic changes detected"
     | changes -> String.concat "\n\n" (List.map change changes)
 
-let run ~root ~revision ~json ~inspect =
+let run ~root ~revision ~compact ~json ~inspect =
   Sys_util.io_result (fun () ->
     let* current = inspect root in
     let+ baseline = Snapshot.inspect ~root ~revision inspect
       |> Result.map_error (fun message -> "reviewing " ^ revision ^ ": " ^ message) in
-    render ~json ~revision (changes baseline current))
+    render ~compact ~json ~revision (changes baseline current))

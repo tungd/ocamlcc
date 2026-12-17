@@ -62,6 +62,7 @@ type results = {
   summaries : (string, summary) Hashtbl.t;
   inits : (string, summary) Hashtbl.t;
   prims : (string, string list) Hashtbl.t;
+  fingerprints : (string, string) Hashtbl.t;
 }
 
 let normalize_stdlib_unit unit_name =
@@ -1039,20 +1040,82 @@ let solve t =
     in
     { capabilities; unknowns = unk; assumptions = StrSet.elements assumptions.(id) }
   in
+  let compute_fingerprint root_id =
+    let assigned = Hashtbl.create 16 in
+    let order = ref [] in
+    let rec assign u =
+      if Hashtbl.mem assigned u then ()
+      else begin
+        let idx = Hashtbl.length assigned in
+        Hashtbl.add assigned u idx;
+        order := u :: !order;
+        let outs =
+          List.sort (fun (a, ma) (b, mb) ->
+            let na = Hashtbl.find t.nodes a and nb = Hashtbl.find t.nodes b in
+            let ka = if String.contains na.canonical '<' then "<closure>" else na.canonical in
+            let kb = if String.contains nb.canonical '<' then "<closure>" else nb.canonical in
+            let c = String.compare ka kb in
+            if c <> 0 then c else compare ma mb) resolved_edges.(u)
+        in
+        List.iter (fun (v, _) -> assign v) outs
+      end
+    in
+    assign root_id;
+    let buf = Buffer.create 256 in
+    List.iter (fun u ->
+      let n = Hashtbl.find t.nodes u in
+      let idx = Hashtbl.find assigned u in
+      let label = if String.contains n.canonical '<' then "<closure>" else n.canonical in
+      Printf.bprintf buf "N%d:%s:arity=%d:params=[%s]\n"
+        idx label n.arity (String.concat "," (List.map snd n.param_ids));
+      CapMap.iter (fun c p ->
+        Printf.bprintf buf "C:%s=%s\n" (Contracts.capability_name c) (String.concat "->" p)) n.direct_caps;
+      List.iter (fun (uk : unknown_edge) ->
+        Printf.bprintf buf "U:%s=%s\n" uk.reason (String.concat "->" uk.path))
+        (List.sort (fun a b -> String.compare a.reason b.reason) n.direct_unknowns);
+      List.iter (fun p -> Printf.bprintf buf "P:%s\n" p) (StrSet.elements n.direct_prims);
+      List.iter (fun a -> Printf.bprintf buf "A:%s\n" a) (StrSet.elements assumptions.(u));
+      List.iter (fun edge ->
+        match resolve_edge n edge with
+        | `Node _ -> ()
+        | `Imported (display, imp_display, imp_sum) ->
+            Printf.bprintf buf "I:%s=%s:%s\n" display imp_display (Sha256.to_hex (Sha256.string (
+              String.concat ";" (List.map (fun (c, p) -> Contracts.capability_name c ^ ":" ^ String.concat "/" p) imp_sum.capabilities)
+              ^ "|" ^ String.concat ";" (List.map (fun u -> u.reason ^ ":" ^ String.concat "/" u.path) imp_sum.unknowns)
+              ^ "|" ^ String.concat ";" imp_sum.assumptions)))
+        | `Ext (outcome, display) ->
+            let tag = match outcome with
+              | Cap c -> "cap:" ^ Contracts.capability_name c
+              | Pure -> "pure"
+              | Unknown r -> "unk:" ^ r
+            in
+            Printf.bprintf buf "E:%s=%s\n" display tag) (n.edges @ alias_edges n);
+      let outs =
+        List.map (fun (v, masked) ->
+          Hashtbl.find assigned v, String.concat "," (List.sort String.compare masked))
+          resolved_edges.(u)
+        |> List.sort compare
+      in
+      List.iter (fun (vi, m) -> Printf.bprintf buf "G:%d[%s]\n" vi m) outs) (List.rev !order);
+    Sha256.to_hex (Sha256.string (Buffer.contents buf))
+  in
   let summaries = Hashtbl.create 64 in
   let prim_tbl = Hashtbl.create 64 in
+  let fp_tbl = Hashtbl.create 64 in
   Hashtbl.iter (fun symbol id ->
     Hashtbl.replace summaries symbol (build_summary id);
-    Hashtbl.replace prim_tbl symbol (StrSet.elements prims.(id))) t.by_symbol;
+    Hashtbl.replace prim_tbl symbol (StrSet.elements prims.(id));
+    Hashtbl.replace fp_tbl symbol (compute_fingerprint id)) t.by_symbol;
   let inits = Hashtbl.create 16 in
   Hashtbl.iter (fun modname id ->
     Hashtbl.replace inits modname (build_summary id)) t.module_inits;
-  { summaries; inits; prims = prim_tbl }
+  { summaries; inits; prims = prim_tbl; fingerprints = fp_tbl }
 
 let find results symbol = Hashtbl.find_opt results.summaries symbol
 let module_init results modname = Hashtbl.find_opt results.inits modname
 let native_externals results symbol =
   match Hashtbl.find_opt results.prims symbol with Some ps -> ps | None -> []
+let definition_fingerprint results symbol = Hashtbl.find_opt results.fingerprints symbol
 let bindings results =
   Hashtbl.fold (fun k v acc -> (k, v) :: acc) results.summaries []
   |> List.sort (fun (a, _) (b, _) -> String.compare a b)

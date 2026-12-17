@@ -188,7 +188,7 @@ let run = function
   | ["clean"] -> with_project (fun workspace -> clean (Filename.concat workspace.root ".ocpkg") ["bin"; "cache"])
   | ["clean"; "--global"] ->
       let* cache = Pkg_project.cache_dir () in
-      clean cache ["pkg"; "path-unit"; "unit"; "proof"; "ppx"; "ppx-entry"; "ppx-ast"; "stdlib"; "runtime"; "stat-index"; "archives"; "occ-unit"; "occ-obj"; "occ-c"]
+      clean cache ["pkg"; "path-unit"; "unit"; "proof"; "summary"; "contracts"; "ppx"; "ppx-entry"; "ppx-ast"; "stdlib"; "runtime"; "stat-index"; "archives"; "occ-unit"; "occ-obj"; "occ-c"]
   | (["disk"] | ["disk"; "--json"]) as args ->
       let+ output = Pkg_disk.run ~json:(List.mem "--json" args) () in
       print_string output;
@@ -208,13 +208,14 @@ let run = function
       Diagnostics.run ~json:(List.mem "--json" args) (fun () ->
         with_project (fun workspace -> Workspace.inspect workspace ()))
   | ("api" | "doc" | "context" | "definition" | "references" | "impact" | "diff" | "holes" as command) :: args ->
-      let json, targets = List.partition (String.equal "--json") args in
+      let json, args = List.partition (String.equal "--json") args in
+      let compact, targets = List.partition (String.equal "--compact") args in
       let* target = match targets with
         | [] when command = "holes" -> Ok ""
         | [symbol] -> Ok symbol
         | _ -> Error ("invalid arguments to " ^ command) in
       with_project (fun workspace ->
-        let+ output = Project_query.run workspace ~json:(json <> []) command target in
+        let+ output = Project_query.run workspace ~compact:(compact <> []) ~json:(json <> []) command target in
         print_endline output)
   | "prove" :: args -> with_project (fun workspace -> Verification.run workspace args)
   | ["merlin"] -> with_project Workspace.merlin

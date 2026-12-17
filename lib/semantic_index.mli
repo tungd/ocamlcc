@@ -15,7 +15,7 @@ type declaration = {
 }
 
 val declarations : t -> declaration list
-val query : t -> json:bool -> string -> string -> (string, string) result
+val query : t -> ?compact:bool -> json:bool -> string -> string -> (string, string) result
 
 type reference = { symbol : string; caller : string; location : Location.t }
 val references : t -> string -> reference list
