@@ -1,0 +1,903 @@
+open Typedtree
+
+type unknown_edge = {
+  reason : string;
+  path : string list;
+}
+
+type summary = {
+  capabilities : (Contracts.capability * string list) list;
+  unknowns : unknown_edge list;
+}
+
+type abs_val =
+  | Non_fun
+  | Node_ref of { id : int; remaining : int }
+  | Sym_ref of { canonical : string; display : string; remaining : int }
+  | Prim_ref of { display : string; prim : string; remaining : int }
+  | Param of string
+  | Unknown_callable of string
+  | Multi of abs_val list
+
+type edge =
+  | Node_edge of int
+  | Sym_edge of { canonical : string; display : string }
+
+module CapMap = Map.Make (struct
+  type t = Contracts.capability
+  let compare = Contracts.compare_capability
+end)
+
+module StrMap = Map.Make (String)
+
+type node = {
+  id : int;
+  canonical : string;
+  display : string;
+  public : bool;
+  arity : int;
+  mutable direct_caps : string list CapMap.t;
+  mutable direct_unknowns : unknown_edge list;
+  mutable edges : edge list;
+  mutable alias : abs_val option;
+  mutable return_val : abs_val;
+}
+
+type t = {
+  mutable next_id : int;
+  nodes : (int, node) Hashtbl.t;
+  by_ident : (Ident.t, int) Hashtbl.t;
+  by_symbol : (string, int) Hashtbl.t;
+  module_members : (Ident.t, (string, abs_val) Hashtbl.t) Hashtbl.t;
+  module_inits : (string, int) Hashtbl.t;
+}
+
+type results = {
+  summaries : (string, summary) Hashtbl.t;
+  inits : (string, summary) Hashtbl.t;
+}
+
+let normalize_stdlib_unit unit_name =
+  let prefix = "Stdlib__" in
+  if String.starts_with ~prefix unit_name then
+    let len = String.length prefix in
+    String.sub unit_name len (String.length unit_name - len)
+  else unit_name
+
+let display_of_parts id parts =
+  String.concat "." (normalize_stdlib_unit (Ident.name id) :: parts)
+
+let canonical_of_parts id parts =
+  String.concat "." (Ident.name id :: parts)
+
+module Seed = struct
+  type outcome =
+    | Cap of Contracts.capability
+    | Pure
+    | Unknown of string
+
+  let table_of pairs =
+    let h = Hashtbl.create (List.length pairs) in
+    List.iter (fun (k, v) -> Hashtbl.replace h k v) pairs;
+    h
+
+  let prim_table =
+    let fs =
+      [ "caml_sys_file_exists"; "caml_sys_is_directory"; "caml_sys_is_regular_file";
+        "caml_sys_open"; "caml_sys_close"; "caml_sys_remove"; "caml_sys_rename";
+        "caml_sys_chdir"; "caml_sys_mkdir"; "caml_sys_rmdir"; "caml_sys_getcwd";
+        "caml_sys_read_directory";
+        "caml_ml_open_descriptor_in"; "caml_ml_open_descriptor_out";
+        "caml_ml_close_channel";
+        "arc_unix_openfile"; "arc_unix_stat"; "arc_unix_fstat"; "arc_unix_utimes";
+        "arc_unix_chmod"; "arc_unix_fchmod"; "arc_unix_mkdir"; "arc_unix_rmdir";
+        "arc_unix_unlink"; "arc_unix_rename"; "arc_unix_lseek"; "arc_unix_ftruncate";
+        "arc_unix_fsync"; "arc_unix_lockf"; "arc_unix_symlink"; "arc_unix_readlink";
+        "arc_unix_link"; "arc_unix_link_follow"; "arc_unix_chdir"; "arc_unix_getcwd";
+        "arc_unix_opendir"; "arc_unix_readdir"; "arc_unix_rewinddir";
+        "arc_unix_closedir";
+        "unix_openfile"; "unix_stat"; "unix_lstat"; "unix_fstat"; "unix_unlink";
+        "unix_rename"; "unix_mkdir"; "unix_rmdir"; "unix_chdir"; "unix_getcwd";
+        "unix_opendir"; "unix_readdir"; "unix_closedir"; "unix_chmod";
+        "unix_access"; "unix_symlink"; "unix_readlink" ]
+      |> List.map (fun p -> p, Cap Contracts.Filesystem)
+    in
+    let clock =
+      [ "caml_sys_time"; "caml_sys_time_include_children";
+        "arc_unix_gettimeofday"; "arc_unix_localtime"; "arc_unix_mktime";
+        "arc_unix_gmtime"; "arc_unix_time"; "arc_unix_sleep"; "arc_unix_sleepf";
+        "arc_unix_nanosleep";
+        "unix_gettimeofday"; "unix_time"; "unix_sleep"; "unix_sleepf";
+        "unix_localtime"; "unix_gmtime"; "unix_mktime" ]
+      |> List.map (fun p -> p, Cap Contracts.Clock)
+    in
+    let net =
+      [ "arc_unix_socket"; "arc_unix_socketpair"; "arc_unix_bind";
+        "arc_unix_connect"; "arc_unix_listen"; "arc_unix_accept";
+        "arc_unix_socket_name"; "arc_unix_shutdown";
+        "arc_unix_setsockopt_bool"; "arc_unix_setsockopt_int";
+        "arc_unix_setsockopt_timeout"; "arc_unix_gethostname";
+        "arc_unix_getaddrinfo"; "arc_unix_getnameinfo";
+        "arc_unix_send"; "arc_unix_recv"; "arc_unix_sendto"; "arc_unix_recvfrom";
+        "unix_socket"; "unix_socketpair"; "unix_bind"; "unix_connect";
+        "unix_listen"; "unix_accept"; "unix_shutdown"; "unix_gethostname";
+        "unix_getaddrinfo"; "unix_getnameinfo"; "unix_send"; "unix_recv";
+        "unix_sendto"; "unix_recvfrom" ]
+      |> List.map (fun p -> p, Cap Contracts.Network)
+    in
+    let pure =
+      [ "caml_equal"; "caml_notequal"; "caml_lessthan"; "caml_lessequal";
+        "caml_greaterthan"; "caml_greaterequal"; "caml_compare";
+        "caml_int_compare"; "caml_string_compare"; "caml_bytes_compare";
+        "caml_string_equal"; "caml_bytes_equal"; "caml_float_compare";
+        "caml_create_bytes"; "caml_create_string"; "caml_blit_bytes";
+        "caml_blit_string"; "caml_fill_bytes";
+        "caml_bytes_of_string"; "caml_string_of_bytes";
+        "caml_format_int"; "caml_format_float"; "caml_int_of_string";
+        "caml_float_of_string"; "caml_int64_of_string"; "caml_int32_of_string";
+        "caml_nativeint_of_string"; "caml_int64_format"; "caml_int32_format";
+        "caml_hash"; "caml_hash_exn";
+        "caml_array_concat"; "caml_array_sub"; "caml_array_blit";
+        "caml_make_vect"; "caml_obj_tag"; "caml_obj_size"; "caml_obj_dup";
+        "caml_obj_field"; "caml_obj_set_field";
+        "caml_int_of_float"; "caml_float_of_int";
+        "caml_add_float"; "caml_sub_float"; "caml_mul_float"; "caml_div_float";
+        "caml_neg_float"; "caml_abs_float"; "caml_sqrt_float"; "caml_power_float";
+        "caml_exp_float"; "caml_log_float"; "caml_sin_float"; "caml_cos_float";
+        "caml_tan_float"; "caml_floor_float"; "caml_ceil_float";
+        "caml_fmod_float"; "caml_copysign_float"; "caml_classify_float";
+        "caml_sys_const_word_size"; "caml_sys_const_int_size";
+        "caml_sys_const_big_endian"; "caml_sys_const_backend_type";
+        "caml_sys_const_ostype_unix"; "caml_sys_const_ostype_win32";
+        "caml_sys_const_ostype_cygwin"; "caml_sys_const_max_wosize";
+        "caml_fresh_oo_id" ]
+      |> List.map (fun p -> p, Pure)
+    in
+    table_of (fs @ clock @ net @ pure)
+
+  let effect_compiler_prims =
+    [ "%perform"; "%reperform"; "%resume" ]
+
+  let classify_primitive name =
+    match Hashtbl.find_opt prim_table name with
+    | Some outcome -> outcome
+    | None ->
+        if String.length name > 0 && name.[0] = '%'
+           && not (List.mem name effect_compiler_prims)
+        then Pure
+        else Unknown ("unmodeled primitive " ^ name)
+
+  let ext_table =
+    let fs =
+      [ "Stdlib.open_in"; "Stdlib.open_in_bin"; "Stdlib.open_in_gen";
+        "Stdlib.open_out"; "Stdlib.open_out_bin"; "Stdlib.open_out_gen";
+        "Stdlib.close_in"; "Stdlib.close_in_noerr";
+        "Stdlib.close_out"; "Stdlib.close_out_noerr";
+        "Stdlib__In_channel.open_text"; "Stdlib__In_channel.open_bin";
+        "Stdlib__In_channel.open_gen"; "Stdlib__In_channel.with_open_text";
+        "Stdlib__In_channel.with_open_bin"; "Stdlib__In_channel.with_open_gen";
+        "Stdlib__Out_channel.open_text"; "Stdlib__Out_channel.open_bin";
+        "Stdlib__Out_channel.open_gen"; "Stdlib__Out_channel.with_open_text";
+        "Stdlib__Out_channel.with_open_bin"; "Stdlib__Out_channel.with_open_gen";
+        "Stdlib__Sys.file_exists"; "Stdlib__Sys.is_directory";
+        "Stdlib__Sys.is_regular_file"; "Stdlib__Sys.remove";
+        "Stdlib__Sys.rename"; "Stdlib__Sys.chdir"; "Stdlib__Sys.mkdir";
+        "Stdlib__Sys.rmdir"; "Stdlib__Sys.getcwd"; "Stdlib__Sys.readdir";
+        "Stdlib__Filename.temp_file"; "Stdlib__Filename.open_temp_file";
+        "Stdlib__Filename.temp_dir" ]
+      |> List.map (fun s -> s, Cap Contracts.Filesystem)
+    in
+    let clock =
+      [ "Stdlib__Sys.time" ]
+      |> List.map (fun s -> s, Cap Contracts.Clock)
+    in
+    let pure =
+      [ "Stdlib.raise"; "Stdlib.raise_notrace"; "Stdlib.invalid_arg";
+        "Stdlib.failwith"; "Stdlib.ignore"; "Stdlib.fst"; "Stdlib.snd";
+        "Stdlib.abs"; "Stdlib.min"; "Stdlib.max"; "Stdlib.lnot";
+        "Stdlib.succ"; "Stdlib.pred"; "Stdlib.not";
+        "Stdlib.string_of_int"; "Stdlib.int_of_string";
+        "Stdlib.int_of_string_opt"; "Stdlib.string_of_bool";
+        "Stdlib.bool_of_string"; "Stdlib.bool_of_string_opt";
+        "Stdlib.string_of_float"; "Stdlib.float_of_string";
+        "Stdlib.float_of_string_opt";
+        "Stdlib.char_of_int"; "Stdlib.int_of_char";
+        "Stdlib.ref"; "Stdlib.incr"; "Stdlib.decr";
+        "Stdlib__Option.is_none"; "Stdlib__Option.is_some";
+        "Stdlib__Option.value"; "Stdlib__Option.get";
+        "Stdlib__Option.some"; "Stdlib__Option.equal";
+        "Stdlib__Int.add"; "Stdlib__Int.sub"; "Stdlib__Int.mul";
+        "Stdlib__Int.div"; "Stdlib__Int.rem"; "Stdlib__Int.succ";
+        "Stdlib__Int.pred"; "Stdlib__Int.abs"; "Stdlib__Int.max";
+        "Stdlib__Int.min"; "Stdlib__Int.equal"; "Stdlib__Int.compare";
+        "Stdlib__Int.to_string"; "Stdlib__Int.of_string";
+        "Stdlib__Bool.not"; "Stdlib__Bool.equal"; "Stdlib__Bool.compare";
+        "Stdlib__Bool.to_int"; "Stdlib__Bool.to_string";
+        "Stdlib__Char.code"; "Stdlib__Char.chr"; "Stdlib__Char.escaped";
+        "Stdlib__Char.lowercase_ascii"; "Stdlib__Char.uppercase_ascii";
+        "Stdlib__Char.equal"; "Stdlib__Char.compare";
+        "Stdlib__String.length"; "Stdlib__String.get"; "Stdlib__String.sub";
+        "Stdlib__String.cat"; "Stdlib__String.concat";
+        "Stdlib__String.starts_with"; "Stdlib__String.ends_with";
+        "Stdlib__String.trim"; "Stdlib__String.equal";
+        "Stdlib__String.compare"; "Stdlib__String.split_on_char";
+        "Stdlib__String.index_opt"; "Stdlib__String.rindex_opt";
+        "Stdlib__List.length"; "Stdlib__List.hd"; "Stdlib__List.tl";
+        "Stdlib__List.nth"; "Stdlib__List.nth_opt"; "Stdlib__List.rev";
+        "Stdlib__List.append"; "Stdlib__List.rev_append";
+        "Stdlib__List.concat"; "Stdlib__List.flatten"; "Stdlib__List.mem";
+        "Stdlib__List.memq"; "Stdlib__List.assoc"; "Stdlib__List.assoc_opt";
+        "Stdlib__List.mem_assoc"; "Stdlib__List.combine"; "Stdlib__List.split";
+        "Stdlib__Array.length"; "Stdlib__Array.get"; "Stdlib__Array.set";
+        "Stdlib__Array.make"; "Stdlib__Array.sub"; "Stdlib__Array.copy";
+        "Stdlib__Array.append"; "Stdlib__Array.concat";
+        "Stdlib__Array.to_list"; "Stdlib__Array.of_list";
+        "Stdlib__Fun.id"; "Stdlib__Fun.const"; "Stdlib__Fun.flip";
+        "Stdlib__Fun.negate" ]
+      |> List.map (fun s -> s, Pure)
+    in
+    table_of (fs @ clock @ pure)
+
+  let classify_external canonical display =
+    match Hashtbl.find_opt ext_table canonical with
+    | Some outcome -> outcome
+    | None -> Unknown ("unmodeled external " ^ display)
+end
+
+let create () =
+  { next_id = 0;
+    nodes = Hashtbl.create 64;
+    by_ident = Hashtbl.create 64;
+    by_symbol = Hashtbl.create 64;
+    module_members = Hashtbl.create 32;
+    module_inits = Hashtbl.create 16 }
+
+let new_node t ~canonical ~display ~public ~arity =
+  let id = t.next_id in
+  t.next_id <- id + 1;
+  let node =
+    { id; canonical; display; public; arity;
+      direct_caps = CapMap.empty;
+      direct_unknowns = [];
+      edges = [];
+      alias = None;
+      return_val = Non_fun }
+  in
+  Hashtbl.replace t.nodes id node;
+  node
+
+let add_cap node cap path =
+  node.direct_caps <-
+    CapMap.update cap (function
+      | None -> Some path
+      | Some prev ->
+          if List.length path < List.length prev
+             || (List.length path = List.length prev && compare path prev < 0)
+          then Some path else Some prev) node.direct_caps
+
+let add_unknown node reason path =
+  if not (List.exists (fun u -> u.reason = reason && u.path = path) node.direct_unknowns) then
+    node.direct_unknowns <- {reason; path} :: node.direct_unknowns
+
+let add_edge node edge =
+  if not (List.mem edge node.edges) then
+    node.edges <- edge :: node.edges
+
+let rec join_vals a b =
+  match a, b with
+  | Non_fun, x | x, Non_fun -> x
+  | Multi xs, Multi ys -> Multi (xs @ ys)
+  | Multi xs, y -> Multi (y :: xs)
+  | x, Multi ys -> Multi (x :: ys)
+  | x, y -> if x = y then x else Multi [x; y]
+
+let rec bind_pattern : type k. abs_val Ident.Map.t -> k general_pattern -> abs_val -> abs_val Ident.Map.t =
+  fun env p v ->
+  match p.pat_desc with
+  | Tpat_var (id, _, _) -> Ident.Map.add id v env
+  | Tpat_alias (sub, id, _, _, _) -> bind_pattern (Ident.Map.add id v env) sub v
+  | Tpat_value sub -> bind_pattern env (sub :> pattern) v
+  | _ ->
+      let names = pat_bound_idents p in
+      List.fold_left (fun env id -> Ident.Map.add id (Param (Ident.name id)) env) env names
+
+let function_arity params body =
+  List.length params + match body with Tfunction_body _ -> 0 | Tfunction_cases _ -> 1
+
+let analyze_structure t ~modname structure =
+  let register_ident id node =
+    Hashtbl.replace t.by_ident id node.id;
+    Hashtbl.replace t.by_symbol node.canonical node.id
+  in
+  let resolve_module_member id parts =
+    match parts, Hashtbl.find_opt t.module_members id with
+    | [member], Some table -> Hashtbl.find_opt table member
+    | _ -> None
+  in
+  let rec analyze_expr current env e =
+    match e.exp_desc with
+    | Texp_ident (path, _lid, desc) ->
+        let normalized = Env.normalize_value_path None e.exp_env path in
+        (match desc.val_kind with
+         | Val_prim prim ->
+             let display = match Path.flatten normalized with
+               | `Ok (id, parts) -> display_of_parts id parts
+               | `Contains_apply -> prim.prim_name
+             in
+             Prim_ref { display; prim = prim.prim_name; remaining = max 1 prim.prim_arity }
+         | Val_reg | Val_anc _ ->
+             (match normalized with
+              | Path.Pident id ->
+                  (match Ident.Map.find_opt id env with
+                   | Some v -> v
+                   | None ->
+                       match Hashtbl.find_opt t.by_ident id with
+                       | Some node_id ->
+                           let n = Hashtbl.find t.nodes node_id in
+                           if n.arity > 0 then Node_ref { id = node_id; remaining = n.arity }
+                           else Option.value n.alias ~default:Non_fun
+                       | None -> Non_fun)
+              | _ ->
+                  (match Path.flatten normalized with
+                   | `Contains_apply -> Unknown_callable "functor application"
+                   | `Ok (id, parts) ->
+                       if Ident.persistent id then
+                         let canonical = canonical_of_parts id parts in
+                         let display = display_of_parts id parts in
+                         Sym_ref { canonical; display; remaining = 1 }
+                       else
+                         match resolve_module_member id parts with
+                         | Some v -> v
+                         | None -> Unknown_callable (display_of_parts id parts)))
+         | Val_ivar _ | Val_self _ -> Unknown_callable "object method")
+    | Texp_constant _ -> Non_fun
+    | Texp_tuple el ->
+        List.iter (fun (_, x) -> ignore (analyze_expr current env x)) el;
+        Non_fun
+    | Texp_construct (_, _, args) ->
+        List.iter (fun x -> ignore (analyze_expr current env x)) args;
+        Non_fun
+    | Texp_variant (_, arg) ->
+        Option.iter (fun x -> ignore (analyze_expr current env x)) arg;
+        Non_fun
+    | Texp_record { fields; extended_expression; _ } ->
+        Option.iter (fun x -> ignore (analyze_expr current env x)) extended_expression;
+        Array.iter (function
+          | _, Overridden (_, x) -> ignore (analyze_expr current env x)
+          | _, Kept _ -> ()) fields;
+        Non_fun
+    | Texp_atomic_loc (x, _, _) | Texp_field (x, _, _) ->
+        ignore (analyze_expr current env x);
+        Non_fun
+    | Texp_setfield (a, _, _, b) ->
+        ignore (analyze_expr current env a);
+        ignore (analyze_expr current env b);
+        Non_fun
+    | Texp_array (_, el) ->
+        List.iter (fun x -> ignore (analyze_expr current env x)) el;
+        Non_fun
+    | Texp_ifthenelse (c, yes, no) ->
+        ignore (analyze_expr current env c);
+        let y = analyze_expr current env yes in
+        (match no with
+         | None -> Non_fun
+         | Some n -> join_vals y (analyze_expr current env n))
+    | Texp_sequence (a, b) ->
+        ignore (analyze_expr current env a);
+        analyze_expr current env b
+    | Texp_while (cond, body) ->
+        ignore (analyze_expr current env cond);
+        ignore (analyze_expr current env body);
+        Non_fun
+    | Texp_for (_, _, lo, hi, _, body) ->
+        ignore (analyze_expr current env lo);
+        ignore (analyze_expr current env hi);
+        ignore (analyze_expr current env body);
+        Non_fun
+    | Texp_assert (cond, _) ->
+        ignore (analyze_expr current env cond);
+        Non_fun
+    | Texp_lazy x ->
+        let v = analyze_expr current env x in
+        (match v with Non_fun -> Non_fun | _ -> Unknown_callable "lazy value")
+    | Texp_match (scrutinee, comp_cases, val_cases, _) ->
+        ignore (analyze_expr current env scrutinee);
+        let step_case : type k. k case -> abs_val -> abs_val = fun case acc ->
+          let env' = bind_pattern env case.c_lhs Non_fun in
+          Option.iter (fun g -> ignore (analyze_expr current env' g)) case.c_guard;
+          join_vals acc (analyze_expr current env' case.c_rhs)
+        in
+        let acc = List.fold_left (fun a c -> step_case c a) Non_fun comp_cases in
+        List.fold_left (fun a c -> step_case c a) acc val_cases
+    | Texp_try (body, val_cases, eff_cases) ->
+        let step_case case acc =
+          let env' = bind_pattern env case.c_lhs Non_fun in
+          Option.iter (fun g -> ignore (analyze_expr current env' g)) case.c_guard;
+          join_vals acc (analyze_expr current env' case.c_rhs)
+        in
+        let body_val = analyze_expr current env body in
+        let acc = List.fold_left (fun a c -> step_case c a) body_val val_cases in
+        List.fold_left (fun a c -> step_case c a) acc eff_cases
+    | Texp_let (Nonrecursive, bindings, body) ->
+        let env' =
+          List.fold_left (fun env vb ->
+            let v = analyze_binding current env ~prefix:current.canonical vb in
+            bind_pattern env vb.vb_pat v) env bindings
+        in
+        analyze_expr current env' body
+    | Texp_let (Recursive, bindings, body) ->
+        let env' = analyze_rec_bindings current env ~prefix:current.canonical bindings in
+        analyze_expr current env' body
+    | Texp_struct_item (item, body) ->
+        let env', _ = analyze_structure_item current env ~prefix:current.canonical item in
+        analyze_expr current env' body
+    | Texp_function (params, body) ->
+        let id = new_node t ~canonical:(Printf.sprintf "%s.<fn#%d>" current.canonical t.next_id)
+          ~display:(if current.display = "" then "<closure>" else current.display)
+          ~public:false ~arity:(function_arity params body) in
+        id.return_val <- analyze_function_body id env params body;
+        Node_ref { id = id.id; remaining = id.arity }
+    | Texp_apply (fn, args) ->
+        let fn_val = analyze_expr current env fn in
+        let actual =
+          List.filter_map (function _, Arg x -> Some (analyze_expr current env x) | _, Omitted _ -> None) args
+        in
+        let argc = List.length actual in
+        (match fn.exp_desc, actual with
+         | Texp_ident (_, _, { val_kind = Val_prim { prim_name = "%revapply"; _ }; _ }), [_; f]
+         | Texp_ident (_, _, { val_kind = Val_prim { prim_name = "%apply"; _ }; _ }), [f; _] ->
+             apply_val current f 1
+         | _ ->
+             if argc = 0 then fn_val
+             else apply_val current fn_val argc)
+    | Texp_send (obj, _) ->
+        ignore (analyze_expr current env obj);
+        add_unknown current "unresolved method dispatch" [];
+        Unknown_callable "method dispatch"
+    | Texp_new (_, lid, _) ->
+        add_unknown current ("unresolved object instantiation " ^ String.concat "." (Longident.flatten lid.txt)) [];
+        Unknown_callable "object"
+    | Texp_instvar _ | Texp_setinstvar _ | Texp_override _ ->
+        add_unknown current "unresolved object state" [];
+        Non_fun
+    | Texp_object _ ->
+        add_unknown current "unresolved object expression" [];
+        Non_fun
+    | Texp_pack m ->
+        add_unknown current "unresolved packed module" [];
+        ignore (analyze_module_expr current env ~prefix:current.canonical m);
+        Non_fun
+    | Texp_letop { let_; ands; body; _ } ->
+        List.iter (fun op -> ignore (analyze_expr current env op.bop_exp)) (let_ :: ands);
+        let env' = bind_pattern env body.c_lhs Non_fun in
+        Option.iter (fun g -> ignore (analyze_expr current env' g)) body.c_guard;
+        ignore (analyze_expr current env' body.c_rhs);
+        add_unknown current ("unresolved binding operator " ^ let_.bop_op_name.txt) [];
+        Non_fun
+    | Texp_unreachable | Texp_extension_constructor _ -> Non_fun
+
+  and apply_val current fn argc =
+    match fn with
+    | Prim_ref { display; prim; remaining } ->
+        if argc < remaining then Prim_ref { display; prim; remaining = remaining - argc }
+        else begin
+          (match Seed.classify_primitive prim with
+           | Cap cap -> add_cap current cap [display]
+           | Pure -> ()
+           | Unknown reason -> add_unknown current reason [display]);
+          if argc > remaining then begin
+            add_unknown current ("unresolved over-applied return of " ^ display) [display];
+            Unknown_callable display
+          end else Non_fun
+        end
+    | Sym_ref { canonical; display; remaining } ->
+        if argc < remaining then Sym_ref { canonical; display; remaining = remaining - argc }
+        else begin
+          add_edge current (Sym_edge { canonical; display });
+          if argc > remaining then Sym_ref { canonical; display; remaining = 1 }
+          else Non_fun
+        end
+    | Node_ref { id; remaining } ->
+        let callee = Hashtbl.find t.nodes id in
+        if argc < remaining then Node_ref { id; remaining = remaining - argc }
+        else begin
+          add_edge current (Node_edge id);
+          if argc > remaining then apply_val current callee.return_val (argc - remaining)
+          else callee.return_val
+        end
+    | Param name ->
+        add_unknown current ("opaque callback " ^ name) [name];
+        Unknown_callable ("callback " ^ name)
+    | Unknown_callable desc ->
+        add_unknown current ("unresolved call (" ^ desc ^ ")") [];
+        Unknown_callable desc
+    | Multi vs ->
+        List.fold_left (fun acc v -> join_vals acc (apply_val current v argc)) Non_fun vs
+    | Non_fun ->
+        add_unknown current "unresolved call" [];
+        Non_fun
+
+  and analyze_function_body node env params body =
+    let env' =
+      List.fold_left (fun env param ->
+        match param.fp_kind with
+        | Tparam_pat p -> bind_pattern env p (Param (Ident.name param.fp_param))
+        | Tparam_optional_default (p, default) ->
+            ignore (analyze_expr node env default);
+            bind_pattern env p (Param (Ident.name param.fp_param))) env params
+    in
+    match body with
+    | Tfunction_body body_expr ->
+        analyze_expr node env' body_expr
+    | Tfunction_cases { cases; param; _ } ->
+        let env' = Ident.Map.add param (Param "match_arg") env' in
+        List.fold_left (fun acc case ->
+          let cenv = bind_pattern env' case.c_lhs Non_fun in
+          Option.iter (fun g -> ignore (analyze_expr node cenv g)) case.c_guard;
+          join_vals acc (analyze_expr node cenv case.c_rhs)) Non_fun cases
+
+  and analyze_binding current env ~prefix (vb : value_binding) =
+    match vb.vb_pat.pat_desc, vb.vb_expr.exp_desc with
+    | Tpat_var (id, name, _), Texp_function (params, body) ->
+        let canonical = prefix ^ "." ^ name.txt in
+        let display = canonical in
+        let arity = function_arity params body in
+        let node = new_node t ~canonical ~display ~public:(prefix <> current.canonical || current.public) ~arity in
+        register_ident id node;
+        node.return_val <- analyze_function_body node env params body;
+        Node_ref { id = node.id; remaining = arity }
+    | Tpat_var (id, name, _), _ ->
+        let v = analyze_expr current env vb.vb_expr in
+        let canonical = prefix ^ "." ^ name.txt in
+        let node = new_node t ~canonical ~display:canonical ~public:false ~arity:0 in
+        node.alias <- Some v;
+        register_ident id node;
+        v
+    | _ ->
+        let v = analyze_expr current env vb.vb_expr in
+        ignore v;
+        Non_fun
+
+  and analyze_rec_bindings current env ~prefix bindings =
+    let pre =
+      List.filter_map (fun (vb : value_binding) ->
+        match vb.vb_pat.pat_desc, vb.vb_expr.exp_desc with
+        | Tpat_var (id, name, _), Texp_function (params, body) ->
+            let canonical = prefix ^ "." ^ name.txt in
+            let node = new_node t ~canonical ~display:canonical ~public:true ~arity:(function_arity params body) in
+            register_ident id node;
+            Some (id, vb, node, params, body)
+        | _ -> None) bindings
+    in
+    let env' =
+      List.fold_left (fun env (id, _, node, _, _) ->
+        Ident.Map.add id (Node_ref { id = node.id; remaining = node.arity }) env) env pre
+    in
+    let processed = List.map (fun (_, vb, _, _, _) -> vb) pre in
+    let env' =
+      List.fold_left (fun env vb ->
+        if List.memq vb processed then env
+        else
+          let v = analyze_binding current env ~prefix vb in
+          bind_pattern env vb.vb_pat v) env' bindings
+    in
+    List.iter (fun (_, _, node, params, body) ->
+      node.return_val <- analyze_function_body node env' params body) pre;
+    env'
+
+  and analyze_module_expr current env ~prefix m =
+    match m.mod_desc with
+    | Tmod_structure s ->
+        let members = Hashtbl.create 16 in
+        let _ = analyze_items current env ~prefix (Some members) s.str_items in
+        members
+    | Tmod_constraint (inner, _, _, _) ->
+        analyze_module_expr current env ~prefix inner
+    | Tmod_ident (path, _) ->
+        (match Path.flatten (Env.normalize_module_path None m.mod_env path) with
+         | `Ok (id, []) when not (Ident.persistent id) ->
+             Option.value (Hashtbl.find_opt t.module_members id) ~default:(Hashtbl.create 1)
+         | _ -> Hashtbl.create 1)
+    | Tmod_functor _ -> Hashtbl.create 1
+    | _ ->
+        add_unknown current ("unresolved module expression " ^ prefix) [];
+        Hashtbl.create 1
+
+  and analyze_structure_item current env ~prefix item =
+    match item.str_desc with
+    | Tstr_eval (expr, _) ->
+        ignore (analyze_expr current env expr);
+        env, None
+    | Tstr_value (Nonrecursive, bindings) ->
+        let env' =
+          List.fold_left (fun env vb ->
+            let v = analyze_binding current env ~prefix vb in
+            bind_pattern env vb.vb_pat v) env bindings
+        in
+        let bound =
+          List.filter_map (fun vb ->
+            match vb.vb_pat.pat_desc with
+            | Tpat_var (id, name, _) -> Some (name.txt, Ident.Map.find id env')
+            | _ -> None) bindings
+        in
+        env', Some bound
+    | Tstr_value (Recursive, bindings) ->
+        let env' = analyze_rec_bindings current env ~prefix bindings in
+        let bound =
+          List.filter_map (fun vb ->
+            match vb.vb_pat.pat_desc with
+            | Tpat_var (id, name, _) ->
+                Option.map (fun v -> name.txt, v) (Ident.Map.find_opt id env')
+            | _ -> None) bindings
+        in
+        env', Some bound
+    | Tstr_module mb ->
+        let bound = match mb.mb_id, mb.mb_name.txt with
+          | Some id, Some name ->
+              let nested = prefix ^ "." ^ name in
+              let members = analyze_module_expr current env ~prefix:nested mb.mb_expr in
+              Hashtbl.replace t.module_members id members;
+              ()
+          | _ ->
+              ignore (analyze_module_expr current env ~prefix:(prefix ^ ".<anon>") mb.mb_expr)
+        in
+        let _ = bound in
+        env, None
+    | Tstr_recmodule mbs ->
+        List.iter (fun mb ->
+          match mb.mb_id, mb.mb_name.txt with
+          | Some id, Some name ->
+              let nested = prefix ^ "." ^ name in
+              let members = analyze_module_expr current env ~prefix:nested mb.mb_expr in
+              Hashtbl.replace t.module_members id members
+          | _ -> ()) mbs;
+        env, None
+    | Tstr_include inc ->
+        let members = analyze_module_expr current env ~prefix:(prefix ^ ".<include>") inc.incl_mod in
+        let env' =
+          match inc.incl_mod.mod_desc with
+          | Tmod_structure _ -> env
+          | _ -> env
+        in
+        let items = Hashtbl.fold (fun k v acc -> (k, v) :: acc) members [] in
+        env', (if items = [] then None else Some items)
+    | Tstr_primitive _ | Tstr_type _ | Tstr_typext _ | Tstr_exception _
+    | Tstr_modtype _ | Tstr_open _ | Tstr_class _ | Tstr_class_type _
+    | Tstr_attribute _ -> env, None
+
+  and analyze_items current env ~prefix members items =
+    List.fold_left (fun env item ->
+      let env', bound = analyze_structure_item current env ~prefix item in
+      (match members, bound with
+       | Some table, Some pairs -> List.iter (fun (name, v) -> Hashtbl.replace table name v) pairs
+       | _ -> ());
+      env') env items
+  in
+  let init_sym = modname ^ ".<init>" in
+  let init_node = new_node t ~canonical:init_sym ~display:init_sym ~public:false ~arity:0 in
+  Hashtbl.replace t.module_inits modname init_node.id;
+  ignore (analyze_items init_node Ident.Map.empty ~prefix:modname None structure.str_items)
+
+let add_implementation t ~modname structure (_signature : Types.signature) =
+  analyze_structure t ~modname structure
+
+let best_path a b =
+  let la = List.length a and lb = List.length b in
+  if la < lb then a
+  else if lb < la then b
+  else if compare a b <= 0 then a
+  else b
+
+let prepend step path =
+  match path with
+  | head :: _ when head = step -> path
+  | _ -> step :: path
+
+let merge_caps dst prefix src_caps =
+  let changed = ref false in
+  let next =
+    CapMap.fold (fun cap path acc ->
+      let path' = prepend prefix path in
+      match CapMap.find_opt cap acc with
+      | None -> changed := true; CapMap.add cap path' acc
+      | Some prev ->
+          let chosen = best_path prev path' in
+          if chosen <> prev then (changed := true; CapMap.add cap chosen acc)
+          else acc) src_caps dst
+  in
+  !changed, next
+
+let merge_unknowns dst prefix src_unknowns =
+  let changed = ref false in
+  let next =
+    List.fold_left (fun acc (u : unknown_edge) ->
+      let path' = prepend prefix u.path in
+      match StrMap.find_opt u.reason acc with
+      | None -> changed := true; StrMap.add u.reason path' acc
+      | Some prev ->
+          let chosen = best_path prev path' in
+          if chosen <> prev then (changed := true; StrMap.add u.reason chosen acc)
+          else acc) dst src_unknowns
+  in
+  !changed, next
+
+let solve t =
+  let count = t.next_id in
+  let caps = Array.init count (fun id -> (Hashtbl.find t.nodes id).direct_caps) in
+  let unknowns =
+    Array.init count (fun id ->
+      let n = Hashtbl.find t.nodes id in
+      List.fold_left (fun m (u : unknown_edge) ->
+        match StrMap.find_opt u.reason m with
+        | None -> StrMap.add u.reason u.path m
+        | Some prev -> StrMap.add u.reason (best_path prev u.path) m)
+        StrMap.empty n.direct_unknowns)
+  in
+  let unknown_list m =
+    StrMap.bindings m |> List.map (fun (reason, path) -> { reason; path })
+  in
+  let resolve_edge caller edge =
+    match edge with
+    | Node_edge id ->
+        let callee = Hashtbl.find t.nodes id in
+        `Node (id, callee.display)
+    | Sym_edge { canonical; display } ->
+        match Hashtbl.find_opt t.by_symbol canonical with
+        | Some id ->
+            let callee = Hashtbl.find t.nodes id in
+            `Node (id, callee.display)
+        | None ->
+            let _ = caller in
+            `Ext (Seed.classify_external canonical display, display)
+  in
+  (* Expand symbolic external edges and eta-reduced function aliases once before fixed-point propagation. *)
+  let record_unknown id reason path =
+    unknowns.(id) <-
+      match StrMap.find_opt reason unknowns.(id) with
+      | None -> StrMap.add reason path unknowns.(id)
+      | Some prev -> StrMap.add reason (best_path prev path) unknowns.(id)
+  in
+  let rec expand_alias id = function
+    | Prim_ref { display; prim; _ } ->
+        (match Seed.classify_primitive prim with
+         | Cap cap ->
+             caps.(id) <- CapMap.update cap (function
+               | None -> Some [display]
+               | Some prev -> Some (best_path prev [display])) caps.(id)
+         | Pure -> ()
+         | Unknown reason -> record_unknown id reason [display])
+    | Param name -> record_unknown id ("opaque callback " ^ name) [name]
+    | Unknown_callable desc -> record_unknown id ("unresolved alias (" ^ desc ^ ")") []
+    | Multi xs -> List.iter (expand_alias id) xs
+    | Node_ref _ | Sym_ref _ | Non_fun -> ()
+  in
+  for id = 0 to count - 1 do
+    let node = Hashtbl.find t.nodes id in
+    Option.iter (expand_alias id) node.alias;
+    List.iter (fun edge ->
+      match resolve_edge node edge with
+      | `Node _ -> ()
+      | `Ext (Cap cap, display) ->
+          caps.(id) <- CapMap.update cap (function
+            | None -> Some [display]
+            | Some prev -> Some (best_path prev [display])) caps.(id)
+      | `Ext (Pure, _) -> ()
+      | `Ext (Unknown reason, display) ->
+          record_unknown id reason [display]) node.edges
+  done;
+  (* Also propagate non-function alias nodes to the underlying function/external summary. *)
+  let alias_edges node =
+    let rec of_val acc = function
+      | Node_ref { id; _ } -> Node_edge id :: acc
+      | Sym_ref { canonical; display; _ } -> Sym_edge { canonical; display } :: acc
+      | Multi xs -> List.fold_left of_val acc xs
+      | Prim_ref _ | Param _ | Unknown_callable _ | Non_fun -> acc
+    in
+    match node.alias with None -> [] | Some v -> of_val [] v
+  in
+  let dirty = ref true in
+  while !dirty do
+    dirty := false;
+    for id = 0 to count - 1 do
+      let node = Hashtbl.find t.nodes id in
+      let all_edges = node.edges @ alias_edges node in
+      List.iter (fun edge ->
+        match resolve_edge node edge with
+        | `Ext _ -> ()
+        | `Node (callee_id, callee_display) ->
+            let step =
+              if callee_display = node.display || (Hashtbl.find t.nodes callee_id).display = ""
+              then [] else [callee_display]
+            in
+            let prepend_step m_merge =
+              match step with
+              | [] ->
+                  let ch1, next_caps =
+                    CapMap.fold (fun cap path (ch, acc) ->
+                      match CapMap.find_opt cap acc with
+                      | None -> true, CapMap.add cap path acc
+                      | Some prev ->
+                          let chosen = best_path prev path in
+                          (ch || chosen <> prev), CapMap.add cap chosen acc)
+                      caps.(callee_id) (false, caps.(id))
+                  in
+                  caps.(id) <- next_caps;
+                  let ch2, next_unk =
+                    List.fold_left (fun (ch, acc) (u : unknown_edge) ->
+                      match StrMap.find_opt u.reason acc with
+                      | None -> true, StrMap.add u.reason u.path acc
+                      | Some prev ->
+                          let chosen = best_path prev u.path in
+                          (ch || chosen <> prev), StrMap.add u.reason chosen acc)
+                      (false, unknowns.(id)) (unknown_list unknowns.(callee_id))
+                  in
+                  unknowns.(id) <- next_unk;
+                  if ch1 || ch2 then dirty := true
+              | [prefix] ->
+                  let ch1, next_caps = merge_caps caps.(id) prefix caps.(callee_id) in
+                  caps.(id) <- next_caps;
+                  let ch2, next_unk = merge_unknowns unknowns.(id) prefix (unknown_list unknowns.(callee_id)) in
+                  unknowns.(id) <- next_unk;
+                  if ch1 || ch2 then dirty := true;
+                  ignore m_merge
+              | _ -> assert false
+            in
+            prepend_step ()) all_edges
+    done
+  done;
+  let build_summary id =
+    let node = Hashtbl.find t.nodes id in
+    let strip_self path =
+      match path with
+      | head :: rest when head = node.display && rest <> [] -> rest
+      | _ -> path
+    in
+    let capabilities =
+      CapMap.bindings caps.(id)
+      |> List.map (fun (c, p) -> c, strip_self p)
+    in
+    let unk =
+      unknown_list unknowns.(id)
+      |> List.map (fun u -> { u with path = strip_self u.path })
+      |> List.sort (fun a b -> String.compare a.reason b.reason)
+    in
+    { capabilities; unknowns = unk }
+  in
+  let summaries = Hashtbl.create 64 in
+  Hashtbl.iter (fun symbol id ->
+    Hashtbl.replace summaries symbol (build_summary id)) t.by_symbol;
+  let inits = Hashtbl.create 16 in
+  Hashtbl.iter (fun modname id ->
+    Hashtbl.replace inits modname (build_summary id)) t.module_inits;
+  { summaries; inits }
+
+let find results symbol = Hashtbl.find_opt results.summaries symbol
+let module_init results modname = Hashtbl.find_opt results.inits modname
+let bindings results =
+  Hashtbl.fold (fun k v acc -> (k, v) :: acc) results.summaries []
+  |> List.sort (fun (a, _) (b, _) -> String.compare a b)
+
+let format_path path = String.concat " -> " path
+
+let format_summary s =
+  let caps =
+    "{" ^ String.concat ", " (List.map (fun (c, _) -> Contracts.capability_name c) s.capabilities) ^ "}"
+  in
+  if s.unknowns = [] then caps else caps ^ " (incomplete)"
+
+let summary_json s =
+  let open Tool_json in
+  object_ [
+    "capabilities", list (fun (cap, path) ->
+      object_ [
+        "capability", string (Contracts.capability_name cap);
+        "via", list string path;
+      ]) s.capabilities;
+    "unknowns", list (fun (u : unknown_edge) ->
+      object_ [
+        "reason", string u.reason;
+        "via", list string u.path;
+      ]) s.unknowns;
+    "closed", string_of_bool (s.unknowns = []);
+    "summary", string (format_summary s);
+  ]
