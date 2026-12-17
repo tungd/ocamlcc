@@ -89,3 +89,18 @@ revision and cache state. Use the same sources and dependency lock.
 - Remove the disposable second checkout. Compare space immediately and
   after pruning unused generated data. Rebuild and debug the surviving
   checkout offline. Record any misses or stale paths.
+
+## Implemented results
+
+All five milestones above are implemented and verified on macOS ARM64:
+
+1. **Disk-use reporting (`c1e677f`, `ocpkg disk [--json]`, `tools/disk-usage.py`)**:
+   - Uses `ocpkg_lstat_disk` (no symlink traversal, hard-link deduplication by `(st_dev, st_ino)`), reports `logical_bytes`, `allocated_bytes` (`st_blocks * 512`), `unique_inodes`, and SHA-256 `duplicate_content_bytes`, and explicitly reports `shared_extents: unknown`.
+2. **Consolidated host test runner & CoW staging (`fcb98e0`, `9184ff0`, `867edf6`)**:
+   - `tools/gen-host-test-wrapper.py` and `tools/host-ninja.py` consolidate all host tests into one `build/host/test/runner.exe` dispatched via `OCAMLCC_HOST_TEST` in isolated processes with `# 1 "<src>"` source locations. Measured `build_host/test` dropped from **889.1 MiB logical / 889.7 MiB allocated** (294 files) to **17.7 MiB logical / 18.4 MiB allocated** (299 files, **97.9% reduction**; total `build/` **1.4 GiB -> 555.0 MiB allocated**).
+   - `Sys_util.clone_file` (`clonefile` on macOS, `FICLONE` on Linux, streaming fallback) avoids extra object staging copies (`?stage_objects`) and clones staged inputs and published artifacts.
+3. **Cross-worktree unit & proof sharing + relocatable debug paths (`fac8f5c`)**:
+   - Root unit builds (`OCPKG_CACHE/unit`), path-package unit keys, and verified proof receipts (`OCPKG_CACHE/proof`) share across worktrees via worktree-relative `source_path` (`src/...`), `-fdebug-prefix-map` for C debug builds, `<ws>/.ocpkg/cache/unit-manifest.json`, and `<ws>/.ocpkg/cache/proof/manifest.txt`.
+4. **Reader leases & safe eviction (`a1d39db`, `ocpkg prune`)**:
+   - `Build_cache` writes `last-used` markers and holds advisory OS `Unix.lockf` reader leases across `Workspace.build` in `<store>/.leases/`. `ocpkg prune [--dry-run] [--max-age-days N] [--max-size-mb N] [--include-workspace] [--json]` reclaims corrupt entries, dead-PID `.stage-*` temps, aged entries, and LRU excess while skipping live leases and never touching source trees, `vendor/`, `archives/`, `stat-index/`, or `.ocpkg/bin/`.
+   - Verified end-to-end across `test/pkg_disk_test.ml`, `test/sys_util_test.ml`, `test/proof_solver_test.ml`, `test/build_cache_test.ml`, `test/pkg_prune_test.ml`, and `tests/ocpkg/worktree_reuse.sh` (`ocpkg_worktree_reuse`).

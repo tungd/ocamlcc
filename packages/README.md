@@ -26,12 +26,20 @@ local sources recorded by the lock. `ocpkg verify` recomputes vendor tree
 hashes and rejects symlinks in vendored trees.
 
 `ocpkg build` uses the local vendor tree. It keeps compiled dependency
-archives and export metadata in the shared cache and workspace units in
-`.ocpkg/cache/unit/`. Warm builds reuse SHA-256 digests for files whose stat
-metadata matches. `ocpkg build --verify-cache` rehashes the inputs and
-cached artifacts it checks. `ocpkg clean` clears local build artifacts, and
-`ocpkg clean --global` clears the shared compiled artifacts, stat index, and
-downloaded archives. `ocpkg version` prints the tool version.
+archives, root units (`unit/`), verified proof receipts (`proof/`), and
+export metadata in the shared cache, while keeping link receipts, binaries,
+and unit manifests in `.ocpkg/`. Worktree-relative source identities allow
+identical units and proofs to be shared across checkouts. Warm builds reuse
+SHA-256 digests for files whose stat metadata matches.
+`ocpkg build --verify-cache` rehashes the inputs and cached artifacts it
+checks. `ocpkg disk [--json]` reports workspace and shared cache byte counts
+and duplicate content without modifying files. `ocpkg prune [--dry-run]
+[--max-age-days N] [--max-size-mb N] [--include-workspace] [--json]` safely
+reclaims corrupt, stale, aged, or over-budget generated cache entries while
+skipping active reader leases and preserving `archives/`, `vendor/`,
+`stat-index/`, and `.ocpkg/bin/`. `ocpkg clean` clears local build
+artifacts, `ocpkg clean --global` clears the shared cache stores, and
+`ocpkg version` prints the tool version.
 
 The [disk usage plan](../docs/disk-usage-plan.md) describes which artifacts
 are shared today and proposes reuse across worktrees, relocatable debug

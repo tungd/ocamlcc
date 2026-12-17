@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-17 (agent) — Implemented all five [worktree disk-usage milestones](concepts/package-catalog.md#reuse-across-worktrees): (`c1e677f`) read-only `ocpkg disk [--json]` and `tools/disk-usage.py` over `ocpkg_lstat_disk`; (`9184ff0`) consolidated all host tests into isolated `build/host/test/runner.exe`, shrinking `build_host/test` from `889.7 MiB` to `18.4 MiB` allocated (`97.9%` reduction; total `build/` `1.4 GiB` to `555.0 MiB`); (`867edf6`) skipped redundant `.o` copies and added `Sys_util.clone_file` (`clonefile`/`FICLONE`/streaming); (`fac8f5c`) shared `unit/` and `proof/` caches across worktrees via relative `source_path`, `-fdebug-prefix-map`, and `unit-manifest.json`; (`a1d39db`) added `Build_cache` reader leases and safe `ocpkg prune`. Verified with `okf_validate.py --strict` and `ocpkg_worktree_reuse`.
+
 - 2026-12-17 — Added hosted [signal delivery](/concepts/stdlib-compatibility.md#signal-delivery) at ARC polls and [test packages](/concepts/package-catalog.md#native-test-tooling) for native CDP, Testcontainers and Bisect.
 
 - 2026-12-15 (codex/1) — Updated the [roadmap](concepts/roadmap.md) and [package catalog](concepts/package-catalog.md) with plans for capability verification, inline first-party contracts, third-party `.mlc` files, compact review, predictable memory and shared storage across worktrees. See `docs/verification-plan.md` and `docs/disk-usage-plan.md`. The compiler and package formats are unchanged.

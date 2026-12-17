@@ -85,10 +85,13 @@ goals to specific changes and regression cases.[^verification-plan]
 - **Memory predictability.** Explain allocation, retention and external
   buffers separately. Track costs across input sizes and thread counts.
   Extend verification to writes and handle lifetimes as the model grows.
-- **Disk use.** Measure the extra bytes per checkout, including shared
-  cache growth, test binaries and debug symbols. Reuse unchanged inputs
-  across worktrees without sharing writable outputs. Preserve debugging
-  and active readers when reclaiming storage.[^disk-plan]
+- **Disk use.** Implemented workspace and shared-cache accounting
+  (`ocpkg disk [--json]`, `tools/disk-usage.py`), the shared isolated host
+  test runner (`build/host/test/runner.exe`), CoW staging clones
+  (`Sys_util.clone_file`), cross-worktree unit/proof reuse with relocatable
+  source paths and per-worktree `unit-manifest.json`, and reader-leased safe
+  pruning (`ocpkg prune`). Verified in `ocpkg_worktree_reuse`,
+  `pkg_disk_test`, `pkg_prune_test`, and `build_cache_test`.[^disk-plan]
 
 ## Existing work areas
 

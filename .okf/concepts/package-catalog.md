@@ -317,13 +317,17 @@ downstream executable or shared-library linker arguments with `ldflag`.
 C source and header names may contain hyphens, so recipes can preserve
 upstream header names and their corresponding includes.
 
-## Proposed reuse across worktrees
+## Reuse across worktrees
 
-Application units, proofs and link receipts currently live under each
-workspace's `.ocpkg/cache/`. The plan in `docs/disk-usage-plan.md` would
-share immutable units and successful proofs with matching inputs.
-Path-sensitive output, worktree-specific debug locations and safe
-eviction during concurrent use need separate handling.[^disk-plan]
+Immutable root units (`OCPKG_CACHE/unit`), path-package builds, and verified
+proof receipts (`OCPKG_CACHE/proof`) are shared across checkouts using
+worktree-relative source identities (`short_path`, `-fdebug-prefix-map` for
+C debug info) while keeping link receipts, binaries, and per-checkout
+`unit-manifest.json` / `proof/manifest.txt` files local. Staging and
+publication use CoW clones (`Sys_util.clone_file`: `clonefile`/`FICLONE` with
+streaming fallback), `Build_cache` tracks `last-used` markers and OS-level
+reader leases across builds, `ocpkg disk [--json]` reports read-only byte
+counts, and `ocpkg prune` safely reclaims stale or over-budget entries.[^disk-plan]
 
 [^disk-plan]: The disk plan distinguishes workspace growth, shared cache
     growth and temporary build files.
