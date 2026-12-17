@@ -261,25 +261,52 @@ def build_graph(library, binaries, tests, dependencies):
          implicit=["$host/ocamlcc.a", "$host/ocpkg.a", "$host/curl-link.args"],
          link_args="-args $host/curl-link.args")
 
+    runner = "$host/test/runner.exe"
+    unit_cmxs = []
+    unit_cmis = []
+    test_stems = []
     test_targets = []
     for path in tests:
-        base = f"$host/test/{path.stem}"
-        unit(path, base, roots)
-        archives = list(compiler)
-        archive_objects = ["$host/ocamlcc.a"]
-        if set(dependencies[path]) & PACKAGE_MODULES:
-            archives.extend(package)
-            archive_objects.append("$host/ocpkg.a")
-        executable = base + ".exe"
-        edge(executable, "host_link", archives + [base + ".cmx"], implicit=archive_objects)
-        args = TEST_ARGS.get(path.stem, [])
+        stem = path.stem
+        test_stems.append(stem)
+        unit_base = f"$host/test/{stem}_unit"
+        wrapped = unit_base + ".ml"
+        edge(wrapped, "host_test_wrap", [path], implicit=["tools/gen-host-test-wrapper.py"])
+        deps = []
+        for name in dependencies[path]:
+            if name in roots:
+                deps.append(roots[name] + ".cmi")
+            if name in implementations:
+                deps.append(roots[name] + ".cmx")
+        edge(unit_base + ".cmx", "host_test_compile", [wrapped],
+             implicit=sorted(set(deps)),
+             outputs=[unit_base + ".o", unit_base + ".cmi"])
+        unit_cmxs.append(unit_base + ".cmx")
+        unit_cmis.append(unit_base + ".cmi")
+
+    runner_src = "$host/test/runner.ml"
+    runner_base = "$host/test/runner"
+    edge(runner_src, "host_test_runner_gen", [],
+         implicit=["tools/gen-host-test-wrapper.py"],
+         tests=" ".join(test_stems))
+    edge(runner_base + ".cmx", "host_test_compile", [runner_src],
+         implicit=unit_cmis,
+         outputs=[runner_base + ".o", runner_base + ".cmi"])
+    edge(runner, "host_link",
+         compiler + package + unit_cmxs + [runner_base + ".cmx"],
+         implicit=["$host/ocamlcc.a", "$host/ocpkg.a"])
+
+    for path in tests:
+        stem = path.stem
+        args = TEST_ARGS.get(stem, [])
         expected = path.with_suffix(".expected")
-        target = f"test_host_{path.stem}"
+        target = f"test_host_{stem}"
         if expected.is_file():
-            edge(target, "host_golden_test", [executable], implicit=[*args, str(expected)],
-                 args=" ".join(args), expected=str(expected))
+            edge(target, "host_golden_test", [runner], implicit=[*args, str(expected)],
+                 args=" ".join(args), expected=str(expected), test_name=stem)
         else:
-            edge(target, "host_test", [executable], implicit=args, args=" ".join(args))
+            edge(target, "host_test", [runner], implicit=args,
+                 args=" ".join(args), test_name=stem)
         test_targets.append(target)
     edge("test_host", "phony", test_targets)
     for generate in (qbe_edges, runtime_edges, example_edges):

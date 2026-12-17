@@ -106,14 +106,26 @@ rule host_link
   command = $ocamlopt $host_flags -o $out.tmp $host_libraries $in $link_args && mv -f $out.tmp $out
   description = OCAML LINK $out
 
+rule host_test_wrap
+  command = python3 tools/gen-host-test-wrapper.py wrap $in $out
+  description = WRAP $out
+
+rule host_test_runner_gen
+  command = python3 tools/gen-host-test-wrapper.py runner $out $tests
+  description = GEN $out
+
+rule host_test_compile
+  command = $ocamlopt $host_flags -I $host/test -c -o $out $in
+  description = OCAMLOPT $out
+
 rule host_test
-  command = $in $args
-  description = TEST $in
+  command = OCAMLCC_HOST_TEST=$test_name $in $args
+  description = TEST $test_name
   pool = console
 
 rule host_golden_test
-  command = $in $args > ${in}.actual && diff -u $expected ${in}.actual
-  description = TEST $in
+  command = OCAMLCC_HOST_TEST=$test_name $in $args > $host/test/${test_name}.actual && diff -u $expected $host/test/${test_name}.actual
+  description = TEST $test_name
   pool = console
 
 rule occ_compat
