@@ -75,3 +75,64 @@ CAMLprim value ocpkg_digest_stat(value path)
     return digest_stat(path);
 #endif
 }
+
+static value lstat_disk(value path)
+{
+    CAMLparam1(path);
+    CAMLlocal5(result, device, inode, size, alloc);
+    struct stat info;
+    const char *name = String_val(path);
+    if (memchr(name, '\0', caml_string_length(path)) != NULL)
+        CAMLreturn(stat_error("path contains NUL"));
+#ifdef _WIN32
+    if (stat(name, &info) != 0)
+#else
+    if (lstat(name, &info) != 0)
+#endif
+        CAMLreturn(stat_error(strerror(errno)));
+
+    int kind = 3;
+    if (S_ISREG(info.st_mode))
+        kind = 0;
+    else if (S_ISDIR(info.st_mode))
+        kind = 1;
+#ifdef S_ISLNK
+    else if (S_ISLNK(info.st_mode))
+        kind = 2;
+#endif
+
+    device = caml_copy_int64((int64_t) info.st_dev);
+    inode = caml_copy_int64((int64_t) info.st_ino);
+    size = caml_copy_int64((int64_t) info.st_size);
+#ifdef _WIN32
+    alloc = size;
+#else
+    alloc = caml_copy_int64((int64_t) info.st_blocks * 512LL);
+#endif
+    result = caml_alloc_tuple(6);
+    Store_field(result, 0, device);
+    Store_field(result, 1, inode);
+    Store_field(result, 2, Val_long((long) info.st_nlink));
+    Store_field(result, 3, size);
+    Store_field(result, 4, alloc);
+    Store_field(result, 5, Val_long(kind));
+    device = caml_alloc_small(1, 0);
+    Store_field(device, 0, result);
+    CAMLreturn(device);
+}
+
+#ifdef OCAMLCC_CAML_ALLOC
+static value arc_lstat_disk(const value *args)
+{
+    return lstat_disk(args[0]);
+}
+#endif
+
+CAMLprim value ocpkg_lstat_disk(value path)
+{
+#ifdef OCAMLCC_CAML_ALLOC
+    return ocamlcc_caml_call(arc_lstat_disk, (const value[]){path});
+#else
+    return lstat_disk(path);
+#endif
+}

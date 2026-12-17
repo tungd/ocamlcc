@@ -8,6 +8,7 @@ let usage = {|Usage: ocpkg <command>
   remove name ...         Remove direct dependencies and unused vendor trees
   upgrade [name ...]      Adopt catalog recipes for selected dependencies
   clean [--global]       Clear workspace or shared cache artifacts
+  disk [--json]           Report workspace and shared cache disk usage
   version                 Show the tool version
   vendor [--offline]      Freeze and verify the workspace vendor tree
   tidy                    Canonicalize requirements and update the lock
@@ -187,6 +188,10 @@ let run = function
   | ["clean"; "--global"] ->
       let* cache = Pkg_project.cache_dir () in
       clean cache ["pkg"; "path-unit"; "ppx-ast"; "stdlib"; "runtime"; "stat-index"; "archives"; "occ-unit"; "occ-obj"; "occ-c"]
+  | (["disk"] | ["disk"; "--json"]) as args ->
+      let+ output = Pkg_disk.run ~json:(List.mem "--json" args) () in
+      print_string output;
+      if not (String.ends_with ~suffix:"\n" output) then print_newline ()
   | ["version"] | ["--version"] -> print_endline ("ocpkg " ^ Ocpkg_version.value); Ok ()
   | ["vendor"] -> with_project (fun workspace -> vendor workspace ~offline:false)
   | ["vendor"; "--offline"] -> with_project (fun workspace -> vendor workspace ~offline:true)
