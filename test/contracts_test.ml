@@ -79,4 +79,73 @@ val decide : bool -> bool option
   let first = canonical (List.hd specs) in
   assert (first = "r = resolve x ensures ((Option.is_some x) -> (r = (Option.get x))) ensures ((not (Option.is_some x)) -> (r = 0))");
   invalid "val f : bool option -> int (*@ r = f x ensures Option.get x = r *)";
-  invalid "val f : int -> int (*@ r = f x requires Option.is_some x *)"
+  invalid "val f : int -> int (*@ r = f x requires Option.is_some x *)";
+
+  (* Capability clauses: empty set, singleton, sorted canonical set, combined
+     with value predicates, and effect-only non-scalar signatures. *)
+  let cap_source = {|val accepts : int -> bool
+(*@ r = accepts n
+    needs {}
+    ensures r = (n >= 0) *)
+
+val now : unit -> float
+(*@ r = now u needs {clock} *)
+
+val fetch : string -> bool -> int list
+(*@ r = fetch url retry needs {network, clock} *)
+
+val iter : (int -> unit) -> int list -> unit
+(*@ r = iter fn xs needs {filesystem} *)
+
+val labeled : path:string -> int -> unit
+(*@ r = labeled path n needs {filesystem} *)
+|} in
+  let cap_specs = ok (parse cap_source) in
+  assert (List.length cap_specs = 5);
+  assert (List.map canonical cap_specs = [
+    "r = accepts n needs {} ensures (r = (n >= 0))";
+    "r = now u needs {clock}";
+    "r = fetch url retry needs {clock, network}";
+    "r = iter fn xs needs {filesystem}";
+    "r = labeled path n needs {filesystem}";
+  ]);
+  (* Canonical forms round-trip cleanly. *)
+  let roundtrip =
+    List.map2 (fun orig can ->
+      let decl = Printf.sprintf "%s\n(*@ %s *)" orig can in
+      List.map canonical (ok (parse decl)))
+      ["val accepts : int -> bool";
+       "val now : unit -> float";
+       "val fetch : string -> bool -> int list";
+       "val iter : (int -> unit) -> int list -> unit";
+       "val labeled : path:string -> int -> unit"]
+      (List.map canonical cap_specs)
+  in
+  assert (List.flatten roundtrip = List.map canonical cap_specs);
+  (* Order of needs vs requires/ensures is canonicalized. *)
+  let reordered =
+    ok (parse "val accepts : int -> bool (*@ r = accepts n ensures r = (n >= 0) needs {} *)")
+  in
+  assert (canonical (List.hd reordered) = "r = accepts n needs {} ensures (r = (n >= 0))");
+  (* Effect-only contracts add no runtime wrapper; mixed contracts still wrap ensures. *)
+  let effect_only = ok (parse "val now : unit -> float (*@ r = now u needs {clock} *)") in
+  let impl = Parse.implementation (Lexing.from_string "let now () = 0.0\nlet accepts n = n >= 0") in
+  assert (ok (instrument effect_only impl) = impl);
+  let mixed = ok (parse "val accepts : int -> bool (*@ r = accepts n needs {} ensures r = (n >= 0) *)") in
+  let wrapped_mixed = ok (instrument mixed impl) in
+  assert (wrapped_mixed <> impl);
+  let mixed_src = Format.asprintf "%a" Pprintast.structure wrapped_mixed in
+  assert (String.split_on_char '"' mixed_src |> List.mem "range.mli:1: accepts ensures");
+  (* Invalid capability clauses and mixed value/non-scalar contracts. *)
+  List.iter invalid [
+    "val f : int -> int (*@ r = f x needs {gpu} *)";
+    "val f : int -> int (*@ r = f x needs {clock, clock} *)";
+    "val f : int -> int (*@ r = f x needs {} needs {clock} *)";
+    "val f : int -> int (*@ r = f x needs {clock,} *)";
+    "val f : int -> int (*@ r = f x needs *)";
+    "val f : int -> int (*@ r = f needs ensures r = needs *)";
+    "val f : string -> bool (*@ r = f s requires s = 0 *)";
+    "val f : string -> bool (*@ r = f s ensures r = true *)";
+    "val f : x:int -> int (*@ r = f x ensures r = x *)";
+    "val v : int (*@ r = v needs {} *)";
+  ]

@@ -1,5 +1,13 @@
 (** Optional contracts attached to top-level [.mli] value declarations. *)
-type sort = Int | Bool | Array of sort | Option of sort
+type sort = Int | Bool | Array of sort | Option of sort | Other
+
+type capability = Clock | Filesystem | Network
+
+val capability_name : capability -> string
+val capability_of_name : string -> capability option
+val compare_capability : capability -> capability -> int
+
+type needs_clause = { caps : capability list; loc : Location.t }
 
 type op =
   | Add | Sub | Mul | Div | Mod
@@ -24,6 +32,7 @@ type t = {
   args : (string * sort) list;
   result : string;
   returns : sort;
+  needs : needs_clause option;
   requires : clause list;
   ensures : clause list;
   loc : Location.t;

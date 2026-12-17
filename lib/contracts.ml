@@ -1,5 +1,22 @@
 (** Optional contracts attached to top-level [.mli] value declarations. *)
-type sort = Int | Bool | Array of sort | Option of sort
+type sort = Int | Bool | Array of sort | Option of sort | Other
+
+type capability = Clock | Filesystem | Network
+
+let capability_name = function
+  | Clock -> "clock"
+  | Filesystem -> "filesystem"
+  | Network -> "network"
+
+let capability_of_name = function
+  | "clock" -> Some Clock
+  | "filesystem" -> Some Filesystem
+  | "network" -> Some Network
+  | _ -> None
+
+let compare_capability a b = Stdlib.compare a b
+
+type needs_clause = { caps : capability list; loc : Location.t }
 
 type op =
   | Add | Sub | Mul | Div | Mod
@@ -24,6 +41,7 @@ type t = {
   args : (string * sort) list;
   result : string;
   returns : sort;
+  needs : needs_clause option;
   requires : clause list;
   ensures : clause list;
   loc : Location.t;
@@ -39,16 +57,28 @@ let error (loc : Location.t) fmt =
     raise (Invalid (Printf.sprintf "%s:%d:%d: contract: %s"
       p.pos_fname p.pos_lnum (p.pos_cnum - p.pos_bol + 1) why))) fmt
 
-let rec sort typ =
+let rec strict_sort typ =
   match typ.ptyp_desc with
   | Ptyp_constr ({txt=Lident "int";_}, []) -> Int
   | Ptyp_constr ({txt=Lident "bool";_}, []) -> Bool
-  | Ptyp_constr ({txt=Lident "array";_}, [elt]) -> Array (sort elt)
+  | Ptyp_constr ({txt=Lident "array";_}, [elt]) -> Array (strict_sort elt)
   | Ptyp_constr ({txt=Lident "option";_}, [elt]) ->
-      (match sort elt with
+      (match strict_sort elt with
        | (Int | Bool) as scalar -> Option scalar
        | _ -> error typ.ptyp_loc "expected int option or bool option")
   | _ -> error typ.ptyp_loc "expected int, bool, option or array"
+
+let rec loose_sort typ =
+  match typ.ptyp_desc with
+  | Ptyp_constr ({txt=Lident "int";_}, []) -> Int
+  | Ptyp_constr ({txt=Lident "bool";_}, []) -> Bool
+  | Ptyp_constr ({txt=Lident "array";_}, [elt]) ->
+      (match loose_sort elt with Other -> Other | s -> Array s)
+  | Ptyp_constr ({txt=Lident "option";_}, [elt]) ->
+      (match loose_sort elt with
+       | (Int | Bool) as scalar -> Option scalar
+       | _ -> Other)
+  | _ -> Other
 
 module Formula = struct
   open Parser
@@ -70,7 +100,7 @@ module Formula = struct
     advance p
 
   let identifier p = match p.token with
-    | LIDENT ("requires" | "ensures") -> error (here p) "expected a variable"
+    | LIDENT ("needs" | "requires" | "ensures") -> error (here p) "expected a variable"
     | LIDENT name -> advance p; name
     | _ -> error (here p) "expected a variable"
 
@@ -170,30 +200,72 @@ module Formula = struct
     let name = identifier p in
     if name <> value.pval_name.txt then
       error loc "expected a contract for %s, got %s" value.pval_name.txt name;
-    let rec signature args typ = match typ.ptyp_desc with
-      | Ptyp_arrow (Nolabel, arg, rest) ->
+    let rec signature args has_labelled typ = match typ.ptyp_desc with
+      | Ptyp_arrow (label, arg, rest) ->
           let x = identifier p in
-          if x = result || List.mem_assoc x args then error loc "duplicate variable %s" x;
-          signature ((x, sort arg)::args) rest
-      | Ptyp_arrow _ -> error loc "labelled and optional arguments are unsupported"
-      | _ -> List.rev args, sort typ
+          if x = result || List.exists (fun (n, _, _) -> n = x) args then
+            error loc "duplicate variable %s" x;
+          let is_labelled = label <> Asttypes.Nolabel in
+          let s = if is_labelled then Other else loose_sort arg in
+          signature ((x, s, arg) :: args) (has_labelled || is_labelled) rest
+      | _ -> List.rev args, has_labelled, typ
     in
-    let args, returns = signature [] value.pval_type in
-    if args = [] then error loc "a contract requires a function";
+    let raw_args, has_labelled, return_typ = signature [] false value.pval_type in
+    if raw_args = [] then error loc "a contract requires a function";
+    let args = List.map (fun (x, s, _) -> x, s) raw_args in
+    let returns = loose_sort return_typ in
+    let value_checked = ref false in
+    let ensure_value_signature () =
+      if not !value_checked then begin
+        if has_labelled then error loc "labelled and optional arguments are unsupported";
+        List.iter (fun (_, _, arg_typ) -> ignore (strict_sort arg_typ)) raw_args;
+        ignore (strict_sort return_typ);
+        value_checked := true
+      end
+    in
     let clause env =
+      ensure_value_signature ();
       let loc = here p in
       advance p;
       match formula p env with
       | expr, Bool -> {expr; loc}
       | _ -> error loc "contract clause must be boolean"
     in
-    let rec clauses pre post = match p.token with
-      | LIDENT "requires" -> clauses (clause args :: pre) post
-      | LIDENT "ensures" -> clauses pre (clause ((result, returns)::args) :: post)
-      | EOF when pre <> [] || post <> [] ->
-          {name; args; result; returns; requires=List.rev pre; ensures=List.rev post; loc}
-      | _ -> error (here p) "expected requires or ensures"
-    in clauses [] []
+    let needs_clause has_needs =
+      let nloc = here p in
+      if has_needs <> None then error nloc "duplicate needs clause";
+      advance p;
+      expect p LBRACE "{";
+      let rec items acc = match p.token with
+        | RBRACE -> advance p; List.rev acc
+        | LIDENT cap_name ->
+            let cloc = here p in
+            let cap = match capability_of_name cap_name with
+              | Some cap -> cap
+              | None -> error cloc "unknown capability %s" cap_name
+            in
+            if List.mem cap acc then error cloc "duplicate capability %s" cap_name;
+            advance p;
+            (match p.token with
+             | COMMA ->
+                 advance p;
+                 if p.token = RBRACE then error (here p) "expected capability name"
+                 else items (cap :: acc)
+             | RBRACE -> advance p; List.rev (cap :: acc)
+             | _ -> error (here p) "expected , or }")
+        | _ -> error (here p) "expected capability name or }"
+      in
+      let caps = List.sort compare_capability (items []) in
+      Some {caps; loc = nloc}
+    in
+    let rec clauses needs pre post = match p.token with
+      | LIDENT "needs" -> clauses (needs_clause needs) pre post
+      | LIDENT "requires" -> clauses needs (clause args :: pre) post
+      | LIDENT "ensures" -> clauses needs pre (clause ((result, returns)::args) :: post)
+      | EOF when pre <> [] || post <> [] || needs <> None ->
+          {name; args; result; returns; needs; requires=List.rev pre; ensures=List.rev post; loc}
+      | _ -> error (here p) "expected needs, requires or ensures"
+    in clauses None [] []
 end
 
 let parse ~filename source =
@@ -248,6 +320,10 @@ let canonical c =
   let clause name clause = add name; emit clause.expr in
   add c.result; add " = "; add c.name;
   List.iter (fun (x, _) -> add " "; add x) c.args;
+  Option.iter (fun (n : needs_clause) ->
+    add " needs {";
+    add (String.concat ", " (List.map capability_name n.caps));
+    add "}") c.needs;
   List.iter (clause " requires ") c.requires;
   List.iter (clause " ensures ") c.ensures;
   Buffer.contents b
@@ -335,4 +411,5 @@ module Wrapper = struct
 end
 
 let instrument contracts ast =
-  Ok (ast @ List.map Wrapper.export contracts)
+  let checked = List.filter (fun c -> c.requires <> [] || c.ensures <> []) contracts in
+  Ok (ast @ List.map Wrapper.export checked)
