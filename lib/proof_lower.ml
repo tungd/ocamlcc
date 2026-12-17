@@ -8,6 +8,7 @@ let rec has_sort ty sort =
   | Types.Tpoly (body, []), _ -> has_sort body sort
   | Types.Tconstr (path, [], _), Contracts.Int -> Path.same path Predef.path_int
   | Tconstr (path, [], _), Bool -> Path.same path Predef.path_bool
+  | Tconstr (path, [], _), Unit -> Path.same path Predef.path_unit
   | Tconstr (path, [t], _), Array s -> Path.same path Predef.path_array && has_sort t s
   | Tconstr (path, [t], _), Option s -> Path.same path Predef.path_option && has_sort t s
   | _ -> false
@@ -33,6 +34,8 @@ let rec evaluate t env guard e =
   | Texp_constant (Const_int n) -> IR.integer t loc n
   | Texp_construct (_, c, []) when has_sort e.exp_type Bool ->
       IR.bool (c.cstr_name = "true")
+  | Texp_construct (_, c, []) when has_sort e.exp_type Unit && c.cstr_name = "()" ->
+      IR.unit_val
   | Texp_construct (_, c, args) when is_option e.exp_type ->
       (match c.cstr_name, args with
        | "None", [] -> IR.optional None
@@ -52,6 +55,13 @@ let rec evaluate t env guard e =
       let arm truth = evaluate t env (IR.branch t guard test truth) in
       let yes = arm true yes in
       IR.merge t loc test yes (arm false no)
+  | Texp_ifthenelse (condition, yes, None) when has_sort e.exp_type Unit ->
+      let test = eval condition in
+      ignore (evaluate t env (IR.branch t guard test true) yes);
+      IR.unit_val
+  | Texp_sequence (first, rest) ->
+      ignore (eval first);
+      eval rest
   | Texp_apply ({exp_desc=Texp_ident (_, _, {val_kind=Val_prim p; _}); _}, args) ->
       let name = p.prim_name in
       let args = List.map (function
@@ -142,6 +152,9 @@ let rec body_value t env e =
       IR.prove t lemma.exp_loc "lemma" guard claim;
       IR.restrict t claim true;
       body_value t env rest
+  | Texp_sequence (first, rest) ->
+      ignore (evaluate t env guard first);
+      body_value t env rest
   | Texp_let (Nonrecursive, [binding], body) ->
       let value = evaluate t env guard binding.vb_expr in
       body_value t (bind env binding.vb_pat value) body
@@ -187,6 +200,6 @@ let lower bits (spec : Contracts.t) (impl : implementation) =
              | _ -> reject spec.loc "expected a fully applied exhaustive function")
         | _ -> reject spec.loc "parameter outside verification fragment" in
       let checks = IR.finish t (apply Ident.Map.empty params (IR.arguments t)) in
-      if checks = [] then reject spec.loc "contract generates no obligations";
+      if checks = [] && spec.writes = None then reject spec.loc "contract generates no obligations";
       checks
   | _ -> reject spec.loc "expected a direct nonrecursive function binding"

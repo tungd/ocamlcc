@@ -41,6 +41,7 @@ let imports_digest store =
 let collect workspace opts =
   let specs = Hashtbl.create 8 and work = ref [] in
   let caps = Capability_analysis.create () in
+  let resources = Resource_analysis.create () in
   let imported_digest = ref (imports_digest Library_contracts.empty) in
   let interface ~modname (sg : Typedtree.signature) =
     let filename = !Location.input_name in
@@ -48,9 +49,12 @@ let collect workspace opts =
     | Error reason -> Location.raise_errorf "%s" reason
     | Ok contracts ->
         List.iter (fun (spec : Contracts.t) ->
+          Resource_analysis.add_contract resources ~modname spec;
           let symbol = modname ^ "." ^ spec.name in
           if opts.symbol = None || opts.symbol = Some symbol then begin
-            let has_value_clauses = spec.requires <> [] || spec.ensures <> [] in
+            let has_value_clauses =
+              spec.requires <> [] || spec.ensures <> [] || spec.writes <> None
+            in
             let value_work = ref (
               if has_value_clauses then Some (Error (spec.loc, "missing implementation"))
               else None)
@@ -64,6 +68,7 @@ let collect workspace opts =
           end) contracts in
   let implementation ~modname (impl : Typedtree.implementation) =
     Capability_analysis.add_implementation caps ~modname impl.structure impl.signature;
+    Resource_analysis.add_implementation resources ~modname impl.structure impl.signature;
     List.iter (fun (spec, value_work) ->
       value_work := Some (try Ok (Proof_lower.lower opts.bits spec impl)
         with IR.Unsupported (loc, reason) -> Error (loc, reason))) (Hashtbl.find_all specs modname) in
@@ -71,16 +76,22 @@ let collect workspace opts =
     imported_digest := imports_digest store;
     List.iter (fun (canonical, display, summary) ->
       Capability_analysis.add_import caps ~canonical ~display summary)
-      (Library_contracts.capability_imports store)
+      (Library_contracts.capability_imports store);
+    List.iter (fun (e : Library_contracts.entry) ->
+      Option.iter (fun s ->
+        Resource_analysis.add_signature resources ~canonical:e.symbol s;
+        List.iter (fun alias -> Resource_analysis.add_signature resources ~canonical:alias s) e.aliases)
+        (Resource_analysis.signature_of_contract e.spec))
+      (Library_contracts.entries store)
   in
   let* () = Workspace.inspect workspace ~on_contracts ~interface ~implementation () in
   if !work = [] then Error "no matching interface contracts"
-  else Ok (List.rev !work, Capability_analysis.solve caps, !imported_digest)
+  else Ok (List.rev !work, Capability_analysis.solve caps, Resource_analysis.solve resources, !imported_digest)
 
 let run workspace args =
   let started = Unix.gettimeofday () in
   let* opts = options {json=false; compact=false; bits=63; timeout_ms=10000; export=None; symbol=None} args in
-  let* work, cap_results, imp_digest = collect workspace opts in
+  let* work, cap_results, res_results, imp_digest = collect workspace opts in
   let* sum_cache = Summary_cache.create ~root:workspace.root in
   let solver_state = ref None in
   let get_solver () =
@@ -179,9 +190,17 @@ let run workspace args =
                    emit "conditional" ("assuming " ^ String.concat "; " assumptions) [] [] [] assumptions
                  else
                    emit "proved" "" [] [] [] []);
+    (match Resource_analysis.find res_results symbol with
+     | None -> ()
+     | Some { status; reason; paths } ->
+         incr computed;
+         report spec.loc "resource" status false [] ~via:paths reason);
     match !value_work with
     | None -> Ok ()
     | Some (Error (loc, reason)) -> report loc "implementation" "unsupported" false [] reason; Ok ()
+    | Some (Ok []) ->
+        if spec.writes <> None then report spec.loc "writes" "proved" false [] "";
+        Ok ()
     | Some (Ok checks) ->
         let* solver = get_solver () in
         (* SMT operations are total. If a guard, invariant or safety check

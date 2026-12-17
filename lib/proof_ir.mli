@@ -19,6 +19,7 @@ val merge : t -> Location.t -> value -> value -> value -> value
 val optional : value option -> value
 val option_parts : Location.t -> value -> value * value option
 val bool : bool -> value
+val unit_val : value
 val integer : t -> Location.t -> int -> value
 val primitive : t -> Location.t -> value -> string -> value list -> value
 val finish : t -> value -> obligation list

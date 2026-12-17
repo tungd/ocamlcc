@@ -10,9 +10,18 @@ type obligation = {
 }
 
 type value =
+  | Unit
   | Scalar of sort * string
   | Vector of value * sort * string * string
   | Optional of value * value option
+
+type region_state = {
+  element : sort;
+  region_id : string;
+  init_data : string;
+  mutable cur_data : string;
+}
+
 type t = {
   bits : int;
   spec : Contracts.t;
@@ -21,6 +30,8 @@ type t = {
   mutable reads : int;
   mutable inputs : (string * string) list;
   mutable bindings : (string * value) list;
+  regions : (string, region_state) Hashtbl.t;
+  mutable region_order : string list;
   mutable guard : value;
   mutable checks : obligation list;
 }
@@ -32,6 +43,7 @@ let scalar loc sort = function
   | _ -> unsupported loc "unexpected operand type"
 
 let bool b = Scalar (Bool, string_of_bool b)
+let unit_val = Unit
 let bv width = sprintf "(_ BitVec %d)" width
 let typ t = function
   | Int -> bv t.bits
@@ -62,18 +74,23 @@ let input t label sort =
 
 let parameter t (name, sort) =
   let value = match sort with
-    | Option element ->
+    | Contracts.Unit -> Unit
+    | Contracts.Option element ->
         let present = input t (name ^ ".is_some") Bool in
         Optional (present, Some (input t (name ^ ".value") element))
-    | Array element ->
-        let length = input t (name ^ ".length") Int and data = fresh t in
-        bprintf t.program "(assert (bvsge %s (_ bv0 %d)))\n(declare-const %s (Array %s %s))\n"
-          (scalar t.spec.loc Int length) t.bits data (bv t.bits) (typ t element);
+    | Contracts.Array element ->
+        let length = input t (name ^ ".length") Int in
+        let data = fresh t in
+        let region = fresh t in
+        bprintf t.program "(assert (bvsge %s (_ bv0 %d)))\n(declare-const %s %s)\n(declare-const %s (Array %s %s))\n"
+          (scalar t.spec.loc Int length) t.bits region (bv t.bits) data (bv t.bits) (typ t element);
         (* Native array payloads occupy eight bytes per element and fit
            a uint32 size. Embedded blocks store a uint16 field count. *)
         bprintf t.program "(assert (bvsle %s (_ bv%d %d)))\n"
           (scalar t.spec.loc Int length) (if t.bits = 31 then 65535 else 536870911) t.bits;
-        Vector (length, element, data, name)
+        Hashtbl.replace t.regions name { element; region_id = region; init_data = data; cur_data = data };
+        t.region_order <- t.region_order @ [name];
+        Vector (length, element, region, name)
     | _ -> input t name sort in
   name, value
 
@@ -92,6 +109,7 @@ let option_parts loc = function
 
 let rec merge t loc condition yes no =
   match yes, no with
+  | Unit, Unit -> Unit
   | Scalar (s, y), Scalar (s', n) when s = s' ->
       define t s (sprintf "(ite %s %s %s)" (scalar loc Bool condition) y n)
   | Optional (a, x), Optional (b, y) ->
@@ -154,10 +172,11 @@ let primitive t loc guard name args =
   | "%boolnot", [v] -> negate t loc v
   | "%negint", [v] -> binary t loc ~checked:false guard Sub (integer t loc 0) v
   | "%array_length", [v] -> length loc v
-  | "%array_safe_get", [Vector (n, element, data, name); index] ->
+  | "%array_safe_get", [Vector (n, element, _region, name); index] ->
       let i = scalar loc Int index in
       check t loc "bounds" guard
         (sprintf "(and (bvsge %s (_ bv0 %d)) (bvslt %s %s))" i t.bits i (scalar loc Int n));
+      let rstate = Hashtbl.find t.regions name in
       (* Retain selected values in scalar models, including the index
          when it is itself computed. Array sharing stays in the SMT term. *)
       let label = sprintf "%s.read%d" name t.reads in
@@ -167,17 +186,65 @@ let primitive t loc guard name args =
         bprintf t.program "(assert (= %s %s))\n" (scalar loc sort value) expression;
         value in
       ignore (observe ".index" Int i);
-      observe ".value" element (sprintf "(select %s %s)" data i)
+      observe ".value" element (sprintf "(select %s %s)" rstate.cur_data i)
+  | "%array_safe_set", [Vector (n, element, reg, name); index; newval] ->
+      let i = scalar loc Int index and v = scalar loc element newval in
+      check t loc "bounds" guard
+        (sprintf "(and (bvsge %s (_ bv0 %d)) (bvslt %s %s))" i t.bits i (scalar loc Int n));
+      Option.iter (fun (w : Contracts.name_set_clause) ->
+        if not (List.mem name w.names) then
+          check t loc "region write" guard "false";
+        List.iter (fun other_name ->
+          if other_name <> name && not (List.mem other_name w.names) then
+            match Hashtbl.find_opt t.regions other_name with
+            | Some other when other.element = element ->
+                check t loc "alias write" guard (sprintf "(distinct %s %s)" reg other.region_id)
+            | _ -> ()) t.region_order) t.spec.writes;
+      let arr_typ = sprintf "(Array %s %s)" (bv t.bits) (typ t element) in
+      let g = scalar loc Bool guard in
+      let rstate = Hashtbl.find t.regions name in
+      let next_data = fresh t in
+      bprintf t.program "(define-fun %s () %s (ite %s (store %s %s %s) %s))\n"
+        next_data arr_typ g rstate.cur_data i v rstate.cur_data;
+      rstate.cur_data <- next_data;
+      List.iter (fun other_name ->
+        if other_name <> name then
+          match Hashtbl.find_opt t.regions other_name with
+          | Some other when other.element = element ->
+              let next_other = fresh t in
+              bprintf t.program "(define-fun %s () %s (ite (and %s (= %s %s)) (store %s %s %s) %s))\n"
+                next_other arr_typ g reg other.region_id other.cur_data i v other.cur_data;
+              other.cur_data <- next_other
+          | _ -> ()) t.region_order;
+      Unit
   | _, [a; b] -> binary t loc ~checked:false guard (op name) a b
   | _ -> unsupported loc ("unmodeled application " ^ name)
 
 let clause t (c : clause) =
   let loc = c.loc in
+  let select_element ~old guard arr_e idx_e =
+    match arr_e, idx_e with
+    | Vector (n, element, _region, name), idx ->
+        let i = scalar loc Int idx in
+        check t loc "bounds" guard
+          (sprintf "(and (bvsge %s (_ bv0 %d)) (bvslt %s %s))" i t.bits i (scalar loc Int n));
+        let rstate = Hashtbl.find t.regions name in
+        let data = if old then rstate.init_data else rstate.cur_data in
+        define t element (sprintf "(select %s %s)" data i)
+    | _ -> unsupported loc "expected array and integer index"
+  in
   let rec emit guard = function
     | Var name -> List.assoc name t.bindings
     | Integer n -> integer t loc n
     | Boolean b -> bool b
     | Length x -> length loc (emit guard x)
+    | Select (a, i) -> select_element ~old:false guard (emit guard a) (emit guard i)
+    | Old_select (a, i) -> select_element ~old:true guard (emit guard a) (emit guard i)
+    | Disjoint (a, b) ->
+        (match emit guard a, emit guard b with
+         | Vector (_, _, ra, _), Vector (_, _, rb, _) ->
+             define t Bool (sprintf "(distinct %s %s)" ra rb)
+         | _ -> unsupported loc "expected two arrays")
     | Is_some x -> fst (option_parts loc (emit guard x))
     | Get x ->
         let present, payload = option_parts loc (emit guard x) in
@@ -204,7 +271,7 @@ let clause t (c : clause) =
 
 let create ~bits spec =
   let t = {bits; spec; next=0; reads=0; program=Buffer.create 1024; inputs=[]; bindings=[];
-           guard=bool true; checks=[]} in
+           regions=Hashtbl.create 8; region_order=[]; guard=bool true; checks=[]} in
   bprintf t.program "; %s\n(set-logic QF_AUFBV)\n" (String.escaped (canonical spec));
   t.bindings <- List.map (parameter t) spec.args;
   List.iter (fun c -> t.guard <- branch t t.guard (clause t c) true) spec.requires;

@@ -148,4 +148,49 @@ val labeled : path:string -> int -> unit
     "val f : string -> bool (*@ r = f s ensures r = true *)";
     "val f : x:int -> int (*@ r = f x ensures r = x *)";
     "val v : int (*@ r = v needs {} *)";
-  ]
+    "val f : int -> int (*@ r = f a writes {a} *)";
+    "val f : int array -> unit (*@ r = f a requires old (Array.get a 0) = 0 *)";
+    "val f : int -> unit (*@ r = f h borrows {h} closes {h} *)";
+    "val f : int -> int (*@ r = f x opens {x} *)";
+  ];
+  (* Region writes, disjointness, old(), and resource ownership clauses. *)
+  let region_specs = ok (parse {|
+    val update : int array -> int array -> int -> unit
+    (*@ r = update dst src v
+        ensures Array.get dst 0 = v && Array.get src 0 = old (Array.get src 0)
+        requires Array.length dst > 0 && Array.length src > 0 && Array.disjoint dst src
+        writes {dst} *)
+
+    val open_handle : string -> in_channel
+    (*@ h = open_handle p opens {h} *)
+
+    val use_handle : in_channel -> int
+    (*@ n = use_handle h borrows {h} *)
+
+    val close_handle : in_channel -> unit
+    (*@ u = close_handle h closes {h} *)
+
+    val compat_param : int -> int
+    (*@ r = compat_param writes ensures r = writes *)
+  |}) in
+  assert (List.map canonical region_specs = [
+    "r = update dst src v writes {dst} requires ((((Array.length dst) > 0) && ((Array.length src) > 0)) && (Array.disjoint dst src)) ensures (((Array.get dst 0) = v) && ((Array.get src 0) = (old (Array.get src 0))))";
+    "h = open_handle p opens {h}";
+    "n = use_handle h borrows {h}";
+    "u = close_handle h closes {h}";
+    "r = compat_param writes ensures (r = writes)";
+  ]);
+  let region_impl = Parse.implementation (Lexing.from_string "let update dst src v = dst.(0) <- v") in
+  let region_wrapped = ok (instrument [List.hd region_specs] region_impl) in
+  let region_src = Format.asprintf "%a" Pprintast.structure region_wrapped in
+  let has_str needle =
+    match Str.search_forward (Str.regexp_string needle) region_src 0 with
+    | _ -> true
+    | exception Not_found -> false
+  in
+  assert (has_str "Stdlib.Array.copy");
+  assert (has_str "!=");
+  assert (has_str "update ensures");
+  (* Resource-only contract does not emit a wrapper. *)
+  let res_impl = Parse.implementation (Lexing.from_string "let open_handle p = open_in p") in
+  assert (ok (instrument [List.nth region_specs 1] res_impl) = res_impl)

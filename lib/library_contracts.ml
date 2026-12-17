@@ -149,7 +149,7 @@ let load_inline_only ~package ~wrapping ~exports ~cmi_dir ~mli_files =
                 origin = Inline { package; file = mli_path; line = loc_line spec.loc };
                 needs_evidence = Option.map (fun _ -> Declared) spec.needs;
                 value_evidence =
-                  if spec.requires <> [] || spec.ensures <> [] then Some Declared else None;
+                  if spec.requires <> [] || spec.ensures <> [] || spec.writes <> None then Some Declared else None;
                 body_caps = None;
                 assumptions = [];
               }) specs) mli_files
@@ -229,7 +229,7 @@ let validate_sidecar_file ~stdlib_dir ~include_dirs ~hidden_include_dirs ~wrappi
                       origin = Sidecar { package; version; pack_digest; file = mlc_path; line = loc_line spec.loc };
                       needs_evidence = Option.map (fun _ -> Declared) spec.needs;
                       value_evidence =
-                        if spec.requires <> [] || spec.ensures <> [] then Some Declared else None;
+                        if spec.requires <> [] || spec.ensures <> [] || spec.writes <> None then Some Declared else None;
                       body_caps = None;
                       assumptions = [];
                     }) specs)
@@ -333,7 +333,7 @@ let verify_entry_against_bodies ~wrapping ~package cap_results impl_tbl e =
           Some Proved, Some s, []
   in
   let value_evidence =
-    if spec.requires = [] && spec.ensures = [] then e.value_evidence
+    if spec.requires = [] && spec.ensures = [] && spec.writes = None then e.value_evidence
     else
       let unit_of_sym sym = match String.index_opt sym '.' with
         | Some i -> String.sub sym 0 i

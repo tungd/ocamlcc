@@ -1,5 +1,5 @@
 (** Optional contracts attached to top-level [.mli] value declarations. *)
-type sort = Int | Bool | Array of sort | Option of sort | Other
+type sort = Int | Bool | Unit | Array of sort | Option of sort | Other
 
 type capability = Clock | Filesystem | Network
 
@@ -17,6 +17,7 @@ let capability_of_name = function
 let compare_capability a b = Stdlib.compare a b
 
 type needs_clause = { caps : capability list; loc : Location.t }
+type name_set_clause = { names : string list; loc : Location.t }
 
 type op =
   | Add | Sub | Mul | Div | Mod
@@ -31,6 +32,9 @@ type expr =
   | Not of expr
   | Neg of expr
   | Length of expr
+  | Select of expr * expr
+  | Old_select of expr * expr
+  | Disjoint of expr * expr
   | Is_some of expr
   | Get of expr
 
@@ -42,6 +46,10 @@ type t = {
   result : string;
   returns : sort;
   needs : needs_clause option;
+  writes : name_set_clause option;
+  opens : name_set_clause option;
+  borrows : name_set_clause option;
+  closes : name_set_clause option;
   requires : clause list;
   ensures : clause list;
   loc : Location.t;
@@ -61,17 +69,19 @@ let rec strict_sort typ =
   match typ.ptyp_desc with
   | Ptyp_constr ({txt=Lident "int";_}, []) -> Int
   | Ptyp_constr ({txt=Lident "bool";_}, []) -> Bool
+  | Ptyp_constr ({txt=Lident "unit";_}, []) -> Unit
   | Ptyp_constr ({txt=Lident "array";_}, [elt]) -> Array (strict_sort elt)
   | Ptyp_constr ({txt=Lident "option";_}, [elt]) ->
       (match strict_sort elt with
        | (Int | Bool) as scalar -> Option scalar
        | _ -> error typ.ptyp_loc "expected int option or bool option")
-  | _ -> error typ.ptyp_loc "expected int, bool, option or array"
+  | _ -> error typ.ptyp_loc "expected int, bool, unit, option or array"
 
 let rec loose_sort typ =
   match typ.ptyp_desc with
   | Ptyp_constr ({txt=Lident "int";_}, []) -> Int
   | Ptyp_constr ({txt=Lident "bool";_}, []) -> Bool
+  | Ptyp_constr ({txt=Lident "unit";_}, []) -> Unit
   | Ptyp_constr ({txt=Lident "array";_}, [elt]) ->
       (match loose_sort elt with Other -> Other | s -> Array s)
   | Ptyp_constr ({txt=Lident "option";_}, [elt]) ->
@@ -115,9 +125,9 @@ module Formula = struct
     in
     Bin (op, x, y), result
 
-  let rec operand p env =
+  let rec operand p ~allow_old env =
     let loc = here p in
-    let unary op = advance p; op (operand p env) in
+    let unary op = advance p; op (operand p ~allow_old env) in
     match p.token with
     | TRUE | FALSE ->
         let b = p.token = TRUE in advance p; Boolean b, Bool
@@ -129,11 +139,20 @@ module Formula = struct
         unary (function x, Int -> Neg x, Int | _ -> error loc "expected integer")
     | LIDENT "not" ->
         unary (function x, Bool -> Not x, Bool | _ -> error loc "expected boolean")
+    | LIDENT "old" when not (List.mem_assoc "old" env) ->
+        if not allow_old then error loc "old(...) is only allowed in ensures";
+        advance p;
+        expect p LPAREN "(";
+        let inner = formula p ~allow_old:false env in
+        expect p RPAREN ")";
+        (match inner with
+         | Select (a, i), elt -> Old_select (a, i), elt
+         | _ -> error loc "expected old (Array.get ...)")
     | UIDENT "Option" ->
         advance p;
         expect p DOT ".";
         let member = identifier p in
-        (match member, operand p env with
+        (match member, operand p ~allow_old env with
          | "is_some", (x, Option _) -> Is_some x, Bool
          | "get", (x, Option elt) -> Get x, elt
          | ("is_some" | "get"), _ -> error loc "expected option"
@@ -141,10 +160,27 @@ module Formula = struct
     | UIDENT "Array" ->
         advance p;
         expect p DOT ".";
-        expect p (LIDENT "length") "length";
-        (match operand p env with
-         | x, Array _ -> Length x, Int
-         | _ -> error loc "expected array")
+        (match p.token with
+         | LIDENT "length" ->
+             advance p;
+             (match operand p ~allow_old env with
+              | x, Array _ -> Length x, Int
+              | _ -> error loc "expected array")
+         | LIDENT "get" ->
+             advance p;
+             let arr = operand p ~allow_old env in
+             let idx = operand p ~allow_old env in
+             (match arr, idx with
+              | (a, Array elt), (i, Int) -> Select (a, i), elt
+              | _ -> error loc "expected array and int")
+         | LIDENT "disjoint" ->
+             advance p;
+             let a = operand p ~allow_old env in
+             let b = operand p ~allow_old env in
+             (match a, b with
+              | (x, Array s1), (y, Array s2) when s1 = s2 -> Disjoint (x, y), Bool
+              | _ -> error loc "expected two arrays of the same type")
+         | _ -> error (here p) "expected Array.length, Array.get or Array.disjoint")
     | LIDENT _ ->
         let v = identifier p in
         (match List.assoc_opt v env with
@@ -152,23 +188,23 @@ module Formula = struct
          | None -> error loc "unbound variable %s" v)
     | LPAREN ->
         advance p;
-        let x = formula p env in expect p RPAREN ")"; x
+        let x = formula p ~allow_old env in expect p RPAREN ")"; x
     | _ -> error loc "expected an expression"
 
-  and chain p env next operator =
+  and chain p ~allow_old env next operator =
     let rec loop a = match operator p.token with
       | None -> a
-      | Some op -> advance p; loop (binary p op a (next p env))
-    in loop (next p env)
+      | Some op -> advance p; loop (binary p op a (next p ~allow_old env))
+    in loop (next p ~allow_old env)
 
-  and product p env = chain p env operand (function
+  and product p ~allow_old env = chain p ~allow_old env operand (function
     | STAR -> Some Mul | INFIXOP3 "/" -> Some Div | INFIXOP3 "mod" -> Some Mod
     | _ -> None)
 
-  and sum p env = chain p env product (function
+  and sum p ~allow_old env = chain p ~allow_old env product (function
     | PLUS -> Some Add | MINUS -> Some Sub | _ -> None)
 
-  and comparison p env =
+  and comparison p ~allow_old env =
     let comparator = function
       | LESS -> Some Lt | INFIXOP0 "<=" -> Some Le
       | GREATER -> Some Gt | INFIXOP0 ">=" -> Some Ge
@@ -179,18 +215,18 @@ module Formula = struct
       | None -> Option.value acc ~default:left
       | Some op ->
           advance p;
-          let right = sum p env in
+          let right = sum p ~allow_old env in
           let part = binary p op left right in
           let joined = match acc with None -> part | Some prev -> binary p And prev part in
           loop right (Some joined)
-    in loop (sum p env) None
+    in loop (sum p ~allow_old env) None
 
-  and conjunction p env = chain p env comparison (function
+  and conjunction p ~allow_old env = chain p ~allow_old env comparison (function
     | AMPERAMPER -> Some And | _ -> None)
 
-  and formula p env =
-    let a = chain p env conjunction (function BARBAR -> Some Or | _ -> None) in
-    if p.token = MINUSGREATER then (advance p; binary p Implies a (formula p env))
+  and formula p ~allow_old env =
+    let a = chain p ~allow_old env conjunction (function BARBAR -> Some Or | _ -> None) in
+    if p.token = MINUSGREATER then (advance p; binary p Implies a (formula p ~allow_old env))
     else a
 
   let contract loc body value =
@@ -223,11 +259,11 @@ module Formula = struct
         value_checked := true
       end
     in
-    let clause env =
+    let clause ~allow_old env =
       ensure_value_signature ();
       let loc = here p in
       advance p;
-      match formula p env with
+      match formula p ~allow_old env with
       | expr, Bool -> {expr; loc}
       | _ -> error loc "contract clause must be boolean"
     in
@@ -258,14 +294,67 @@ module Formula = struct
       let caps = List.sort compare_capability (items []) in
       Some {caps; loc = nloc}
     in
-    let rec clauses needs pre post = match p.token with
-      | LIDENT "needs" -> clauses (needs_clause needs) pre post
-      | LIDENT "requires" -> clauses needs (clause args :: pre) post
-      | LIDENT "ensures" -> clauses needs pre (clause ((result, returns)::args) :: post)
-      | EOF when pre <> [] || post <> [] || needs <> None ->
-          {name; args; result; returns; needs; requires=List.rev pre; ensures=List.rev post; loc}
-      | _ -> error (here p) "expected needs, requires or ensures"
-    in clauses None [] []
+    let name_set_clause keyword existing valid_names =
+      let nloc = here p in
+      if existing <> None then error nloc "duplicate %s clause" keyword;
+      advance p;
+      expect p LBRACE "{";
+      let rec items acc = match p.token with
+        | RBRACE -> advance p; List.rev acc
+        | LIDENT item_name ->
+            let iloc = here p in
+            if not (List.mem item_name valid_names) then
+              error iloc "invalid %s target %s" keyword item_name;
+            if List.mem item_name acc then
+              error iloc "duplicate %s target %s" keyword item_name;
+            advance p;
+            (match p.token with
+             | COMMA ->
+                 advance p;
+                 if p.token = RBRACE then error (here p) "expected identifier"
+                 else items (item_name :: acc)
+             | RBRACE -> advance p; List.rev (item_name :: acc)
+             | _ -> error (here p) "expected , or }")
+        | _ -> error (here p) "expected identifier or }"
+      in
+      let names = List.sort String.compare (items []) in
+      Some { names; loc = nloc }
+    in
+    let array_arg_names =
+      List.filter_map (function (x, Array _) -> Some x | _ -> None) args
+    in
+    let arg_names = List.map fst args in
+    let rec clauses needs writes opens borrows closes pre post = match p.token with
+      | LIDENT "needs" -> clauses (needs_clause needs) writes opens borrows closes pre post
+      | LIDENT "writes" ->
+          let w = name_set_clause "writes" writes array_arg_names in
+          clauses needs w opens borrows closes pre post
+      | LIDENT "opens" ->
+          let o = name_set_clause "opens" opens [result] in
+          clauses needs writes o borrows closes pre post
+      | LIDENT "borrows" ->
+          let b = name_set_clause "borrows" borrows arg_names in
+          clauses needs writes opens b closes pre post
+      | LIDENT "closes" ->
+          let cl = name_set_clause "closes" closes arg_names in
+          clauses needs writes opens borrows cl pre post
+      | LIDENT "requires" ->
+          clauses needs writes opens borrows closes (clause ~allow_old:false args :: pre) post
+      | LIDENT "ensures" ->
+          clauses needs writes opens borrows closes pre
+            (clause ~allow_old:true ((result, returns)::args) :: post)
+      | EOF when pre <> [] || post <> [] || needs <> None
+                 || writes <> None || opens <> None || borrows <> None || closes <> None ->
+          (match borrows, closes with
+           | Some b, Some cl ->
+               List.iter (fun n ->
+                 if List.mem n cl.names then
+                   error cl.loc "parameter %s cannot be both borrowed and closed" n) b.names
+           | _ -> ());
+          {name; args; result; returns; needs; writes; opens; borrows; closes;
+           requires=List.rev pre; ensures=List.rev post; loc}
+      | _ -> error (here p) "expected needs, writes, opens, borrows, closes, requires or ensures"
+    in clauses None None None None None [] []
 end
 
 let parse ~filename source =
@@ -312,18 +401,30 @@ let canonical c =
     | Neg x -> add "(- "; emit x; add ")"
     | Not x -> add "(not "; emit x; add ")"
     | Length x -> add "(Array.length "; emit x; add ")"
+    | Select (a, i) -> add "(Array.get "; emit a; add " "; emit i; add ")"
+    | Old_select (a, i) -> add "(old (Array.get "; emit a; add " "; emit i; add "))"
+    | Disjoint (a, b) -> add "(Array.disjoint "; emit a; add " "; emit b; add ")"
     | Is_some x -> add "(Option.is_some "; emit x; add ")"
     | Get x -> add "(Option.get "; emit x; add ")"
     | Bin (op, x, y) ->
         add "("; emit x; add " "; add (operator op); add " "; emit y; add ")"
   in
   let clause name clause = add name; emit clause.expr in
+  let emit_names label = Option.iter (fun (n : name_set_clause) ->
+    add (" " ^ label ^ " {");
+    add (String.concat ", " n.names);
+    add "}")
+  in
   add c.result; add " = "; add c.name;
   List.iter (fun (x, _) -> add " "; add x) c.args;
   Option.iter (fun (n : needs_clause) ->
     add " needs {";
     add (String.concat ", " (List.map capability_name n.caps));
     add "}") c.needs;
+  emit_names "writes" c.writes;
+  emit_names "opens" c.opens;
+  emit_names "borrows" c.borrows;
+  emit_names "closes" c.closes;
   List.iter (clause " requires ") c.requires;
   List.iter (clause " ensures ") c.ensures;
   Buffer.contents b
@@ -342,8 +443,6 @@ module Wrapper = struct
   let choose test yes no = Exp.ifthenelse test yes (Some no)
   let violation msg = call "invalid_arg" [Exp.constant (Const.string msg)]
 
-  (* Evaluate each operand exactly once. Detect overflow using the wrapped
-     result and never execute a division that is undefined at machine width. *)
   let arithmetic msg op left right =
     let a = id "__a" and b = id "__b" and r = id "__r" in
     let zero = int 0 and minus_one = int (-1) in
@@ -368,23 +467,38 @@ module Wrapper = struct
     in
     let_in "__a" left (let_in "__b" right body)
 
-  let member module_name name value =
+  let member module_name name args =
     let path = Option.get (Longident.unflatten ["Stdlib"; module_name; name]) in
-    apply (Exp.ident (loc path)) [value]
+    apply (Exp.ident (loc path)) args
 
-  let condition names msg =
+  let rec collect_old_vars acc = function
+    | Old_select (a, i) ->
+        let acc = match a with Var name when not (List.mem name acc) -> name :: acc | _ -> acc in
+        collect_old_vars (collect_old_vars acc a) i
+    | Select (a, i) | Disjoint (a, i) | Bin (_, a, i) ->
+        collect_old_vars (collect_old_vars acc a) i
+    | Not x | Neg x | Length x | Is_some x | Get x -> collect_old_vars acc x
+    | Var _ | Integer _ | Boolean _ -> acc
+
+  let condition ~old_names names msg =
     let rec emit = function
       | Integer n -> int n
       | Boolean b -> bool b
       | Var name -> id (List.assoc name names)
       | Not x -> call "not" [emit x]
       | Neg x -> arithmetic msg Sub (int 0) (emit x)
-      | Length x -> member "Array" "length" (emit x)
-      | Is_some x -> member "Option" "is_some" (emit x)
+      | Length x -> member "Array" "length" [emit x]
+      | Select (a, i) -> member "Array" "get" [emit a; emit i]
+      | Old_select (Var name, i) ->
+          let old_arr = List.assoc name old_names in
+          member "Array" "get" [id old_arr; emit i]
+      | Old_select (a, i) -> member "Array" "get" [emit a; emit i]
+      | Disjoint (a, b) -> call "!=" [emit a; emit b]
+      | Is_some x -> member "Option" "is_some" [emit x]
       | Get x ->
           let v = id "__option" in
           let_in "__option" (emit x)
-            (choose (member "Option" "is_some" v) (member "Option" "get" v)
+            (choose (member "Option" "is_some" [v]) (member "Option" "get" [v])
                (violation (msg ^ " (Option.get None)")))
       | Bin (Implies, a, b) -> choose (emit a) (emit b) (bool true)
       | Bin ((Add | Sub | Mul | Div | Mod as op), a, b) -> arithmetic msg op (emit a) (emit b)
@@ -394,18 +508,29 @@ module Wrapper = struct
   let export c =
     let args = List.mapi (fun i (name, _) -> name, "__arg" ^ string_of_int i) c.args in
     let result = "__result" in
+    let old_vars =
+      List.fold_left (fun acc cl -> collect_old_vars acc cl.expr) [] c.ensures |> List.rev
+    in
+    let old_names = List.map (fun name -> name, "__old_" ^ name) old_vars in
     let check names kind (clause : clause) body =
       let p = clause.loc.loc_start in
       let msg = Printf.sprintf "%s:%d: %s %s" p.pos_fname p.pos_lnum c.name kind in
       with_default_loc {clause.loc with loc_ghost=true} (fun () ->
-        choose (condition names msg clause.expr) body (violation msg))
+        choose (condition ~old_names names msg clause.expr) body (violation msg))
     in
     with_default_loc {c.loc with loc_ghost=true} (fun () ->
       let params = List.map (fun (_, name) ->
         {pparam_loc = !default_loc; pparam_desc = Pparam_val (Nolabel,None,Pat.var (loc name))}) args in
       let invoke = apply (id "__original") (List.map (fun (_, name) -> id name) args) in
       let post = List.fold_right (check ((c.result, result)::args) "ensures") c.ensures (id result) in
-      let body = List.fold_right (check args "requires") c.requires (let_in result invoke post) in
+      let snapped =
+        List.fold_right (fun orig_name acc ->
+          let param_id = List.assoc orig_name args in
+          let old_id = List.assoc orig_name old_names in
+          let_in old_id (member "Array" "copy" [id param_id]) acc)
+          old_vars (let_in result invoke post)
+      in
+      let body = List.fold_right (check args "requires") c.requires snapped in
       let fn = Exp.function_ params None (Pfunction_body body) in
       Str.value Nonrecursive [Vb.mk (Pat.var (loc c.name)) (let_in "__original" (id c.name) fn)])
 end
