@@ -65,7 +65,7 @@ let requirement line package version =
   { name = name line package; version }
 
 let compare_requirement (a : requirement) (b : requirement) = Package_name.compare a.name b.name
-let compare_recipe a b = compare_requirement a.package b.package
+let compare_recipe (a : recipe) (b : recipe) = compare_requirement a.package b.package
 
 let unique label key values =
   let seen = Hashtbl.create (List.length values) in
@@ -272,11 +272,11 @@ let print_manifest manifest =
     manifest.tests;
   Buffer.contents buffer
 
-let read_recipe ~allow_replacement line package fields =
+let read_recipe ~allow_replacement line package fields : recipe =
   let fields = List.map (fun (line, tokens) -> line, List.hd tokens, List.tl tokens) fields in
   let is_c_port = function "cflag" | "ldflag" | "c_include" | "pkg_config" -> true | _ -> false in
   let valid = ["dep"; "url"; "sha256"; "root"; "local"; "replacement"; "tree"; "wrapped";
-               "file"; "export"; "executable"; "ppx"; "preprocess"; "license"] in
+               "file"; "export"; "executable"; "ppx"; "preprocess"; "license"; "contracts_pack"] in
   List.iter (fun (line, key, _) -> if not (List.mem key valid || is_c_port key) then
       invalid line ("invalid package directive: " ^ key)) fields;
   let values key read =
@@ -294,11 +294,32 @@ let read_recipe ~allow_replacement line package fields =
     | [] -> None
     | _ -> invalid line ("duplicate field: " ^ key)
   in
+  let optional_fields key read =
+    match values key read with
+    | [value] -> Some value
+    | [] -> None
+    | _ -> invalid line ("duplicate field: " ^ key)
+  in
   let required key read = match optional key read with
     | Some value -> value
     | None -> invalid line ("missing package field: " ^ key)
   in
   let as_text _ value = value in
+  let read_pack line = function
+    | [schema_str; revision; raw_path; hex] ->
+        let schema = match int_of_string_opt schema_str with
+          | Some n when n > 0 -> n
+          | _ -> invalid line ("invalid contract pack schema: " ^ schema_str)
+        in
+        if revision = "" || String.exists (fun c -> blank c || c = '\000' || c = '\n') revision then
+          invalid line ("invalid contract pack revision: " ^ revision);
+        let pack_path = path line raw_path in
+        if Rel_path.to_string pack_path = "." then
+          invalid line "contract pack requires a subdirectory";
+        let digest = hash line hex in
+        { schema; revision; path = pack_path; digest }
+    | _ -> invalid line "expected contracts_pack SCHEMA REVISION PATH SHA256"
+  in
   let https line url =
     if not (String.starts_with ~prefix:"https://" url) || String.length url <= 8
        || String.exists (fun c -> Char.code c <= 32 || c = '\127') url
@@ -342,16 +363,17 @@ let read_recipe ~allow_replacement line package fields =
     | package :: args -> rewriter line package args
     | [] -> invalid line "expected a PPX package after preprocess") in
   let license = optional "license" as_text in
+  let contract_pack = optional_fields "contracts_pack" read_pack in
   let c_port = List.fold_left (fun port (line, key, args) ->
     if is_c_port key then read_c_port line key args port else port) C_port.empty fields |> finish_c_port in
   { package; dependencies = List.sort Package_name.compare dependencies; source; tree;
     wrapping; files = List.sort (fun a b -> String.compare (Comp_input.name a) (Comp_input.name b)) files;
-    exports; executable; is_ppx; preprocess; license; c_port }
+    exports; executable; is_ppx; preprocess; license; c_port; contract_pack }
 
-let read_packages ~allow_replacement rows =
-  let rec read acc = function
+let read_packages ~allow_replacement rows : recipe list =
+  let rec read (acc : recipe list) = function
     | [] ->
-        unique "package" (fun recipe -> Package_name.to_string recipe.package.name) acc;
+        unique "package" (fun (recipe : recipe) -> Package_name.to_string recipe.package.name) acc;
         List.sort compare_recipe acc
     | (line, ["pkg"; package; version]) :: rest ->
         let rec group grouped = function
@@ -395,7 +417,7 @@ let parse_lock text =
     | (line, _) :: _ -> invalid line "expected snapshot path sha256:<digest>"
     | [] -> invalid 0 "missing snapshot directive")
 
-let print_recipe buffer recipe =
+let print_recipe buffer (recipe : recipe) =
   Buffer.add_char buffer '\n';
   row buffer ~indent:false ["pkg"; Package_name.to_string recipe.package.name; recipe.package.version];
   let line = row buffer ~indent:true in
@@ -415,6 +437,9 @@ let print_recipe buffer recipe =
   if recipe.is_ppx then text "ppx" "true";
   List.iter (print_rewriter line "preprocess") recipe.preprocess;
   Option.iter (text "license") recipe.license;
+  Option.iter (fun (p : contract_pack) ->
+    line ["contracts_pack"; string_of_int p.schema; p.revision;
+          Rel_path.to_string p.path; Sha256.to_hex p.digest]) recipe.contract_pack;
   print_c_port line recipe.c_port;
   List.sort String.compare recipe.exports |> List.iter (text "export");
   List.sort (fun a b -> String.compare (Comp_input.name a) (Comp_input.name b)) recipe.files
@@ -429,6 +454,61 @@ let print_snapshot packages =
   let buffer = Buffer.create 256 in
   row buffer ~indent:false ["schema"; "1"];
   print_packages buffer packages
+
+let recipe_source_digest (recipe : recipe) =
+  Sha256.string (print_snapshot [{ recipe with contract_pack = None }])
+
+let compare_contract_entry (a : contract_index_entry) (b : contract_index_entry) =
+  let c = compare_requirement a.package b.package in
+  if c <> 0 then c
+  else
+    let c = String.compare a.package.version b.package.version in
+    if c <> 0 then c
+    else String.compare (Sha256.to_hex a.source_digest) (Sha256.to_hex b.source_digest)
+
+let parse_contract_index text =
+  parse text (fun rows ->
+    let rows = schema rows in
+    let entries = List.map (function
+      | line, ["pack"; pkg_name; version; src_hex; schema_str; revision; raw_path; pack_hex] ->
+          let package = requirement line pkg_name version in
+          let source_digest = hash line src_hex in
+          let schema = match int_of_string_opt schema_str with
+            | Some n when n > 0 -> n
+            | _ -> invalid line ("invalid contract pack schema: " ^ schema_str)
+          in
+          if revision = "" || String.exists (fun c -> blank c || c = '\000' || c = '\n') revision then
+            invalid line ("invalid contract pack revision: " ^ revision);
+          let pack_path = path line raw_path in
+          if Rel_path.to_string pack_path = "." then
+            invalid line "contract pack requires a subdirectory";
+          let digest = hash line pack_hex in
+          ({ package; source_digest; pack = { schema; revision; path = pack_path; digest } } : contract_index_entry)
+      | line, _ ->
+          invalid line "expected pack NAME VERSION SOURCE_SHA256 SCHEMA REVISION PATH PACK_SHA256") rows
+    in
+    unique "contract index entry"
+      (fun (e : contract_index_entry) ->
+        Printf.sprintf "%s@%s:%s" (Package_name.to_string e.package.name)
+          e.package.version (Sha256.to_hex e.source_digest)) entries;
+    List.sort compare_contract_entry entries)
+
+let print_contract_index entries =
+  let buffer = Buffer.create 256 in
+  row buffer ~indent:false ["schema"; "1"];
+  List.sort compare_contract_entry entries
+  |> List.iter (fun (e : contract_index_entry) ->
+    row buffer ~indent:false [
+      "pack";
+      Package_name.to_string e.package.name;
+      e.package.version;
+      Sha256.to_hex e.source_digest;
+      string_of_int e.pack.schema;
+      e.pack.revision;
+      Rel_path.to_string e.pack.path;
+      Sha256.to_hex e.pack.digest;
+    ]);
+  Buffer.contents buffer
 
 let print_lock lock =
   let buffer = Buffer.create 256 in

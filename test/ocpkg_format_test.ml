@@ -97,6 +97,30 @@ let () =
                                   directory = "../atlas" }] } in
   let lock_text = print_lock lock in
   assert (lock_text = print_lock (require (parse_lock lock_text)));
+  let packed = Printf.sprintf {|
+schema 1
+
+pkg eqaf 0.10
+  local ports/eqaf
+  tree %s
+  wrapped Eqaf
+  contracts_pack 1 r1 contracts/eqaf/0.10 %s
+  file eqaf.ml <= eqaf.ml
+|} digest digest in
+  let packed_recipes = require (parse_snapshot packed) in
+  assert (List.length packed_recipes = 1);
+  let r = List.hd packed_recipes in
+  assert (Option.is_some r.contract_pack);
+  assert (print_snapshot packed_recipes = print_snapshot (require (parse_snapshot (print_snapshot packed_recipes))));
+  let unpacked = { r with contract_pack = None } in
+  assert (Sha256.equal (recipe_source_digest r) (recipe_source_digest unpacked));
+  let idx_entry = [{
+    package = { name = require (Package_name.of_string "eqaf"); version = "0.10" };
+    source_digest = recipe_source_digest r;
+    pack = Option.get r.contract_pack;
+  }] in
+  let idx_text = print_contract_index idx_entry in
+  assert (idx_text = print_contract_index (require (parse_contract_index idx_text)));
   expect_error (parse_snapshot (catalog ^ "\npkg zed 2\n  local other\n  tree " ^ digest));
   let invalid_paths = ["../other.ml"; "/tmp/other.ml"; "src\\other.ml"; "a\nother.ml"] in
   List.iter (fun path -> expect_error (Rel_path.of_string path)) invalid_paths;

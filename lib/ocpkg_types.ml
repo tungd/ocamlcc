@@ -148,6 +148,19 @@ module Schema = struct
     directory : string;
   }
 
+  type contract_pack = {
+    schema : int;
+    revision : string;
+    path : Rel_path.t;
+    digest : Sha256.t;
+  }
+
+  type contract_index_entry = {
+    package : requirement;
+    source_digest : Sha256.t;
+    pack : contract_pack;
+  }
+
   type recipe = {
     package : requirement;
     dependencies : Package_name.t list;
@@ -161,6 +174,7 @@ module Schema = struct
     preprocess : Rewriter.t list;
     c_port : C_port.t;
     license : string option;
+    contract_pack : contract_pack option;
   }
   type lock = {
     catalog : string;

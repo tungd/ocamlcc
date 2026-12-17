@@ -1,5 +1,9 @@
 type fetch = url:string -> destination:string -> (unit, string) result
 
+val path_for : string -> Ocpkg_format.recipe -> string
+val contracts_dir : string -> string
+val contract_pack_path : string -> Ocpkg_format.recipe -> string
+
 val resolve :
   ?ppx:Ocpkg_format.Package_name.t list ->
   catalog:Ocpkg_format.recipe list ->

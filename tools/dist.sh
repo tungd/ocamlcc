@@ -35,6 +35,10 @@ install -m 644 "$build_dir/stdlib/"*.cmi "$build_dir/stdlib/"*.o "$build_dir/std
 install -m 644 "$build_dir/stdlib.sources" "$lib/stdlib-src/stdlib.sources"
 install -m 644 packages/snapshots/default.snap "$lib/snapshots/default.snap"
 cp -R packages/ports/. "$lib/ports/"
+if [ -d packages/contracts ]; then
+    mkdir -p "$lib/contracts"
+    cp -R packages/contracts/. "$lib/contracts/"
+fi
 mkdir -p "$prefix/share/doc/occ"
 install -m 644 vendor/qbe/LICENSE "$prefix/share/doc/occ/qbe-LICENSE"
 install -m 644 vendor/ocaml-stdlib/LICENSE "$prefix/share/doc/occ/ocaml-LICENSE"

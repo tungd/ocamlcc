@@ -307,11 +307,32 @@ let catalog_package (catalog : Catalog.t) key =
   | Some recipe -> Ok recipe
   | None -> Error ("missing package: " ^ Package_name.to_string key)
 
+let report_pack_changes ~previous (next : recipe list) =
+  let find_pack name list =
+    List.find_opt (fun r -> r.package.name = name) list
+    |> Option.map (fun r -> r.contract_pack)
+  in
+  List.iter (fun r ->
+    let pkg = Package_name.to_string r.package.name in
+    let prev_pack = Option.join (find_pack r.package.name previous) in
+    match prev_pack, r.contract_pack with
+    | None, Some p ->
+        Printf.printf "Contract pack %s: pinned %s (%s)\n%!"
+          pkg p.revision (Rel_path.to_string p.path)
+    | Some p, None ->
+        Printf.printf "Contract pack %s: removed %s\n%!" pkg p.revision
+    | Some a, Some b when a <> b ->
+        Printf.printf "Contract pack %s: updated %s -> %s\n%!" pkg a.revision b.revision
+    | _ -> ()) next
+
 let update ?update_manifest ~mode (workspace : t) ~previous next =
-  Pkg_vendor.reconcile ~mode ~cache:archive_cache
+  let+ () = Pkg_vendor.reconcile ~mode ~cache:archive_cache
     ~directory:(vendor_dir workspace) ~project_root:workspace.root
     ~catalog_root:(catalog_root workspace) ~previous
     ~next:next.packages (fun () -> write_dependencies ?update_manifest workspace next)
+  in
+  if previous <> [] || List.exists (fun r -> r.contract_pack <> None) next.packages then
+    report_pack_changes ~previous next.packages
 
 let replace_requirements (manifest : manifest) (selected : requirement list) =
   let names = List.map (fun (item : requirement) -> item.name) selected in

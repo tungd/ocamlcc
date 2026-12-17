@@ -21,7 +21,8 @@ let specimen name_ tree =
   { package = {name = name name_; version = "1"};
     dependencies = []; source = Local (rel "source"); tree; wrapping = Flat;
     files = [require (Comp_input.create ~name:"main.ml" ~source:"main.ml")];
-    exports = []; executable = None; is_ppx = false; preprocess = []; license = None; c_port = C_port.empty }
+    exports = []; executable = None; is_ppx = false; preprocess = []; license = None;
+    c_port = C_port.empty; contract_pack = None }
 
 let archive_file path members =
   let make_header (path, kind, body, size) =
@@ -280,4 +281,55 @@ let () =
     require (Pkg_project.write_lock workspace lock);
     ignore (require (Pkg_project.read_lock workspace));
     reject "not a PPX" (Pkg_project.make_lock
-      {workspace with manifest = manifest "ppx support\n"} catalog))
+      {workspace with manifest = manifest "ppx support\n"} catalog));
+  test "contract pack index pinning, offline verification, replacement, and pack-only upgrade" (fun root ->
+    let source = Filename.concat root "source" in
+    Unix.mkdir source 0o755;
+    Sys_util.write_file (Filename.concat source "main.ml") "let f x = x + 1\n";
+    let base_recipe = specimen "eqaf" (Sha256.tree_hash source |> require) in
+    let src_digest = recipe_source_digest base_recipe in
+    let pack_dir = Filename.concat root "contracts/eqaf/1" in
+    Sys_util.mkdir_p pack_dir;
+    Sys_util.write_file (Filename.concat pack_dir "eqaf.mlc") "val f : int -> int\n(*@ r = f x ensures r = x + 1 *)\n";
+    let d1 = Sha256.tree_hash pack_dir |> require in
+    let pack1 = { schema = 1; revision = "r1"; path = rel "contracts/eqaf/1"; digest = d1 } in
+    let idx = [{ package = base_recipe.package; source_digest = src_digest; pack = pack1 }] in
+    Sys_util.write_file (Filename.concat root "contracts/index") (print_contract_index idx);
+    (* 1. Catalog index pins contract_pack automatically during pin. *)
+    let pinned = Pkg_vendor.pin ~project_root:root ~catalog_root:root ~replacements:[] [base_recipe] |> require in
+    assert (List.length pinned = 1);
+    let r1 = List.hd pinned in
+    assert (r1.contract_pack = Some pack1);
+    (* 2. Replacement strips any contract_pack. *)
+    let repl = Filename.concat root "repl" in
+    Unix.mkdir repl 0o755;
+    Sys_util.write_file (Filename.concat repl "main.ml") "let f x = x\n";
+    let repl_pinned =
+      Pkg_vendor.pin ~project_root:root ~catalog_root:root ~replacements:[name "eqaf", "repl"] [base_recipe] |> require
+    in
+    assert ((List.hd repl_pinned).contract_pack = None);
+    (* 3. Vendoring copies pack to vendor/.contracts/eqaf without touching vendor/eqaf,
+       populates offline cache, and detects tampering. *)
+    let vendor = Filename.concat root "vendor" in
+    let cache = Filename.concat root "cache/archives" in
+    Pkg_vendor.vendor ~fetch:never_fetch ~offline:false ~cache ~vendor
+      ~project_root:root ~catalog_root:root pinned |> require;
+    assert (Sys.file_exists (Filename.concat vendor ".contracts/eqaf/eqaf.mlc"));
+    assert (not (Sys.file_exists (Filename.concat vendor "eqaf/eqaf.mlc")));
+    Pkg_vendor.verify ~vendor pinned |> require;
+    Sys_util.write_file (Filename.concat vendor ".contracts/eqaf/eqaf.mlc") "tampered\n";
+    reject "vendored contract pack changed" (Pkg_vendor.verify ~vendor pinned);
+    Sys_util.write_file (Filename.concat vendor ".contracts/eqaf/eqaf.mlc")
+      "val f : int -> int\n(*@ r = f x ensures r = x + 1 *)\n";
+    Pkg_vendor.verify ~vendor pinned |> require;
+    (* 4. Pack-only upgrade updates vendor/.contracts/eqaf offline without replacing vendor/eqaf. *)
+    Sys_util.write_file (Filename.concat pack_dir "eqaf.mlc")
+      "val f : int -> int\n(*@ r = f x requires x >= 0 ensures r = x + 1 *)\n";
+    let d2 = Sha256.tree_hash pack_dir |> require in
+    let pack2 = { schema = 1; revision = "r2"; path = rel "contracts/eqaf/1"; digest = d2 } in
+    let r2 = { r1 with contract_pack = Some pack2 } in
+    Pkg_vendor.reconcile ~mode:Pkg_vendor.Update.Refresh
+      ~cache:(fun () -> Ok cache) ~directory:vendor ~project_root:root ~catalog_root:root
+      ~previous:[r1] ~next:[r2] (fun () -> Ok ()) |> require;
+    Pkg_vendor.verify ~vendor [r2] |> require;
+    assert (Sys.file_exists (Filename.concat (Filename.concat root "cache/contracts") (Sha256.to_hex d2))))

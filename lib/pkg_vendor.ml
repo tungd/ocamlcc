@@ -54,11 +54,33 @@ let checked_local ~catalog_root relative =
 
 let replacement_path ~project_root = resolve_relative ~root:project_root
 
+let load_contract_index ~catalog_root =
+  let index_path = Filename.concat catalog_root "contracts/index" in
+  match stat index_path with
+  | None -> Ok []
+  | Some { Unix.st_kind = Unix.S_REG; _ } ->
+      parse_contract_index (read_file index_path)
+      |> Result.map_error (fun msg -> index_path ^ ": " ^ msg)
+  | Some _ -> Error ("contract index is not a regular file: " ^ index_path)
+
+let find_index_pack index recipe =
+  let src_digest = recipe_source_digest recipe in
+  List.find_opt (fun (entry : contract_index_entry) ->
+    entry.package = recipe.package && Sha256.equal entry.source_digest src_digest) index
+  |> Option.map (fun (entry : contract_index_entry) -> entry.pack)
+
+let verify_local_pack ~catalog_root (pack : contract_pack) =
+  let* path = checked_local ~catalog_root pack.path in
+  let* tree = Sha256.tree_hash path in
+  if Sha256.equal tree pack.digest then Ok pack
+  else Error ("contract pack source changed: " ^ path)
+
 let pin ~project_root ~catalog_root ~replacements recipes =
   io_result (fun () ->
     let* () = Result_list.iter (fun (name, _) ->
       if List.exists (fun recipe -> package_name recipe = name) recipes then Ok ()
       else Error ("replacement is outside the dependency closure: " ^ show name)) replacements in
+    let* index = load_contract_index ~catalog_root in
     let rec visit pinned = function
       | [] -> Ok (List.rev pinned)
       | recipe :: rest ->
@@ -66,13 +88,26 @@ let pin ~project_root ~catalog_root ~replacements recipes =
             match List.assoc_opt (package_name recipe) replacements, recipe.source with
             | Some directory, _ ->
                 let+ tree = Sha256.tree_hash (replacement_path ~project_root directory) in
-                {recipe with source = Replacement directory; tree}
-            | None, Local relative ->
-                let* path = checked_local ~catalog_root relative in
-                let* tree = Sha256.tree_hash path in
-                if Sha256.equal tree recipe.tree then Ok recipe
-                else Error ("local recipe source changed: " ^ path)
-            | None, _ -> Ok recipe
+                {recipe with source = Replacement directory; tree; contract_pack = None}
+            | None, source ->
+                let* recipe = match source with
+                  | Local relative ->
+                      let* path = checked_local ~catalog_root relative in
+                      let* tree = Sha256.tree_hash path in
+                      if Sha256.equal tree recipe.tree then Ok recipe
+                      else Error ("local recipe source changed: " ^ path)
+                  | _ -> Ok recipe
+                in
+                let candidate =
+                  match recipe.contract_pack with
+                  | Some pack -> Some pack
+                  | None -> find_index_pack index recipe
+                in
+                (match candidate with
+                 | None -> Ok recipe
+                 | Some pack ->
+                     let+ pack = verify_local_pack ~catalog_root pack in
+                     { recipe with contract_pack = Some pack })
           in
           visit (recipe :: pinned) rest
     in
@@ -110,25 +145,49 @@ let archive ~fetch ~offline ~cache (source : archive) =
           path))
 
 let path_for root recipe = Filename.concat root (show (package_name recipe))
+let contracts_dir root = Filename.concat root ".contracts"
+let contract_pack_path root recipe = Filename.concat (contracts_dir root) (show (package_name recipe))
 
 let changed ?index recipe path =
   let tree = Option.fold ~none:(fun path -> Sha256.tree_hash path) ~some:Digest_index.tree index in
   let+ current = tree path in
   not (Sha256.equal recipe.tree current)
 
+let pack_changed ?index (pack : contract_pack) path =
+  let tree = Option.fold ~none:(fun path -> Sha256.tree_hash path) ~some:Digest_index.tree index in
+  let+ current = tree path in
+  not (Sha256.equal pack.digest current)
+
 let checked_vendor root =
   match stat root with
   | Some {Unix.st_kind = Unix.S_DIR; _} -> Ok ()
   | _ -> Error ("vendor must be a directory: " ^ root)
 
-let verify ?index ~vendor recipes =
+let verify_sources ?index ~vendor recipes =
   io_result (fun () ->
     let* () = if recipes = [] then Ok () else checked_vendor vendor in
     Result_list.iter (fun recipe ->
       let path = path_for vendor recipe in
       let* changed = changed ?index recipe path in
-      if changed then Error ("vendored source changed: " ^ path)
-      else Ok ()) recipes)
+      if changed then Error ("vendored source changed: " ^ path) else Ok ()) recipes)
+
+let verify_packs ?index ~vendor recipes =
+  io_result (fun () ->
+    Result_list.iter (fun recipe ->
+      match recipe.contract_pack with
+      | None -> Ok ()
+      | Some pack ->
+          let ppath = contract_pack_path vendor recipe in
+          match stat ppath with
+          | None -> Error ("missing vendored contract pack: " ^ ppath)
+          | Some _ ->
+              let* pchanged = pack_changed ?index pack ppath in
+              if pchanged then Error ("vendored contract pack changed: " ^ ppath)
+              else Ok ()) recipes)
+
+let verify ?index ~vendor recipes =
+  let* () = verify_sources ?index ~vendor recipes in
+  verify_packs ?index ~vendor recipes
 
 let copy_regular source destination mode =
   In_channel.with_open_bin source (fun input ->
@@ -160,6 +219,38 @@ let lock_vendor root f =
   | Some file when file.Unix.st_kind <> Unix.S_REG -> Error ("invalid vendor lock file: " ^ lockfile)
   | _ -> with_file_lock lockfile f
 
+let resolve_pack_source ~offline ~cache ~catalog_root (pack : contract_pack) =
+  let hex = Sha256.to_hex pack.digest in
+  let cache_root = Filename.concat (Filename.dirname cache) "contracts" in
+  let cached = Filename.concat cache_root hex in
+  match stat cached with
+  | Some { Unix.st_kind = Unix.S_DIR; _ } ->
+      let* modified = pack_changed pack cached in
+      if modified then Error ("contract pack cache digest mismatch: " ^ cached)
+      else Ok cached
+  | Some _ -> Error ("contract pack cache is not a directory: " ^ cached)
+  | None ->
+      match checked_local ~catalog_root pack.path with
+      | Ok path ->
+          let* modified = pack_changed pack path in
+          if modified then Error ("contract pack digest mismatch: " ^ path)
+          else begin
+            mkdir_p cache_root;
+            (match stat cached with
+             | Some _ -> ()
+             | None ->
+                 with_temp_dir ~temp_dir:cache_root ".pack-" (fun scratch ->
+                   let staged = Filename.concat scratch "pack" in
+                   copy_tree path staged;
+                   match stat cached with
+                   | Some _ -> ()
+                   | None -> Unix.rename staged cached));
+            Ok path
+          end
+      | Error _ when offline ->
+          Error ("contract pack absent from offline cache: " ^ hex)
+      | Error _ as err -> err
+
 let vendor ~fetch ~offline ~cache ~vendor ~project_root ~catalog_root recipes =
   io_result (fun () ->
     mkdir_p vendor;
@@ -175,29 +266,49 @@ let vendor ~fetch ~offline ~cache ~vendor ~project_root ~catalog_root recipes =
       in
       let publish recipe =
         let target = path_for vendor recipe in
-        match stat target with
-        | Some _ ->
-            (match changed recipe target with
-            | Ok false -> Ok ()
-            | _ -> Error ("refusing to overwrite changed vendor directory: " ^ target))
-        | None ->
-            with_temp_dir ~temp_dir:vendor ".source-" (fun scratch ->
-              let* staged =
-                match recipe.source with
-                | Local relative ->
-                    let* path = checked_local ~catalog_root relative in
-                    local scratch recipe path
-                | Replacement directory -> local scratch recipe (replacement_path ~project_root directory)
-                | Archive source ->
-                    let* archive = archive ~fetch ~offline ~cache source in
-                    Pkg_archive.unpack ~archive ~root:source.root ~into:scratch
-              in
-              let* modified = changed recipe staged in
-              if modified then Error ("extracted source tree mismatch: " ^ show (package_name recipe))
-              else
-                match stat target with
-                | Some _ -> Error ("refusing to overwrite vendor directory: " ^ target)
-                | None -> Unix.rename staged target; Ok ())
+        let* () = match stat target with
+          | Some _ ->
+              (match changed recipe target with
+              | Ok false -> Ok ()
+              | _ -> Error ("refusing to overwrite changed vendor directory: " ^ target))
+          | None ->
+              with_temp_dir ~temp_dir:vendor ".source-" (fun scratch ->
+                let* staged =
+                  match recipe.source with
+                  | Local relative ->
+                      let* path = checked_local ~catalog_root relative in
+                      local scratch recipe path
+                  | Replacement directory -> local scratch recipe (replacement_path ~project_root directory)
+                  | Archive source ->
+                      let* archive = archive ~fetch ~offline ~cache source in
+                      Pkg_archive.unpack ~archive ~root:source.root ~into:scratch
+                in
+                let* modified = changed recipe staged in
+                if modified then Error ("extracted source tree mismatch: " ^ show (package_name recipe))
+                else
+                  match stat target with
+                  | Some _ -> Error ("refusing to overwrite vendor directory: " ^ target)
+                  | None -> Unix.rename staged target; Ok ())
+        in
+        match recipe.contract_pack with
+        | None -> Ok ()
+        | Some pack ->
+            let cdir = contracts_dir vendor in
+            mkdir_p cdir;
+            let ptarget = contract_pack_path vendor recipe in
+            match stat ptarget with
+            | Some _ ->
+                (match pack_changed pack ptarget with
+                 | Ok false -> Ok ()
+                 | _ -> Error ("refusing to overwrite changed vendor contract pack: " ^ ptarget))
+            | None ->
+                let* src = resolve_pack_source ~offline ~cache ~catalog_root pack in
+                with_temp_dir ~temp_dir:cdir ".pack-" (fun scratch ->
+                  let staged = Filename.concat scratch "pack" in
+                  copy_tree src staged;
+                  let* modified = pack_changed pack staged in
+                  if modified then Error ("extracted contract pack mismatch: " ^ show (package_name recipe))
+                  else begin Unix.rename staged ptarget; Ok () end)
       in
       let* () = Result_list.iter publish recipes in
       verify ~vendor recipes))
@@ -246,7 +357,12 @@ let reconcile ~mode ~cache ~directory ~project_root ~catalog_root ~previous ~nex
             | Ok false -> Ok ()
             | _ -> Error ("refusing to overwrite changed vendor directory: " ^ path)) in
       let* () = Result_list.iter check_old obsolete in
-      let* () = verify ~vendor:directory kept in
+      let prev_map_pre = List.fold_left (fun m r -> Names.add (package_name r) r m) Names.empty previous in
+      let* () = verify_sources ~vendor:directory kept in
+      let* () = verify_packs ~vendor:directory
+        (List.filter (fun r ->
+           Option.bind (Names.find_opt (package_name r) prev_map_pre) (fun p -> p.contract_pack)
+           = r.contract_pack) kept) in
       let scratch = Filename.temp_dir ~temp_dir:directory ".update-" "" in
       let rollback_complete = ref true in
       Fun.protect ~finally:(fun () -> if !rollback_complete then rm_rf scratch) (fun () ->
@@ -276,14 +392,62 @@ let reconcile ~mode ~cache ~directory ~project_root ~catalog_root ~previous ~nex
             List.iter (fun (source, destination) -> Unix.rename source destination) !undo;
             rollback_complete := true
           end) (fun () ->
+          let cdir = contracts_dir directory in
+          let prev_map = List.fold_left (fun m r -> Names.add (package_name r) r m) Names.empty previous in
+          let next_names = List.fold_left (fun s r -> Name_set.add (package_name r) s) Name_set.empty next in
           List.iter (fun recipe ->
             let source = path_for directory recipe in
-            if stat source <> None then move source (path_for backup recipe)) obsolete;
+            if stat source <> None then move source (path_for backup recipe);
+            let psource = contract_pack_path directory recipe in
+            if not (Name_set.mem (package_name recipe) next_names) && stat psource <> None then
+              move psource (Filename.concat backup ("pack-" ^ show (package_name recipe)))) obsolete;
           let* () = Result_list.iter (fun recipe ->
             let source = path_for incoming recipe in
             let destination = path_for directory recipe in
             match stat destination with
             | Some _ -> Error ("refusing to overwrite vendor directory: " ^ destination)
             | None -> move source destination; Ok ()) staged in
+          (* Reconcile vendor/.contracts for kept and updated packages without re-fetching source archives. *)
+          let* pack_cache =
+            if List.exists (fun r -> r.contract_pack <> None && (Name_set.mem (package_name r) present || stat (contract_pack_path directory r) <> None)) next
+            then cache () else Ok ""
+          in
+          let* () = Result_list.iter (fun recipe ->
+            let name = package_name recipe in
+            let ppath = contract_pack_path directory recipe in
+            let prev_pack = Option.bind (Names.find_opt name prev_map) (fun r -> r.contract_pack) in
+            let retired = Name_set.mem name present in
+            let retire_existing () =
+              match stat ppath with
+              | None -> Ok ()
+              | Some _ ->
+                  let ok_old = match prev_pack with
+                    | Some p -> pack_changed p ppath = Ok false
+                    | None -> false
+                  in
+                  if ok_old then begin
+                    mkdir_p cdir;
+                    let bpath = Filename.concat backup ("pack-" ^ show name) in
+                    move ppath bpath;
+                    Ok ()
+                  end else
+                    Error ("refusing to overwrite changed vendor contract pack: " ^ ppath)
+            in
+            let* () =
+              if prev_pack <> recipe.contract_pack || (retired && recipe.contract_pack = None) then
+                retire_existing ()
+              else Ok ()
+            in
+            match recipe.contract_pack with
+            | Some pack when stat ppath = None && (Name_set.mem name present || List.exists (fun s -> package_name s = name) staged) ->
+                mkdir_p cdir;
+                let offline = match mode with Update.Materialize _ -> false | Refresh -> true in
+                let* src = resolve_pack_source ~offline ~cache:pack_cache ~catalog_root pack in
+                let staged_p = Filename.concat scratch ("pack-" ^ show name) in
+                copy_tree src staged_p;
+                let* modified = pack_changed pack staged_p in
+                if modified then Error ("extracted contract pack mismatch: " ^ show name)
+                else begin move staged_p ppath; Ok () end
+            | _ -> Ok ()) next in
           let+ () = commit () in
           committed := true))))
