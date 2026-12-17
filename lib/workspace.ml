@@ -344,7 +344,7 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
             let files = List.map (fun (staged_name, disk_source) ->
                 let target = Filename.concat staging staged_name in
                 mkdir_p (Filename.dirname target);
-                write_file target (read_file disk_source);
+                clone_file ~src:disk_source ~dst:target;
                 target, disk_source) staged_pairs in
             let source_path path =
               match List.assoc_opt path files, source with
@@ -366,9 +366,10 @@ let prepare_package_task tools ~vendor ~held ~prior ~dependencies ~rewriter sour
               | Path_pkg _ -> Some (Filename.concat tools.cache "path-unit")
             in
             report (Pkg_compiling (List.length sources + List.length c_sources));
+            let stage_objects = match source with Path_pkg _ -> true | Vendored _ -> false in
             let* output =
               Pkg_compile.compile ~tools ~scope ~wrapping:(dep_wrapping source) ~exports:(dep_exports source)
-                ?cache ?rewriter ~source_path ~cflags:extra_cflags ~held
+                ?cache ?rewriter ~source_path ~cflags:extra_cflags ~held ~stage_objects
                 ~on_event:(fun total ev -> report (Pkg_unit (total, ev)))
                 ~sources ~c_sources ~directory ()
             in
@@ -1130,7 +1131,7 @@ let rec copy_tree source destination =
     let dst = Filename.concat destination name in
     match (Unix.lstat src).st_kind with
     | Unix.S_DIR -> copy_tree src dst
-    | Unix.S_REG -> write_if_changed dst (read_file src)
+    | Unix.S_REG -> Sys_util.clone_file ~src ~dst
     | _ -> ())
 
 let publish (workspace : Pkg_project.t) (options : options) ~into ~names =

@@ -51,6 +51,44 @@ let write_if_changed path data =
       if read_file path <> data then replace_file ~mode:st_perm path data
   | _ -> write_atomic path data
 
+external raw_clone_file : string -> string -> (bool, string) result = "ocpkg_clone_file"
+
+let clone_file ~src ~dst =
+  let st = Unix.stat src in
+  let dir = Filename.temp_dir ~temp_dir:(Filename.dirname dst) ".ocamlcc-clone-" "" in
+  let tmp = Filename.concat dir "item" in
+  let renamed = ref false in
+  Fun.protect
+    ~finally:(fun () ->
+      (if not !renamed then try Unix.unlink tmp with Unix.Unix_error _ -> ());
+      try Unix.rmdir dir with Unix.Unix_error _ -> ())
+    (fun () ->
+      match raw_clone_file src tmp with
+      | Ok true ->
+          Unix.chmod tmp st.Unix.st_perm;
+          Sys.rename tmp dst;
+          renamed := true
+      | Ok false ->
+          let ic = open_in_bin src in
+          Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+            let fd =
+              Unix.openfile tmp [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_EXCL; Unix.O_CLOEXEC]
+                st.Unix.st_perm
+            in
+            let oc = Unix.out_channel_of_descr fd in
+            Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () ->
+              let buf = Bytes.create 65536 in
+              let rec copy () =
+                match input ic buf 0 (Bytes.length buf) with
+                | 0 -> ()
+                | n -> output oc buf 0 n; copy ()
+              in
+              copy ()));
+          Unix.chmod tmp st.Unix.st_perm;
+          Sys.rename tmp dst;
+          renamed := true
+      | Error msg -> raise (Sys_error msg))
+
 let rec mkdir_p dir =
   if dir <> "" && dir <> "." && not (Sys.file_exists dir) then begin
     mkdir_p (Filename.dirname dir);

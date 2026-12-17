@@ -12,6 +12,10 @@ val write_if_changed : string -> string -> unit
 (** Leave an identical regular file untouched. Publish new contents atomically,
     preserving the permissions of an existing regular file. *)
 
+val clone_file : src:string -> dst:string -> unit
+(** Copy [src] to a fresh independent inode at [dst], using filesystem
+    copy-on-write cloning when available and atomically replacing [dst]. *)
+
 val mkdir_p : string -> unit
 val rm_rf : string -> unit
 val with_file_lock : ?mode:Unix.lock_command -> string -> (unit -> 'a) -> 'a

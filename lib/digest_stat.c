@@ -7,6 +7,15 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#if defined(__APPLE__)
+#include <sys/clonefile.h>
+#elif defined(__linux__)
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+#include <linux/fs.h>
+#endif
+
 #include <caml/alloc.h>
 #include <caml/memory.h>
 #ifdef OCAMLCC_CAML_ALLOC
@@ -134,5 +143,76 @@ CAMLprim value ocpkg_lstat_disk(value path)
     return ocamlcc_caml_call(arc_lstat_disk, (const value[]){path});
 #else
     return lstat_disk(path);
+#endif
+}
+
+static value ok_bool(int flag)
+{
+    CAMLparam0();
+    CAMLlocal1(result);
+    result = caml_alloc_small(1, 0);
+    Store_field(result, 0, Val_bool(flag));
+    CAMLreturn(result);
+}
+
+static value clone_file_impl(value src_val, value dst_val)
+{
+    CAMLparam2(src_val, dst_val);
+    const char *src = String_val(src_val);
+    const char *dst = String_val(dst_val);
+    if (memchr(src, '\0', caml_string_length(src_val)) != NULL ||
+        memchr(dst, '\0', caml_string_length(dst_val)) != NULL)
+        CAMLreturn(stat_error("path contains NUL"));
+
+#if defined(__APPLE__)
+    if (clonefile(src, dst, 0) == 0)
+        CAMLreturn(ok_bool(1));
+    if (errno == ENOTSUP || errno == EXDEV || errno == EOPNOTSUPP || errno == EINVAL)
+        CAMLreturn(ok_bool(0));
+    CAMLreturn(stat_error(strerror(errno)));
+#elif defined(__linux__) && defined(FICLONE)
+    struct stat info;
+    if (stat(src, &info) != 0)
+        CAMLreturn(stat_error(strerror(errno)));
+    int src_fd = open(src, O_RDONLY);
+    if (src_fd < 0)
+        CAMLreturn(stat_error(strerror(errno)));
+    int dst_fd = open(dst, O_WRONLY | O_CREAT | O_EXCL, info.st_mode & 0777);
+    if (dst_fd < 0) {
+        int saved = errno;
+        close(src_fd);
+        CAMLreturn(stat_error(strerror(saved)));
+    }
+    int rc = ioctl(dst_fd, FICLONE, src_fd);
+    int saved = errno;
+    close(dst_fd);
+    close(src_fd);
+    if (rc == 0)
+        CAMLreturn(ok_bool(1));
+    unlink(dst);
+    if (saved == EOPNOTSUPP || saved == ENOTTY || saved == EXDEV ||
+        saved == EINVAL || saved == ENOSYS)
+        CAMLreturn(ok_bool(0));
+    CAMLreturn(stat_error(strerror(saved)));
+#else
+    (void)src;
+    (void)dst;
+    CAMLreturn(ok_bool(0));
+#endif
+}
+
+#ifdef OCAMLCC_CAML_ALLOC
+static value arc_clone_file(const value *args)
+{
+    return clone_file_impl(args[0], args[1]);
+}
+#endif
+
+CAMLprim value ocpkg_clone_file(value src, value dst)
+{
+#ifdef OCAMLCC_CAML_ALLOC
+    return ocamlcc_caml_call(arc_clone_file, (const value[]){src, dst});
+#else
+    return clone_file_impl(src, dst);
 #endif
 }

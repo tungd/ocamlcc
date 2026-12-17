@@ -54,9 +54,10 @@ let wrapped_sources ~directory ~wrap ~exports sources =
       closed_aliases = alias :: (if public_alias = [] then [] else [wrap]) } in
   (layout, [internal_alias], public_alias)
 
-let copy_artifacts source destination =
+let copy_artifacts ~stage_objects source destination =
   Sys.readdir source |> Array.iter (fun name ->
-    write_if_changed (Filename.concat destination name) (read_file (Filename.concat source name)))
+    if stage_objects || not (Filename.check_suffix name ".o") then
+      clone_file ~src:(Filename.concat source name) ~dst:(Filename.concat destination name))
 
 let read_refs ~hasher ~parsed ~scope ~generated_aliases available effective_name (step : Dep_graph.Step.t) =
   let resolve_name name =
@@ -242,7 +243,8 @@ module Contract_plan = struct
 end
 
 let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
-    ?rewriter ?(source_path = Fun.id) ?(contracts = false) ?(unit_renames = []) ?(held = false) ?on_event ~sources ~c_sources ~directory () =
+    ?rewriter ?(source_path = Fun.id) ?(contracts = false) ?(unit_renames = []) ?(held = false)
+    ?(stage_objects = false) ?on_event ~sources ~c_sources ~directory () =
   let* { Plan.layout; effective_name; parsed; dag_groups; prelude_steps; ending_steps;
          all_ocaml_steps; implementation_interfaces; include_dirs; output_dir } =
     prepare ~scope ~directory ~wrapping ~exports ~sources ~unit_renames ~source_path ~rewriter ~tools in
@@ -266,7 +268,7 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
     let modname = effective_name step in
     let file_prefix = String.uncapitalize_ascii modname in
     let output_dir = output_dir step in
-    if artifact_directory <> output_dir then copy_artifacts artifact_directory output_dir;
+    if artifact_directory <> output_dir then copy_artifacts ~stage_objects artifact_directory output_dir;
     { modname; kind = step.kind; path = step.path;
       prefix = Filename.concat output_dir file_prefix;
       object_file = Filename.concat artifact_directory (file_prefix ^ ".o"); hit }

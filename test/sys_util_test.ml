@@ -28,3 +28,19 @@ let () =
           ["-c"; "echo rewriter-stderr >&2; kill -TERM $$"] with
   | Error msg -> assert (String.ends_with ~suffix:": rewriter-stderr" msg)
   | Ok () -> failwith "expected a signal failure"
+
+let () =
+  Sys_util.with_temp_dir "ocamlcc-clone-" (fun dir ->
+    let src = Filename.concat dir "src.bin" in
+    let dst = Filename.concat dir "dst.bin" in
+    let payload = "clone\000payload" ^ String.make 4096 'x' in
+    Sys_util.write_file src payload;
+    Unix.chmod src 0o750;
+    Sys_util.write_file dst "stale";
+    Sys_util.clone_file ~src ~dst;
+    let lstat_ino p = (Unix.lstat p).st_ino in
+    assert (lstat_ino dst <> lstat_ino src);
+    assert ((Unix.lstat dst).st_perm = 0o750);
+    assert (Sys_util.read_file dst = payload);
+    Sys_util.write_file dst "mutated";
+    assert (Sys_util.read_file src = payload))
