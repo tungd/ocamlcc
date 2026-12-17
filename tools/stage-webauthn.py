@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Stage the pinned WebAuthn dependency overlay for an ocpkg workspace."""
+"""Stage the pinned WebAuthn dependency overlay for an ocpkg workspace.
+
+The consuming catalog supplies Yojson and the other standard OCamlCC ports.
+"""
 
 import argparse
 from pathlib import Path
@@ -23,38 +26,13 @@ def host_tool(*args, cwd: Path | None = None, **options):
     return subprocess.run(["opam", "exec", "--", *args], cwd=cwd, check=True, **options)
 
 
-def recipe(project, directory, package, version, *, exports, dependencies=(), wrap="false"):
-    fields = [("local", directory.relative_to(project)), ("tree", tree_hash(directory)), ("wrapped", wrap)]
+def recipe(project, directory, package, version, *, exports, dependencies=()):
+    fields = [("local", directory.relative_to(project)), ("tree", tree_hash(directory)), ("wrapped", "false")]
     fields.extend(("export", name) for name in exports)
     fields.extend(("dep", name) for name in dependencies)
     files = ((path.name, path.name) for path in sorted(directory.iterdir())
              if path.suffix in (".ml", ".mli", ".c", ".h"))
     return render_recipe(package, version, fields, files)
-
-
-def yojson(project: Path, raw: Path) -> str:
-    output = project / "webauthn-ports/yojson"
-    inputs = raw / "lib"
-    with TemporaryDirectory(dir=project) as work:
-        stage = Path(work)
-        copy(inputs / "mucppo/mucppo.ml", stage / "mucppo.ml")
-        host_tool("ocamlc", "-o", stage / "mucppo", "mucppo.ml", cwd=stage)
-        for path in inputs.glob("*.ml*"):
-            copy(path, stage / path.name)
-        for unit in ("read", "lexer_utils"):
-            target = stage / f"{unit}.ml"
-            host_tool("ocamllex", "-q", "-o", target.name, f"{unit}.mll", cwd=stage)
-        copy(stage / "lexer_utils.ml", output / "lexer_utils.ml")
-        for unit in ("t", "basic", "safe", "raw"):
-            for extension in ("ml", "mli"):
-                target = stage / f"{unit}.{extension}"
-                subprocess.run([stage / "mucppo", f"{unit}.cppo.{extension}", "-o", target.name],
-                               cwd=stage, check=True)
-                copy(target, output / target.name)
-    for name in ("yojson.ml", "yojson.mli", "common.ml", "common.mli", "codec.ml", "codec.mli"):
-        copy(inputs / name, output / name)
-    (output / "read.ml").unlink(missing_ok=True)
-    return recipe(project, output, "yojson", "3.0.0", exports=("Yojson",), wrap="Yojson")
 
 
 def endian(project: Path, raw: Path) -> str:
@@ -125,7 +103,6 @@ def main():
     vendor = project / "vendor"
     snapshot = [
         (packaging / "packages.snap").read_text(),
-        yojson(workspace, vendor / "yojson-source"),
         endian(workspace, vendor / "ocplib-endian-source"),
         webauthn(workspace, vendor / "webauthn-source"),
         stage_zarith(workspace, vendor / "zarith-source"),
