@@ -488,6 +488,13 @@ build ocpkg_webs_http2: run_ocpkg_package_smoke tests/ocpkg/package_smoke.sh tes
   package = webs-http2
   extra_packages = arc-unix webs nghttp2
 
+rule run_webs_http3_smoke
+  command = sh packages/ports/webs-http3/build_native.sh "$builddir/webs-http3" && $
+    PKG_CONFIG_PATH="$$PWD/$builddir/webs-http3:$$PKG_CONFIG_PATH" sh tests/ocpkg/package_smoke.sh $builddir/bin/ocpkg webs-http3 arc-unix webs
+  description = TEST ocpkg webs-http3
+
+build ocpkg_webs_http3: run_webs_http3_smoke tests/ocpkg/package_smoke.sh tests/ocpkg/webs-http3_smoke.ml | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
+
 build ocpkg_nghttp2: run_ocpkg_package_smoke tests/ocpkg/package_smoke.sh tests/ocpkg/nghttp2_smoke.ml | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
   package = nghttp2
 

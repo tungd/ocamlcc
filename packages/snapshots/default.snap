@@ -1520,6 +1520,18 @@ pkg webs-http2 0.1.0
   file webs_http2.ml <= webs_http2.ml
   file webs_http2.mli <= webs_http2.mli
 
+pkg webs-http3 0.1.0
+  dep arc-unix
+  dep bytesrw
+  dep webs
+  local ports/webs-http3
+  tree 9237a4ee13955617af077ac90af12c525e7daf34de0808040b093469f65382dd
+  pkg_config webs-http3-native
+  wrapped false
+  export Webs_http3
+  file webs_http3.ml <= webs_http3.ml
+  file webs_http3.mli <= webs_http3.mli
+
 # OCaml 5.5 host PPX ports
 
 pkg compiler-libs-parse 5.5.0
