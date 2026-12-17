@@ -18,8 +18,10 @@ declaration order. Each `requires` describes a condition on the inputs. Each
 visible only in postconditions. A specification must have at least one clause.
 
 The parser accepts positional arguments and results of type `int`, `bool`,
-`int option`, `bool option`, or arrays of those types. Use `Array.length`
-to inspect an array. Expressions
+`unit`, `int option`, `bool option`, or arrays of those types. Use
+`Array.length` and `Array.get` to inspect an array, `Array.disjoint` to state
+two arrays occupy distinct storage, and `old (Array.get a i)` inside `ensures`
+to refer to an array element's entry value. Expressions
 support integer literals and arithmetic (`+`, `-`, `*`, `/`, `mod`), ordered
 integer comparisons, scalar equality and inequality (`=`, `<>`), booleans
 (`true`, `false`, `not`, `&&`, `||`), implication (`->`) and parentheses.
@@ -78,9 +80,28 @@ the standard OCaml operators independently of locally defined operators.
 Use [automated verification](verification.md) to check the same interface
 contracts across modeled inputs, including target-specific overflow.
 
-## Planned extensions
+## Capabilities, regions, and resources
 
-The [verification plan](verification-plan.md) proposes optional `needs`
-clauses and reading contracts from dependencies. First-party contracts
-belong in `.mli` files. Separate `.mlc` files are reserved for third-party
-sources. The current parser supports neither `needs` nor `.mlc` files.
+In addition to scalar `requires` and `ensures` predicates, contracts support
+optional static effect, mutation, and descriptor ownership clauses in any
+order:
+
+- `needs {clock, filesystem, network}` constrains external capabilities; `needs {}`
+  rules out modeled external services without disabling value checks. Effect-only
+  contracts apply to any function signature, including `unit -> float` or
+  higher-order functions, without adding runtime wrappers.
+- `writes {dst, ...}` names array parameters the function may mutate. Combined
+  with `Array.disjoint a b` and `old (Array.get a i)`, `Proof_lower` models
+  region writes and conditional aliasing in `QF_AUFBV` and runtime wrappers
+  snapshot `old` arrays via `Stdlib.Array.copy` and check disjointness via `!=`.
+- `opens {r}`, `borrows {h}`, and `closes {h}` declare descriptor/handle
+  ownership transfer checked statically by `Resource_analysis` across normal
+  and exceptional paths (`Fun.protect` and `try ... with`), independent of ARC
+  object lifetime.
+
+First-party contracts live directly in `.mli` files (including
+[packages/ports/arc-unix/unix.mli](../packages/ports/arc-unix/unix.mli)).
+Third-party contract packs live separately as sparse `.mlc` files under
+`packages/contracts/` indexed by `packages/contracts/index`, verified offline
+against the dependency's compiled `.cmi` signature without entering the
+compiler module path.

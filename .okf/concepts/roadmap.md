@@ -71,20 +71,27 @@ contracts one module at a time.
 The plan in `docs/verification-plan.md` connects these
 goals to specific changes and regression cases.[^verification-plan]
 
-- **Safety.** Infer which services a function can use. Check an optional
-  capability restriction as a proof obligation. Start with filesystem
-  access through a helper, then follow calls across package boundaries.
-  Keep unknown effects and trusted assumptions visible to callers.
-- **Adoption.** Keep first-party contracts in `.mli` files, including
-  `arc-unix`. Ship sparse `.mlc` files only for third-party code through
-  the [package catalog](package-catalog.md). Match each file to the
-  locked recipe and actual typed signature.
-- **Token efficiency.** Show the changed guarantee, its origin and the
-  shortest useful explanation first. Reuse unaffected summaries and proofs.
-  Compare tokens spent on the same repair, including failed attempts.
-- **Memory predictability.** Explain allocation, retention and external
-  buffers separately. Track costs across input sizes and thread counts.
-  Extend verification to writes and handle lifetimes as the model grows.
+- **Safety.** Implemented `needs { ... }` capability bounds and static
+  typed-tree capability inference (`Capability_analysis`: `clock`, `filesystem`,
+  `network`, higher-order callback propagation), cross-package assumption
+  propagation (`Library_contracts`), named region writes and aliasing
+  (`writes`, `Array.disjoint`, `old (Array.get ...)` in `Proof_ir`/`Proof_lower`),
+  and static descriptor/resource ownership transfer (`opens`/`borrows`/`closes`
+  in `Resource_analysis`).
+- **Adoption.** Inline contracts live in first-party `.mli` files (including
+  `arc-unix/unix.mli`); sparse third-party `.mlc` packs ship via `packages/contracts/index`
+  and `vendor/.contracts/<pkg>/`, validated against `.cmi` signatures without
+  entering compiler search paths, with catalog coverage reported by
+  `tools/contract-coverage.py`.
+- **Token efficiency.** Implemented shared compact summaries (`--compact` and
+  JSON `"summary"`, `Semantic_summary`) across `context`, `impact`, `diff`, and
+  `prove`, plus per-definition summary caching (`Summary_cache`, line-independent
+  `definition_fingerprint`) reporting `summary_stats` (`reused`, `computed`).
+- **Memory predictability.** Exposed `arc_live_bytes`, `arc_cycle_roots`,
+  `arc_local_magazine_slots`, and process RSS telemetry in `runtime/arc.h`/
+  `runtime/primitives.c`, with application memory-lifetime workloads
+  (`retained_slice`, `copied_slice`, `parse_discard`, `foreign_buffer`) in
+  `tools/memory-profile.py` separate from compiler memory (`tools/compile-memory.py`).
 - **Disk use.** Implemented workspace and shared-cache accounting
   (`ocpkg disk [--json]`, `tools/disk-usage.py`), the shared isolated host
   test runner (`build/host/test/runner.exe`), CoW staging clones
@@ -116,18 +123,19 @@ that work independently of the editor, coding agent or model.
 
 ## Implementation plan and evidence
 
-The table records current functionality. Capability clauses and package
-contracts are proposals.
+The table records current functionality across capabilities, contracts, proofs,
+compact review, storage reuse, and resource accounting.
 
 | Priority | Implementation | Reproduce with `ninja` |
 | --- | --- | --- |
 | 1 | Structured diagnostics, missing match cases and [native exception backtraces](exception-backtraces.md) including replay and fiber boundaries. | `ocpkg_check test_exception_backtrace` |
-| 2 | Typed navigation[^semantic-tooling], constructor and field references, expression holes and suggestions. | `ocpkg_queries test_host_semantic_index_test` |
-| 3 | Git revision review[^semantic-review] compares signatures, contracts, exception and suspension estimates, callers and tests. | `ocpkg_review test_host_semantic_review_test` |
-| 5 | Interface contracts[^contracts] feed runtime checks, semantic review and proof generation. | `ocpkg_contracts test_host_contracts_test` |
-| 6 | Typed verification[^verification] checks path safety and postconditions for native and embedded integers with Z3. | `ocpkg_prove` |
+| 2 | Typed navigation[^semantic-tooling], constructor and field references, compact summaries (`--compact`), expression holes and suggestions. | `ocpkg_queries test_host_semantic_index_test` |
+| 3 | Git revision review[^semantic-review] compares signatures, contracts, exception, suspension and capability changes, callers and tests. | `ocpkg_review test_host_semantic_review_test` |
+| 5 | Interface contracts[^contracts] (inline `.mli`, third-party `.mlc` packs, catalog coverage, `needs`, `writes`, `opens`/`borrows`/`closes`) feed runtime checks, semantic review and proof generation. | `ocpkg_contracts ocpkg_library_contracts ocpkg_contract_coverage test_host_contracts_test test_host_library_contracts_test` |
+| 6 | Typed verification[^verification] checks capabilities, descriptor lifetimes (`Resource_analysis`), summary caching, and target-specific scalar/region/alias checks (`Proof_lower`, Z3 when `OCC_Z3` is set), plus ARC application memory profiling. | `ocpkg_capabilities ocpkg_summary_cache ocpkg_resources ocpkg_memory_profile test_host_proof_region_test test_host_resource_analysis_test ocpkg_prove` |
 | 7 | Local assertions, induction for tail-recursive loops, proof reuse and SMT and Lean replay[^proof-solver]. | `test_host_proof_solver_test ocpkg_proof_lean` |
 | 8 | Bounds certificates and preservation[^verified-compilation], integer folds[^sccp-validation] and ARC rules[^ownership-proofs]. | `test_proofs test_lean` |
+| 9 | Worktree disk accounting, shared isolated host test runner, CoW cloning, relocatable unit/proof reuse, and safe `ocpkg prune`[^disk-plan]. | `ocpkg_worktree_reuse test_host_pkg_disk_test test_host_pkg_prune_test` |
 
 The optional proof targets use Z3 and Lean 4. Set `OCC_Z3` and `OCC_LEAN`
 to select their executables. The ordinary toolchain works without either.

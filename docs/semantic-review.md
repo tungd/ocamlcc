@@ -4,6 +4,7 @@ From a Git-tracked ocpkg project, compare the current files with a revision.
 
 ```sh
 ocpkg diff HEAD
+ocpkg diff HEAD --compact
 ocpkg diff main --json
 ```
 

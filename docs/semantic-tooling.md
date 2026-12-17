@@ -1,8 +1,11 @@
 # Semantic tooling
 
 Run these commands from an ocpkg workspace. They use the project's locked
-dependencies, PPX expansion and OCaml typechecker. Add `--json` to any query
-for machine-readable output.
+dependencies, PPX expansion and OCaml typechecker. Add `--json` to any query for machine-readable output, or `--compact` on
+`api`, `doc`, `definition`, `references`, `context`, `impact`, `diff`, and
+`holes` to render shared single-line summaries (`Semantic_summary`: symbol,
+status, primary fact, location, first explanation path, and caller/test
+counts). JSON responses include the same object under `"summary"`.
 
 ```sh
 ocpkg api Auth
@@ -70,7 +73,9 @@ Normal checks and builds reject an unresolved `[%hole]`.
 
 ## Behavior at a module boundary
 
-`ocpkg context` includes the canonical interface contract and an estimate
+`ocpkg context` also includes the canonical interface contract, inferred
+static capabilities (`clock`, `filesystem`, `network`, call paths, unresolved
+edges, and imported assumptions under `"capabilities"`), and an estimate
 of whether an exported function can raise or suspend. JSON uses `true` for
 a possible effect, `false` for a ruled-out effect and `null` for unknown.
 The estimate comes

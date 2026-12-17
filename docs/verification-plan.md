@@ -1,9 +1,18 @@
 # Verifying changes across OCaml packages
 
-**Proposed work.** The examples below describe future behavior. Today,
-[interface contracts](contracts.md) cover selected top-level values in the
-root project, [proofs](verification.md) cover a pure fragment, and
-[semantic review](semantic-review.md) estimates raising and suspension.
+**Status: Milestones 1–6 implemented.** All six milestones below are implemented
+in the compiler, `ocpkg`, runtime telemetry, and test suites:
+- Milestone 1: `needs { ... }` clauses and static typed-tree capability inference (`Capability_analysis`), tested in `test_host_capability_analysis_test` and `ocpkg_capabilities`.
+- Milestone 2–3: Inline `.mli` library contracts (`arc-unix`), third-party `.mlc` packs (`packages/contracts/index`, `packages/contracts/eqaf/0.10/eqaf.mlc`), offline `vendor/.contracts/` digest verification, replacement isolation, pack-only upgrade, and assumption propagation (`Library_contracts`, `Pkg_vendor`), tested in `test_host_library_contracts_test`, `test_host_pkg_vendor_test`, and `ocpkg_library_contracts`.
+- Milestone 4: Catalog contract coverage report (`tools/contract-coverage.py`) and callback-effect propagation, tested in `ocpkg_contract_coverage` and `ocpkg_capabilities`.
+- Milestone 5: Shared compact summaries (`--compact`, `Semantic_summary`) across `context`/`impact`/`diff`/`prove` and per-definition summary caching (`Summary_cache`, `definition_fingerprint`), tested in `test_host_summary_cache_test` and `ocpkg_summary_cache`.
+- Milestone 6: Application ARC memory-lifetime telemetry (`tools/memory-profile.py` over `runtime/arc.h` / `runtime/primitives.c`, `ocpkg_memory_profile`) and proof model extensions for named region writes, aliasing (`writes`, `Array.disjoint`, `old (Array.get ...)`), and descriptor/resource ownership transfer (`opens`/`borrows`/`closes` in `Resource_analysis`), tested in `test_host_proof_region_test`, `test_host_resource_analysis_test`, `test_host_contracts_test`, and `ocpkg_resources`.
+  Z3 is optional: when `OCC_Z3` / `z3` is not installed, `ocpkg_prove` SMT solver checks remain `NOT_RUN`, while static capability, resource lifecycle, summary cache, and runtime contract checks run without Z3.
+
+**Original roadmap proposal:** The sections below preserve the design rationale. Today,
+[interface contracts](contracts.md) cover module interfaces and sidecar packs,
+[proofs](verification.md) check scalar/region obligations and static capabilities/resources, and
+[semantic review](semantic-review.md) compares APIs, contracts, effects, and capabilities across revisions.
 
 A developer changes a helper used by a parser. All public types still
 match. Can the parser now touch the filesystem? Which call introduced the
