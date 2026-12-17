@@ -149,7 +149,9 @@ let table =
   List.iter (fun name -> Hashtbl.add entries name Immediate_builtin)
     ["caml_array_length"; "caml_bytes_length"; "caml_int_compare"; "caml_obj_is_int";
      "caml_obj_set_tag"; "caml_obj_size"; "caml_string_length"; "ocamlcc_arc_collect";
-     "ocamlcc_arc_live"; "ocamlcc_arc_reuse"; "ocamlcc_arc_slab_count"];
+     "ocamlcc_arc_live"; "ocamlcc_arc_reuse"; "ocamlcc_arc_slab_count";
+     "ocamlcc_arc_live_bytes"; "ocamlcc_arc_cycle_roots"; "ocamlcc_arc_local_magazine_slots";
+     "ocamlcc_process_rss_bytes"; "ocamlcc_process_peak_rss_bytes"];
   entries
 
 let find_opt name =

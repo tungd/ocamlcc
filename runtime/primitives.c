@@ -16,6 +16,12 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#if (defined(__APPLE__) || defined(__linux__)) && !defined(OCAMLCC_FREESTANDING)
+#include <sys/resource.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
+#endif
 
 static int ba_compare(const ArcBigarray *, const ArcBigarray *, int);
 static uint32_t ba_hash(const ArcBigarray *);
@@ -2309,6 +2315,46 @@ int64_t ocamlcc_marshal_kind(int64_t v)
         (tag >= ARC_TAG_STRING && tag <= ARC_TAG_FLOAT_ARRAY))
         return tag_int(ocaml_object_tag(tag));
     return tag_int(251); /* Abstract_tag */
+}
+
+int64_t ocamlcc_process_rss_bytes(int64_t unit)
+{
+    (void)unit;
+#if (defined(__APPLE__) || defined(__linux__)) && !defined(OCAMLCC_FREESTANDING)
+#ifdef __APPLE__
+    mach_task_basic_info_data_t info;
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
+        return tag_int((int64_t)info.resident_size);
+#else
+    FILE *statm = fopen("/proc/self/statm", "r");
+    if (statm != NULL) {
+        unsigned long pages = 0, resident = 0;
+        int fields = fscanf(statm, "%lu %lu", &pages, &resident);
+        fclose(statm);
+        long page_size = sysconf(_SC_PAGESIZE);
+        if (fields == 2 && page_size > 0)
+            return tag_int((int64_t)((uint64_t)resident * (uint64_t)page_size));
+    }
+#endif
+#endif
+    return tag_int(0);
+}
+
+int64_t ocamlcc_process_peak_rss_bytes(int64_t unit)
+{
+    (void)unit;
+#if (defined(__APPLE__) || defined(__linux__)) && !defined(OCAMLCC_FREESTANDING)
+    struct rusage usage = {0};
+    if (getrusage(RUSAGE_SELF, &usage) == 0) {
+        uint64_t peak = (uint64_t)usage.ru_maxrss;
+#ifdef __linux__
+        peak *= 1024u;
+#endif
+        return tag_int((int64_t)peak);
+    }
+#endif
+    return tag_int(0);
 }
 
 #include "caml_compat.inc"

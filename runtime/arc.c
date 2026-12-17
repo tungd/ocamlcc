@@ -744,6 +744,24 @@ int64_t ocamlcc_arc_slab_count(int64_t unit)
     return tag_int(atomic_load_explicit(&g_active_slabs, memory_order_relaxed));
 }
 
+int64_t ocamlcc_arc_live_bytes(int64_t unit)
+{
+    (void)unit;
+    return tag_int(arc_memory_stats().live_bytes);
+}
+
+int64_t ocamlcc_arc_cycle_roots(int64_t unit)
+{
+    (void)unit;
+    return tag_int(arc_memory_stats().cycle_roots);
+}
+
+int64_t ocamlcc_arc_local_magazine_slots(int64_t unit)
+{
+    (void)unit;
+    return tag_int(arc_memory_stats().local_magazine_slots);
+}
+
 ArcMemoryStats arc_memory_stats(void)
 {
     ArcCounterSnapshot snap = arc_counter_snapshot();

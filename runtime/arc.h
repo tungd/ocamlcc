@@ -112,6 +112,11 @@ int64_t ocamlcc_arc_live(int64_t unit);
 int64_t ocamlcc_arc_reuse(int64_t unit);
 int64_t ocamlcc_arc_collect(int64_t unit);
 int64_t ocamlcc_arc_slab_count(int64_t unit);
+int64_t ocamlcc_arc_live_bytes(int64_t unit);
+int64_t ocamlcc_arc_cycle_roots(int64_t unit);
+int64_t ocamlcc_arc_local_magazine_slots(int64_t unit);
+int64_t ocamlcc_process_rss_bytes(int64_t unit);
+int64_t ocamlcc_process_peak_rss_bytes(int64_t unit);
 int64_t ocamlcc_weak_table_cap(int64_t unit);
 
 typedef struct {
