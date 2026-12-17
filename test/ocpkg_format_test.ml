@@ -128,5 +128,5 @@ let () =
                      "sqlite3"; "stdlib-shims"; "str"; "stringext"; "testcontainers";
                      "testcontainers-postgres"; "thread-table"; "toffee"; "tree_sitter";
                      "tree_sitter_json"; "tyxml"; "uri"; "uucp"; "uuseg"; "uutf"; "webs";
-                     "webs-http2"; "yaml"; "yojson"; "zipc"])
+                     "webs-http2"; "webs-http3"; "yaml"; "yojson"; "zipc"])
   end
