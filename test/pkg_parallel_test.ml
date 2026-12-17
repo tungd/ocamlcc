@@ -3,7 +3,7 @@ let require = function Ok v -> v | Error msg -> failwith msg
 let () =
   let root = Filename.temp_dir "ocpkg-parallel-test-" "" in
   Fun.protect ~finally:(fun () -> Sys_util.rm_rf root) (fun () ->
-    (* 1. Independent tasks run concurrently in < sum of sleep times. *)
+    (* 1. Independent tasks run concurrently, proven via mutual rendezvous. *)
     let pool = Pkg_parallel.Pool.create 4 in
     Fun.protect ~finally:(fun () -> Pkg_parallel.Pool.close pool) (fun () ->
       let events = ref [] in
@@ -20,7 +20,15 @@ let () =
             end else
               Ok (`Run (fun report ->
                 report ("start-" ^ string_of_int i);
-                Unix.sleepf 0.12;
+                let mine = Filename.concat root (Printf.sprintf "ready-%d" i) in
+                let peer = Filename.concat root (Printf.sprintf "ready-%d" (1 - i)) in
+                Sys_util.write_file mine "ready";
+                let deadline = Unix.gettimeofday () +. 2.0 in
+                while not (Sys.file_exists peer) do
+                  if Unix.gettimeofday () > deadline then
+                    failwith "workers did not execute concurrently";
+                  Unix.sleepf 0.005
+                done;
                 report ("end-" ^ string_of_int i);
                 Ok ((i + 1) * 10))))
           3
@@ -28,7 +36,6 @@ let () =
       in
       let dt = Unix.gettimeofday () -. t0 in
       assert (res = [| 10; 20; 30 |]);
-      assert (dt < 0.22);
       assert (List.mem (0, "start-0") !events);
       assert (List.mem (1, "end-1") !events);
       Printf.printf "PASS parallel DAG concurrency (%.3fs)\n%!" dt);
