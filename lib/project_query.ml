@@ -30,12 +30,33 @@ let record_effects index ~modname (impl : Typedtree.implementation) =
   in
   record modname [] impl.signature
 
+let record_capabilities_for_unit index ~modname (impl : Typedtree.implementation) solved =
+  let rec record parent sg =
+    List.iter (fun item ->
+      match item with
+      | Types.Sig_module (id, _, {md_type = Mty_signature children; _}, _, _) ->
+          record (parent ^ "." ^ Ident.name id) children
+      | Sig_value (id, v, _) when (match Types.get_desc v.val_type with Tarrow _ -> true | _ -> false) ->
+          let symbol = parent ^ "." ^ Ident.name id in
+          Option.iter (fun summary ->
+            Semantic_index.record_capabilities index ~symbol summary)
+            (Capability_analysis.find solved symbol)
+      | _ -> ()) sg
+  in
+  record modname impl.signature
+
 let index ?source_root ~holes ~tests ~review workspace =
   let index = Semantic_index.create () in
   let rewrite = if holes then Semantic_index.prepare_holes else Fun.id in
+  let caps = Capability_analysis.create () in
+  let cap_units = ref [] in
   let implementation ~modname (unit : Typedtree.implementation) =
     Semantic_index.implementation index ~modname unit.structure unit.signature;
-    if review then record_effects index ~modname unit
+    if review then begin
+      record_effects index ~modname unit;
+      Capability_analysis.add_implementation caps ~modname unit.structure unit.signature;
+      cap_units := (modname, unit) :: !cap_units
+    end
   in
   let interface ~modname sg =
     Semantic_index.interface index ~modname sg;
@@ -59,6 +80,11 @@ let index ?source_root ~holes ~tests ~review workspace =
   let+ () = Misc.protect_refs [Misc.R (Clflags.keep_docs, true)] (fun () ->
     Workspace.inspect workspace ?source_root ?on_test ~rewrite
       ~interface ~implementation ()) in
+  if review then begin
+    let solved = Capability_analysis.solve caps in
+    List.iter (fun (modname, unit) ->
+      record_capabilities_for_unit index ~modname unit solved) !cap_units
+  end;
   index
 
 let run workspace ~json command target =

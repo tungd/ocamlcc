@@ -131,3 +131,19 @@ let default fallback = function Some x -> x | None -> fallback
     spec.write_text("type int = A | B\nval id : int -> int\n(*@ r = id x ensures r = x *)\n")
     impl.write_text("type int = A | B\nlet id x = x\n")
     assert prove(fails=True)[0]["status"] == "unsupported"
+
+    # Capability checks work independently alongside value predicates.
+    (root / "src" / "config.ml").write_text('let present () = Sys.file_exists "cfg"\n')
+    (root / "src" / "parser.mli").write_text(
+        "val accepts : int -> bool\n(*@ r = accepts n\n    needs {}\n    ensures r = (n >= 0) *)\n"
+    )
+    (root / "src" / "parser.ml").write_text("let accepts n = let _ = Config.present () in n >= 0\n")
+    cap_obs = prove("Parser.accepts", fails=True)
+    by_kind = {o["kind"]: o for o in cap_obs}
+    assert by_kind["needs"]["status"] == "conflict", cap_obs
+    assert by_kind["needs"]["via"] == ["Config.present -> Sys.file_exists"], cap_obs
+    assert by_kind["implementation"]["status"] == "unsupported", cap_obs
+    (root / "src" / "parser.ml").write_text("let accepts n = n >= 0\n")
+    repaired = prove("Parser.accepts")
+    assert {o["kind"] for o in repaired} == {"needs", "ensures"}, repaired
+    assert all(o["status"] == "proved" for o in repaired), repaired

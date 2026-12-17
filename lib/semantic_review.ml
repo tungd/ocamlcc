@@ -36,10 +36,11 @@ module Snapshot = struct
       else inspect directory)
 end
 
-type property = Api | Contract | Raises | Suspends
+type property = Api | Contract | Raises | Suspends | Capabilities
 
 let property_name = function
-  | Api -> "api" | Contract -> "contract" | Raises -> "raises" | Suspends -> "suspends"
+  | Api -> "api" | Contract -> "contract" | Raises -> "raises"
+  | Suspends -> "suspends" | Capabilities -> "capabilities"
 
 module Facts = Map.Make (struct
   type t = string * string * property
@@ -55,6 +56,9 @@ let surface index =
     let map = match Semantic_index.contract index d.symbol with
       | None -> map
       | Some contract -> put Contract contract map in
+    let map = match Semantic_index.capabilities index d.symbol with
+      | None -> map
+      | Some caps -> put Capabilities (Capability_analysis.format_summary caps) map in
     match Semantic_index.effects index d.symbol with
     | None -> map
     | Some {raises; suspends} ->
@@ -68,8 +72,29 @@ type change = {
   property : property;
   before : string option;
   after : string option;
+  via : string list;
   impact : Semantic_index.impact;
 }
+
+let capability_vias baseline current symbol =
+  let open Capability_analysis in
+  let old_caps = match Semantic_index.capabilities baseline symbol with
+    | Some s -> List.map fst s.capabilities
+    | None -> []
+  in
+  match Semantic_index.capabilities current symbol with
+  | None -> []
+  | Some s ->
+      let cap_paths =
+        let added = List.filter (fun (c, _) -> not (List.mem c old_caps)) s.capabilities in
+        let chosen = if added <> [] then added else s.capabilities in
+        List.filter_map (fun (_, p) -> if p = [] then None else Some (format_path p)) chosen
+      in
+      let unk_paths =
+        List.map (fun (u : unknown_edge) ->
+          if u.path = [] then u.reason else u.reason ^ " via " ^ format_path u.path) s.unknowns
+      in
+      List.sort_uniq String.compare (cap_paths @ unk_paths)
 
 let changes baseline current =
   let difference _ before after =
@@ -83,7 +108,11 @@ let changes baseline current =
   Facts.merge difference (surface baseline) (surface current)
   |> Facts.bindings
   |> List.map (fun ((symbol, namespace, property), (before, after)) ->
-       {symbol; namespace; property; before; after;
+       let via = match property with
+         | Capabilities -> capability_vias baseline current symbol
+         | Api | Contract | Raises | Suspends -> []
+       in
+       {symbol; namespace; property; before; after; via;
         impact = Sys_util.memoized impacts symbol (fun () -> impact symbol)})
 
 let render ~json ~revision changes =
@@ -93,6 +122,7 @@ let render ~json ~revision changes =
     let change d =
       object_ ["symbol", string d.symbol; "namespace", string d.namespace; "kind", string (property_name d.property);
                "before", optional d.before; "after", optional d.after;
+               "via", list string d.via;
                "callers", list string d.impact.callers; "tests", list string d.impact.tests]
     in
     object_ ["revision", string revision; "changes", list change changes]
@@ -102,6 +132,7 @@ let render ~json ~revision changes =
       let section title = function [] -> [] | xs -> [title ^ String.concat ", " xs] in
       String.concat "\n" ([d.symbol ^ " (" ^ property_name d.property ^ ")"] @
         line "- " d.before @ line "+ " d.after @
+        section "  via: " d.via @
         section "  callers: " d.impact.callers @ section "  tests: " d.impact.tests)
     in
     match changes with

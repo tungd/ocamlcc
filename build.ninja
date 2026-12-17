@@ -483,8 +483,9 @@ build stage_contracts: run_script tests/ocpkg/contracts.sh | bootstrap_ocpkg
 build test_lean: phony test_bounds_lean ocpkg_proof_lean
 build test_proofs: phony ocpkg_prove test_host_proof_solver_test test_host_sccp_validation_test test_host_bounds_test test_ownership_proofs test_bounds_proofs
 build ocpkg_prove: check_workspace tests/ocpkg/prove.py | toolchain
+build ocpkg_capabilities: check_workspace tests/ocpkg/capabilities.py | toolchain
 build ocpkg_review: check_workspace tests/ocpkg/review.py | toolchain
-build ocpkg_test: phony ocpkg_review ocpkg_contracts ocpkg_check ocpkg_queries ocpkg_ppx ocpkg_ppx_jsont ocpkg_merlin ocpkg_pkg_config ocpkg_network_packages ocpkg_native_cli ocpkg_workspace_incremental ocpkg_wrapped_packages ocpkg_publish ocpkg_native_library ocpkg_arc_unix ocpkg_threads ocpkg_parallel_progress ocpkg_debug_release ocpkg_domainslib ocpkg_saturn_ws_deque ocpkg_tree_sitter ocpkg_sqlite3_callbacks ocpkg_path_packages ocpkg_worktree_reuse
+build ocpkg_test: phony ocpkg_review ocpkg_capabilities ocpkg_contracts ocpkg_check ocpkg_queries ocpkg_ppx ocpkg_ppx_jsont ocpkg_merlin ocpkg_pkg_config ocpkg_network_packages ocpkg_native_cli ocpkg_workspace_incremental ocpkg_wrapped_packages ocpkg_publish ocpkg_native_library ocpkg_arc_unix ocpkg_threads ocpkg_parallel_progress ocpkg_debug_release ocpkg_domainslib ocpkg_saturn_ws_deque ocpkg_tree_sitter ocpkg_sqlite3_callbacks ocpkg_path_packages ocpkg_worktree_reuse
 
 rule run_ocpkg_package_smoke
   command = sh tests/ocpkg/package_smoke.sh $builddir/bin/ocpkg $package $extra_packages

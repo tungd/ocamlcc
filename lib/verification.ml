@@ -225,6 +225,7 @@ let rec options o = function
 
 let collect workspace opts =
   let specs = Hashtbl.create 8 and work = ref [] in
+  let caps = Capability_analysis.create () in
   let interface ~modname (sg : Typedtree.signature) =
     let filename = !Location.input_name in
     match Contracts.parse ~filename (Sys_util.read_file filename) with
@@ -233,34 +234,49 @@ let collect workspace opts =
         List.iter (fun (spec : Contracts.t) ->
           let symbol = modname ^ "." ^ spec.name in
           if opts.symbol = None || opts.symbol = Some symbol then begin
-            let result = ref (Error (spec.loc, "missing implementation")) in
-            work := (symbol, spec, result) :: !work;
-            try
-              check_signature spec sg.sig_type;
-              Hashtbl.add specs modname (spec, result)
-            with IR.Unsupported (loc, reason) -> result := Error (loc, reason)
+            let has_value_clauses = spec.requires <> [] || spec.ensures <> [] in
+            let value_work = ref (
+              if has_value_clauses then Some (Error (spec.loc, "missing implementation"))
+              else None)
+            in
+            work := (symbol, spec, value_work) :: !work;
+            if has_value_clauses then
+              try
+                check_signature spec sg.sig_type;
+                Hashtbl.add specs modname (spec, value_work)
+              with IR.Unsupported (loc, reason) -> value_work := Some (Error (loc, reason))
           end) contracts in
   let implementation ~modname impl =
-    List.iter (fun (spec, result) ->
-      result := (try Ok (lower opts.bits spec impl)
+    Capability_analysis.add_implementation caps ~modname impl.structure impl.signature;
+    List.iter (fun (spec, value_work) ->
+      value_work := Some (try Ok (lower opts.bits spec impl)
         with IR.Unsupported (loc, reason) -> Error (loc, reason))) (Hashtbl.find_all specs modname) in
   let* () = Workspace.inspect workspace ~interface ~implementation () in
   if !work = [] then Error "no matching interface contracts"
-  else Ok (List.rev !work)
+  else Ok (List.rev !work, Capability_analysis.solve caps)
 
 let run workspace args =
   let* opts = options {json=false; bits=63; timeout_ms=10000; export=None; symbol=None} args in
-  let* work = collect workspace opts in
-  let* solver = Proof_solver.create ~root:workspace.root ~timeout_ms:opts.timeout_ms ~export:opts.export in
+  let* work, cap_results = collect workspace opts in
+  let solver_state = ref None in
+  let get_solver () =
+    match !solver_state with
+    | Some s -> Ok s
+    | None ->
+        let+ s = Proof_solver.create ~root:workspace.root ~timeout_ms:opts.timeout_ms ~export:opts.export in
+        solver_state := Some s;
+        s
+  in
   let failed = ref false and results = ref [] in
-  let verify (symbol, spec, work) =
-    let report (loc : Location.t) kind status cached inputs reason =
+  let verify (symbol, (spec : Contracts.t), value_work) =
+    let report (loc : Location.t) kind status cached inputs ?(via = []) ?(forbidden = []) ?(unknowns = []) reason =
       if status <> "proved" then failed := true;
       let result = if opts.json then
         Tool_json.(object_ [
           "symbol", string symbol; "kind", string kind; "status", string status;
           "location", location loc; "int_bits", int opts.bits; "cached", string_of_bool cached;
           "contract", string (Contracts.canonical spec); "reason", string reason;
+          "via", list string via; "forbidden", list string forbidden; "unknowns", list string unknowns;
           "inputs", object_ (List.map (fun (k,v) -> k,string v) inputs)])
         else
           let pos = loc.loc_start in
@@ -271,9 +287,44 @@ let run workspace args =
             (String.concat "" (List.map ((^) " ") (if reason = "" then model else [reason]))) in
       results := result :: !results
     in
-    match !work with
-    | Error (loc, reason) -> report loc "implementation" "unsupported" false [] reason; Ok ()
-    | Ok checks ->
+    (match spec.needs with
+     | None -> ()
+     | Some { caps = allowed; loc } ->
+         match Capability_analysis.find cap_results symbol with
+         | None ->
+             report loc "needs" "unsupported" false [] "missing implementation"
+         | Some { capabilities; unknowns } ->
+             let forbidden =
+               List.filter (fun (c, _) -> not (List.mem c allowed)) capabilities
+             in
+             let unk_strs =
+               List.map (fun (u : Capability_analysis.unknown_edge) ->
+                 if u.path = [] then u.reason
+                 else u.reason ^ " via " ^ Capability_analysis.format_path u.path) unknowns
+             in
+             if forbidden <> [] then
+               let forbidden_names = List.map (fun (c, _) -> Contracts.capability_name c) forbidden in
+               let via =
+                 List.filter_map (fun (_, p) ->
+                   if p = [] then None else Some (Capability_analysis.format_path p)) forbidden
+               in
+               let reason =
+                 List.map (fun (c, p) ->
+                   let tag = "+" ^ Contracts.capability_name c in
+                   if p = [] then tag else tag ^ " via " ^ Capability_analysis.format_path p)
+                   forbidden
+                 |> String.concat "; "
+               in
+               report loc "needs" "conflict" false [] ~via ~forbidden:forbidden_names ~unknowns:unk_strs reason
+             else if unknowns <> [] then
+               report loc "needs" "unknown" false [] ~unknowns:unk_strs (String.concat "; " unk_strs)
+             else
+               report loc "needs" "proved" false [] "");
+    match !value_work with
+    | None -> Ok ()
+    | Some (Error (loc, reason)) -> report loc "implementation" "unsupported" false [] reason; Ok ()
+    | Some (Ok checks) ->
+        let* solver = get_solver () in
         (* SMT operations are total. If a guard, invariant or safety check
            fails, later obligations cannot use the modeled result. *)
         let prerequisite = ref None in

@@ -87,6 +87,7 @@ type effects = { raises : bool option; suspends : bool option }
 
 type t = {
   mutable effects : effects Names.t;
+  mutable capabilities : Capability_analysis.summary Names.t;
   mutable contracts : string Names.t;
   mutable holes : Hole.t list;
   mutable test_files : string list Names.t;
@@ -99,17 +100,21 @@ type t = {
 
 let create () =
   { holes = []; test_files = Names.empty; units = Names.empty;
-    effects = Names.empty; contracts = Names.empty;
+    effects = Names.empty; capabilities = Names.empty; contracts = Names.empty;
     members = Names.empty; aliases = Names.empty;
     definitions = Names.empty; uses = Names.empty }
 
 let record_effects index ~symbol ~raises ~suspends =
   index.effects <- Names.add symbol { raises; suspends } index.effects
 
+let record_capabilities index ~symbol summary =
+  index.capabilities <- Names.add symbol summary index.capabilities
+
 let record_contract index ~symbol clause =
   index.contracts <- Names.add symbol clause index.contracts
 
 let effects index symbol = Names.find_opt symbol index.effects
+let capabilities index symbol = Names.find_opt symbol index.capabilities
 let contract index symbol = Names.find_opt symbol index.contracts
 
 let documentation attrs =
@@ -399,8 +404,14 @@ let query index ~json command symbol =
         | Some {raises; suspends} ->
             Tool_json.object_ ["raises", encode raises; "suspends", encode suspends],
             ["raises: " ^ fact raises; "suspends: " ^ fact suspends] in
+      let caps_json, cap_lines = match capabilities index symbol with
+        | None -> "null", []
+        | Some summary ->
+            Capability_analysis.summary_json summary,
+            ["capabilities: " ^ Capability_analysis.format_summary summary] in
       let contract = contract index symbol in
       report [declarations; location; use_sites; "effects", effects;
+              "capabilities", caps_json;
               "contract", Option.fold ~none:"null" ~some:Tool_json.string contract]
-        (List.map text selected @ Option.to_list contract @ descriptions @ locations @ callers)
+        (List.map text selected @ Option.to_list contract @ descriptions @ cap_lines @ locations @ callers)
   | _ -> Error ("unknown query: " ^ command)
