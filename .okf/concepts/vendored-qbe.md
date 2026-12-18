@@ -5,8 +5,8 @@ description: QBE 1.3 as an out-of-tree vendored source drop under vendor/qbe, bu
 tags: [qbe, vendor, build, pic]
 status: stable
 generated:
-  by: codex/1
-  at: 2026-12-10T09:15:00Z
+  by: fx/0.0.20
+  at: 2026-12-18
 sources:
   - id: qbe-upstream
     resource: https://c9x.me/compile/release/qbe-1.3.tar.xz
@@ -152,17 +152,20 @@ adds `1` to `*(uint32_t *)%ptr`, and `%last =w atdecw %ptr` atomically subtracts
 synchronization on the last-drop path):
 
 - **Barriers & liveness**: `load.c` stops backward load forwarding across
-  `isatomic(i->op)` (`Oatincw`/`Oatdecw`), and `rega.c` keeps `Oatdecw` live even
-  when its boolean result register is unused.
+  `isatomic(i->op)` (`Oatincw`/`Oatdecw`). AMD64 instruction selection and
+  register allocation preserve the memory decrement even when its boolean
+  result is unused. The regression checks the dead-result function separately
+  on both AMD64 SysV and Apple.
 - **ARM64 targets**: `Target.lse` distinguishes Apple macOS/Simulator
   (`arm64_apple`, `.lse = 1`, emitting LSE `stadd` / `ldaddal` + `dmb ishld` +
   `cmp wN, #1; cset wOut, eq`) from `arm64_apple_ios` (`.apple = 1, .lse = 0`
   for baseline iOS `-arch arm64` compatibility without LSE) and generic Linux
   `arm64` (`.lse = 0`), which emit LL/SC `ldxr`/`stxr` and `ldaxr`/`stlxr` loops
   using `IP0`/`IP1` (`w16`/`w17`, reserved in `RGLOB` so `x18` stays untouched).
-- **AMD64 & RV64**: `amd64` lowers `atincw` to `lock incl` and `atdecw` to
-  `movl $-1, %r; lock xaddl %r, (%ptr); cmpl $1, %r; sete` (`amd64/isel.c`,
-  `amd64/emit.c`); `rv64` emits `amoadd.w` / `amoadd.w.aq` (`rv64/emit.c`).
+- **AMD64 & RV64**: `amd64` lowers `atincw` to `lock addl` and `atdecw` to
+  `lock subl`. It emits `sete` and `movzbl` only when the decrement result is
+  used (`amd64/isel.c`, `amd64/emit.c`). `rv64` emits `amoadd.w` and
+  `amoadd.w.aq` (`rv64/emit.c`).
 - Verified across all seven QBE targets by `ninja test_qbe_atomic_rc`
   (`tests/qbe_atomic_rc.sh`) and `tests/driver_test.ml` (`ios-xcframework`).
 

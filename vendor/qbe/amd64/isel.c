@@ -259,6 +259,8 @@ sel(Ins i, Num *tn, Fn *fn)
 	int x, j, k, kc, sh, swap;
 	Ins *i0, *i1;
 
+	/* Atomic memory updates are live even when their result is dead. */
+	if (!isatomic(i.op))
 	if (rtype(i.to) == RTmp)
 	if (!isreg(i.to) && !isreg(i.arg[0]) && !isreg(i.arg[1]))
 	if (fn->tmp[i.to.val].nuse == 0) {
