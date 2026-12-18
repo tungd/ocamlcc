@@ -84,13 +84,37 @@ let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~is_owned ~stable id i
         Some (BytesSetN (safe, substitute str, substitute i, word))
     | _ -> None
   in
-  let can_cross = function
-    | Atom _ | Field _
+  let consumes_owner ce =
+    match owner with
+    | Var base ->
+        let _, consumed = atom_operands ce in
+        List.exists (function Var v -> Ident.same v base | _ -> false) consumed
+    | _ -> false
+  in
+  let can_cross_call next ce =
+    match owner with
+    | Var base ->
+        not (is_owned base && consumes_owner ce)
+        && not (is_owned base && not (Ident.Set.mem base (Anf.free_vars next))
+                && allocates_on_continuation next)
+    | _ -> false
+  in
+  let can_cross next ce =
+    match ce with
+    | Atom _ | Field _ | FloatField _
     | Binop ((Add | Sub | Mul | And | Or | Xor | Lsl | Lsr | Asr | Cmp _), _, _)
+    | FloatBinop _ | FloatSign _ | FloatCompare _ | FloatOfInt _ | IntOfFloat _
     | IntegerOfInt _ | ScalarValue (Integer_scalar _, Raw_scalar _)
     | Unop ((String_length | Array_length | Isint), _)
     | ArrayGet (false, (Int_array | Addr_array), _, _)
     | StringGet (false, _, _) -> true
+    | App (Var fn, args) ->
+        (match borrowed_flags fn with
+         | Some flags when List.compare_lengths flags args = 0 ->
+             not (Ident.Set.mem fn yielding) && can_cross_call next ce
+         | _ -> false)
+    | DirectApp ({ yields = false; _ }, _) ->
+        can_cross_call next ce
     | _ -> false
   in
   let can_delay_snapshot = function
@@ -123,12 +147,12 @@ let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~is_owned ~stable id i
         | Some ce' when not (use_in ce') ->
             let next =
               if not (live next) then Some next
-              else if (if stable then can_cross ce else can_delay_snapshot ce) then fuse next
+              else if (if stable then can_cross next ce else can_delay_snapshot ce) then fuse next
               else None
             in
             Option.map (fun next -> Let (result, ce', next)) next
         | _ -> None)
-    | Let (result, ce, next) when (if stable then can_cross ce else can_delay_snapshot ce) ->
+    | Let (result, ce, next) when (if stable then can_cross next ce else can_delay_snapshot ce) ->
         Option.map (fun next -> Let (result, ce, next)) (fuse next)
     | LetJoin (result, rhs, next) when not (live next) ->
         Option.map (fun rhs -> LetJoin (result, rhs, next)) (fuse rhs)

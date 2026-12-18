@@ -371,3 +371,19 @@ let () =
   forbid (function_body il "safe") "@bnd_oob.";
   List.iter (fun name -> require (function_body il name) "@bnd_oob.")
     ["short_checked"; "negative_checked"; "custom_checked"]
+
+let () =
+  let il = compile {|
+    external ( + ) : int -> int -> int = "%addint"
+    type tree = Empty | Node of tree * tree
+    let rec check = function
+      | Empty -> 0
+      | Node (l, r) -> 1 + check l + check r
+  |} in
+  let check_borrowed = function_body il "check_borrowed" in
+  require check_borrowed "call $ocamlcc_Borrow_params.check_borrowed(";
+  forbid check_borrowed "call $ocamlcc_Borrow_params.check(";
+  forbid check_borrowed "arc_retain";
+  forbid check_borrowed "atincw ";
+  forbid check_borrowed "arc_release";
+  forbid check_borrowed "atdecw "
