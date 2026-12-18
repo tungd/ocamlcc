@@ -481,3 +481,23 @@ Sequential benchmarks after `e389b49` ([`runtime-samples-broad-poll.csv`](runtim
 
 - **`binarytrees` (`depth=18`)** dropped from `0.682 s / 0.648 s (+105.34% / +97.81%)` at `adf5e6d` to **`0.599 s / 0.593 s (+86.30% / +86.91%)`** (cumulative `-19.4%` CPU from the `30eb24f` `0.736 s` baseline), and `map` CPU dropped from `0.681 s` to **`0.576 s`**, `jsont` from `0.699 s` to **`0.623 s`**.
 - **Parallel scaling (`parallel-scaling-poll.csv`)** stayed fast: `raw_domain_binarytrees` (`depth=17`) ran `0.262 s / 0.260 s` (1d) → **`0.060 s / 0.310 s` (`4.36×`)** at 8d (vs stock `0.115 s` → `0.032 s`, `3.60×`); `domainslib_spectralnorm` (`n=2000`) scaled `1d 0.191 s` → **`8d 0.046 s` (`4.12×`, `0.238 s` CPU vs stock `0.070 s`, `0.464 s` CPU)**.
+
+### 2026-12-18 constant-float closure elimination and unboxed `Double`-ABI workers
+
+Two commits targeted the remaining float-boxing and indirect-call bottlenecks across OCaml function boundaries (`lexifi_g2pp` `8.420 s / 8.300 s` at `e389b49`):
+
+1. **Single-exit catch simplification, let-RHS flattening, and scalar constant folding (`6100484`)**: added `simplify_single_exit_catches` and `propagate_constants ~int_bits` in `lib/lambda_opt.ml` (plus float constant interning in `lib/codegen_ctx.ml` so identical 64-bit float literals share one static symbol, and `scalar_helper && count <= 2 && cost <= 48` local inlining). Simplifying single-exit `Lstaticcatch` bindings (such as top-level tuple destructuring `let p, a1..a5 = ...`) and folding constant `Const_block` projections, constant int/float arithmetic, `sqrt` on finite non-negative float constants, and `x ** 2.` (`Pmulfloat`) turns constant-capturing closures like `Math.erf` into zero-capture static functions and unblocks cross-module `math.opt` export summaries.
+2. **Unboxed `Double`-ABI scalar workers (`b39da14`)**: extended `Anf_types` (`scalar_params`, `return_scalar`, `ScalarApp`, `DirectScalarApp`, `scalar_workers`, `imported_function.scalar_entry`), `Anf_scalar`, `Arc_analysis`, `Arc_views`, `Arc_pass`, `Codegen_*`, and `Export_summary` (optional `scalar=<symbol>:<params>:<ret>` token in v7 summaries). `Anf_scalar` specializes non-escaping local float helpers/closures in-place and emits `export` `_scalar` workers alongside boxed wrappers for pure exported float functions (`Math.ugaussian_P_scalar`, `Date.act_365_scalar`, `Math.brent_scalar`, `Math.erf`, `G2pp_calibration.integrand`), with matching `Double` unwind returns (`fzero`) for exception safety. Verified in `bench-occ` (`_ocamlcc_Math.erf`, `_ocamlcc_Math.ugaussian_P_scalar`, `_ocamlcc_Date.act_365_scalar`, `_ocamlcc_G2pp_calibration.integrand` use unboxed `Double` calls with zero `_ocamlcc_apply1_raw` or shadow-stack pushes in the hot quadrature loop).
+
+Sequential benchmarks after `b39da14` ([`runtime-samples-broad-float.csv`](runtime-samples-broad-float.csv) `--pairs 5`, `loadavg_1m` `3.21–7.06`; [`parallel-scaling-float.csv`](parallel-scaling-float.csv) `loadavg_1m` `2.94–3.11`):
+
+| Workload | Stock wall / CPU (`b39da14` run) | Post-float `occ` (`b39da14`) | Overhead vs stock |
+| --- | ---: | ---: | ---: |
+| `binarytrees` (`depth=18`) | 0.297 s / 0.295 s | **0.555 s / 0.553 s** | +86.91% / +87.52% |
+| `map` (`IntMap` ops) | 0.150 s / 0.148 s | **0.540 s / 0.538 s** | +259.61% / +262.70% |
+| `jsont` (`sample.json` × 80) | 0.251 s / 0.249 s | **0.537 s / 0.535 s** | +113.87% / +114.71% |
+| `cmarkit` (CommonMark × 250) | 0.213 s / 0.212 s | **0.604 s / 0.603 s** | +183.31% / +184.86% |
+| `lexifi_g2pp` | 2.238 s / 2.236 s | **4.146 s / 4.144 s** | **+85.26% / +85.31%** |
+
+- **`lexifi_g2pp`** dropped **2.03× in wall time** (`8.420 s` → **`4.146 s`**) and **2.00× in CPU time** (`8.300 s` → **`4.144 s`**) from `e389b49`, shrinking the gap vs stock from `+257.25%` to **`+85.31%`** CPU (**4.26× faster** cumulatively vs the `30eb24f` `17.668 s` baseline).
+- **Parallel scaling (`parallel-scaling-float.csv`)**: `raw_domain_binarytrees` (`depth=17`) ran `0.245 s / 0.244 s` (1d) → `0.133 s / 0.250 s` (`1.84×`, 2d) → `0.074 s / 0.252 s` (`3.30×`, 4d) → **`0.048 s / 0.276 s` (`5.07×`)** at 8d (vs stock `0.105 s` → `0.025 s`, `4.19×`); `domainslib_spectralnorm` (`n=2000`) scaled `1d 0.184 s / 0.183 s` → `2d 0.141 s / 0.186 s` (`1.31×`) → `4d 0.075 s / 0.195 s` (`2.44×`) → **`8d 0.045 s` (`4.12×`, `0.229 s` CPU vs stock `0.052 s`, `0.358 s` CPU)**.
