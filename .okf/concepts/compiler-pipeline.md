@@ -157,8 +157,11 @@ header declaration and shim definition. Its scalar descriptions pair the
 OCaml type path with the C spelling, default, and conversions. Within each
 generator, tuple and record fields use a shared representation.
 
-ANF lowers float and boxed-width integer arithmetic to typed scalar
-operations. A `BoxScalar` makes the result an owned OCaml value when needed.
+ANF lowers float and boxed-width integer arithmetic—as well as the 34 stdlib
+`caml_*_float` libm math primitives from `runtime/math_primitives.inc` via
+`FloatMath`—to typed unboxed scalar operations so transcendental loops call
+C `libm` directly with unboxed `double` values without boxing intermediates.
+A `BoxScalar` makes the result an owned OCaml value when needed.
 Tagged and boxed-width integer division share the division-by-zero path.
 Full-width integer division checks for a divisor of minus one before
 issuing the machine instruction.

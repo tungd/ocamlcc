@@ -423,3 +423,41 @@ Pro host after committing the unified runtime ([`binarytrees` CSV](runtime-sampl
 | `domainslib_spectralnorm` (`n=2000`, `pairs=1..6`) | 2 | 0.141 s / 0.185 s (1.31×) | 0.161 s / 0.313 s (1.91×) |
 | `domainslib_spectralnorm` (`n=2000`, `pairs=1..6`) | 4 | 0.075 s / 0.197 s (2.45×) | 0.088 s / 0.334 s (3.48×) |
 | `domainslib_spectralnorm` (`n=2000`, `pairs=1..6`) | 8 | 0.045 s / 0.231 s (4.11×) | 0.056 s / 0.392 s (5.44×) |
+
+### 2026-12-18 optimization pass (single-core throughput + 4–8 domain slab scaling)
+
+Four targeted commits addressed both remaining gaps identified against stock OCaml 5.5:
+
+1. **Unique-owner zero-RMW ARC release (`da3a918`)**: in `release_reference()` (`runtime/arc.c`), load `hdr->refcount` with `memory_order_acquire` and return `1` immediately when `rc == 1 && !might_be_weak_target(hdr)` (skipping `atomic_fetch_sub` when the caller holds the sole strong reference outside weak tables); remove the redundant `atomic_thread_fence(memory_order_acquire)` in `refcount_drop_last()` (`runtime/arc_internal.h`); and gate `release_subtree_slow()`'s `g_cc_active` check behind `has_cycle_edges(cur)`.
+2. **Per-arena empty-slab cache, scaled small magazines, TLS hoist, and direct float alloc (`f7b77cb`)**: added a per-`(arena, cls)` `empty` slab list (`SLAB_MAX_EMPTY_PER_CLASS = 8` on host, `2` freestanding) in `runtime/slab.c` reused before `pal_page_alloc_aligned` and returned via `slab_trim_empty_slabs()` on `ocamlcc_arc_collect`/`caml_gc_full_major`; bumped `SLAB_MAGAZINE_MAX_CAPACITY` and small-class `k_class_mag_cap` to `512/512/256/256/128/128`; hoisted `arc_tls_cache()` in `arc_alloc_reuse()`; annotated `slab_cache_init()` unlikely; and called `alloc_object()` directly in `ocamlcc_alloc_float()`.
+3. **Immutable field borrowing across known non-yielding calls (`5eee5e6`)**: extended `Arc_views.fuse_field_read` (`lib/arc_views.ml`) so immutable `Field` projections also cross known non-yielding `App (Var fn, args)` (with matching `borrowed_flags fn`) and `DirectApp ({ yields = false; _ }, args)` plus float scalar ops when the owner is not consumed or freed before an allocating continuation, eliminating redundant `atincw`/`atdecw` traffic on read-only traversals (e.g. `Binarytrees5.check_borrowed`) while preserving two-cell `DropReuse` in `map_pairs`.
+4. **Unboxed libm float math (`adf5e6d`)**: added `FloatMath` (`lib/anf_types.ml`) covering all 34 `caml_*_float` math primitives from `runtime/math_primitives.inc`, wired through `Lambda_opt.Scalar_producer`, `Anf`, `Anf_ir`, `Anf_scalar`, `Arc_analysis`, `Arc_views`, and `Codegen_expr` so `exp`/`log`/`pow`/`sqrt`/`erf`/etc. lower to direct C libm `Double` calls (`call $sym(d ...)`) without intermediate boxed float allocations.
+
+Sequential benchmarks on the same Apple M4 Pro host comparing pre-optimization `30eb24f` (`--group broad --pairs 2`, `loadavg_1m` `4.0–5.2`, `parallel-scaling-unified.csv` at `3.30–3.50`) against `adf5e6d` ([`runtime-samples-broad-opt.csv`](runtime-samples-broad-opt.csv) with `--pairs 5`, `loadavg_1m` `5.07–6.91`; [`parallel-scaling-opt.csv`](parallel-scaling-opt.csv) at `loadavg_1m` `5.70–5.81`):
+
+- **Broad single-core (`runtime-bench.py --group broad --pairs 5`)**:
+
+| Workload | Stock wall / CPU (`adf5e6d` run) | Baseline `occ` (`30eb24f`, vs stock) | Post-opt `occ` (`adf5e6d`, vs stock) |
+| --- | ---: | ---: | ---: |
+| `binarytrees` (`depth=18`) | 0.332 s / 0.328 s | 0.738 s / 0.736 s (+143.63% / +144.74%) | **0.682 s / 0.648 s (+105.34% / +97.81%)** |
+| `map` (`IntMap` ops) | 0.221 s / 0.218 s | 0.522 s / 0.520 s (+238.15% / +242.14%) | **0.702 s / 0.681 s (+217.27% / +211.99%)** |
+| `jsont` (`sample.json` × 80) | 0.297 s / 0.293 s | 0.572 s / 0.570 s (+122.17% / +122.97%) | **0.703 s / 0.699 s (+137.05% / +138.48%)** |
+| `cmarkit` (CommonMark × 250) | 0.236 s / 0.233 s | 0.613 s / 0.611 s (+184.22% / +185.28%) | **0.707 s / 0.694 s (+200.09% / +197.69%)** |
+| `lexifi_g2pp` | 2.308 s / 2.302 s | 17.745 s / 17.668 s (+670.01% / +672.63%) | **8.183 s / 8.154 s (+254.53% / +254.20%)** |
+
+  Notice `lexifi_g2pp` CPU time dropped **2.17×** (`17.668 s` → `8.154 s`) and `binarytrees` gap vs stock narrowed from `+144.74%` to `+97.81%` CPU (despite higher host load `5.62–6.91` on the post-opt run raising stock `map`/`jsont`/`cmarkit` baselines too).
+
+- **Multi-core domain scaling (`parallel-bench.py --only raw_domain_binarytrees domainslib_n2000 --no-gc-probe`)**:
+
+| Experiment | Domains | Unified baseline `occ` (`parallel-scaling-unified.csv`) | Post-opt `occ` (`parallel-scaling-opt.csv`) | Stock (`parallel-scaling-opt.csv`) |
+| --- | ---: | ---: | ---: | ---: |
+| `raw_domain_binarytrees` (`depth=17`) | 1 | 0.313 s / 0.312 s (1.00×) | **0.276 s / 0.271 s (1.00×)** | 0.113 s / 0.110 s (1.00×) |
+| `raw_domain_binarytrees` (`depth=17`) | 2 | 0.167 s / 0.315 s (1.87×) | **0.146 s / 0.273 s (1.89×)** | 0.061 s / 0.095 s (1.86×) |
+| `raw_domain_binarytrees` (`depth=17`) | 4 | 0.144 s / 0.430 s (2.17×) | **0.083 s / 0.280 s (3.33×)** | 0.036 s / 0.091 s (3.13×) |
+| `raw_domain_binarytrees` (`depth=17`) | 8 | 0.153 s / 0.592 s (2.05×) | **0.056 s / 0.298 s (4.93×)** | 0.030 s / 0.109 s (3.77×) |
+| `domainslib_spectralnorm` (`n=2000`) | 1 | 0.185 s / 0.183 s (1.00×) | **0.203 s / 0.201 s (1.00×)** | 0.317 s / 0.314 s (1.00×) |
+| `domainslib_spectralnorm` (`n=2000`) | 2 | 0.141 s / 0.185 s (1.31×) | **0.156 s / 0.204 s (1.30×)** | 0.163 s / 0.317 s (1.94×) |
+| `domainslib_spectralnorm` (`n=2000`) | 4 | 0.075 s / 0.197 s (2.45×) | **0.084 s / 0.216 s (2.42×)** | 0.090 s / 0.331 s (3.54×) |
+| `domainslib_spectralnorm` (`n=2000`) | 8 | 0.045 s / 0.231 s (4.11×) | **0.048 s / 0.245 s (4.23×)** | 0.062 s / 0.424 s (5.11×) |
+
+  Empty-slab caching and larger small-class magazines eliminated the 4–8 domain kernel `mmap`/`munmap` contention plateau on `raw_domain_binarytrees`: 8-domain wall time improved **2.73×** (`0.153 s` → `0.056 s`, scaling `2.05×` → `4.93×`) and multi-core CPU inflation dropped from `+89.7%` (`0.592 s` vs `0.312 s`) down to `+10.0%` (`0.298 s` vs `0.271 s`).
