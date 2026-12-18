@@ -508,7 +508,10 @@ let test_local_calendar () =
   assert (normalized = Unix.localtime seconds);
   let seconds, normalized = Unix.mktime { epoch with tm_mday = 32 } in
   assert (seconds = 31. *. 86400.);
-  assert (normalized.tm_mon = 1 && normalized.tm_mday = 1)
+  assert (normalized.tm_mon = 1 && normalized.tm_mday = 1);
+  assert (match Unix.mktime { epoch with tm_year = 2_147_483_647; tm_mon = 12 } with
+    | exception Unix.Unix_error (Unix.EOVERFLOW, "mktime", "") -> true
+    | _ -> false)
 
 let () =
   let reader, writer = Unix.pipe ~cloexec:true () in

@@ -313,6 +313,11 @@ let () =
           let a = helper (local_scale x) in
           let b = helper (local_scale (x +. 2.)) in
           a +. b
+        let[@inline never] publish_double (sink : float option ref) x =
+          let result = x +. 1. in
+          sink := Some result;
+          result
+        let[@inline never] read_double (source : float ref) = !source
       |} with
       | Ok output -> output
       | Error error -> failwith error
@@ -332,6 +337,10 @@ let () =
     let pub_fn = fn_block_re "export function d \\$ocamlcc_Fprovider\\.pub_double_scalar__" provider.ssa in
     if contains pub_fn "$ocamlcc_alloc_float(" then
       failwith "exported pub_double_scalar should not allocate float box";
+    List.iter (fun name ->
+      if contains provider.ssa ("export function d $ocamlcc_Fprovider." ^ name ^ "_scalar__") then
+        failwith (name ^ ": must return the existing float box"))
+      ["publish_double"; "read_double"];
     let consumer =
       match Pipeline.compile_source
         { (Pipeline.Request.create ~filename:"fconsumer.ml" ~modname:"Fconsumer") with
