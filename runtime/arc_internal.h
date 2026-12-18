@@ -660,10 +660,7 @@ static inline int refcount_drop_last(ArcHeader *hdr, uint32_t old_rc)
     return old_rc == 1u;
 #else
     (void)old_rc;
-    if (atomic_fetch_sub_explicit(&hdr->refcount, 1u, memory_order_acq_rel) != 1u)
-        return 0;
-    atomic_thread_fence(memory_order_acquire);
-    return 1;
+    return atomic_fetch_sub_explicit(&hdr->refcount, 1u, memory_order_acq_rel) == 1u;
 #endif
 }
 /* Registrations own both their callback and a temporary pin on the target.

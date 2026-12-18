@@ -501,12 +501,23 @@ static ArcHeader *work_pop(DropWorklist *w)
 
 static inline int release_reference(ArcHeader *hdr)
 {
+#ifdef OCAMLCC_FREESTANDING
     uint32_t rc = atomic_load_explicit(&hdr->refcount, memory_order_relaxed);
     if (rc == ARC_IMMORTAL)
         return 0;
     if (rc > 1u)
         cc_roots_add(hdr);
     return refcount_drop_last(hdr, rc);
+#else
+    uint32_t rc = atomic_load_explicit(&hdr->refcount, memory_order_acquire);
+    if (rc == ARC_IMMORTAL)
+        return 0;
+    if (rc == 1u && !might_be_weak_target(hdr))
+        return 1;
+    if (rc > 1u)
+        cc_roots_add(hdr);
+    return refcount_drop_last(hdr, rc);
+#endif
 }
 
 static inline void drop_child_val(DropWorklist *w, int64_t val, ArcHeader **tail)
@@ -598,7 +609,8 @@ static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
 
         if (((atomic_load_explicit(&cur->reserved, memory_order_relaxed) &
               CC_BUFFERED) != 0u && is_cycle_candidate_obj(cur)) ||
-            atomic_load_explicit(&g_cc_active, cc_order) != 0)
+            (has_cycle_edges(cur) &&
+             atomic_load_explicit(&g_cc_active, cc_order) != 0))
             cc_roots_remove(cur);
 
         account_dead_with_cache(cache, cur);
