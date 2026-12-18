@@ -796,8 +796,9 @@ static Finalizer *pending_finalizers; /* owned by the active dispatcher */
 enum DispatchState { DISPATCH_IDLE, DISPATCH_ACTIVE, DISPATCH_READY };
 static _Atomic enum DispatchState finalizer_dispatch;
 /* Includes registrations already claimed by a dispatcher. */
-/* Generated code reads this count to bypass automatic polls on idle paths. */
-_Atomic uint64_t ocamlcc_finalizer_count;
+/* Generated code reads this bitmask to bypass automatic polls on idle paths.
+ * Bit 0 tracks pending async signals; bits 1..63 hold finalizer count * 2. */
+_Atomic uint64_t ocamlcc_poll_pending;
 _Atomic uint32_t ocamlcc_automatic_finalizer_raised;
 static _Atomic uint64_t last_finalizer_poll;
 
@@ -993,7 +994,13 @@ static uint64_t allocation_progress(void)
 
 static inline int has_finalizers(void)
 {
-    return atomic_load_explicit(&ocamlcc_finalizer_count, memory_order_relaxed) != 0;
+    return (atomic_load_explicit(&ocamlcc_poll_pending, memory_order_relaxed) >> 1) != 0;
+}
+
+static inline int has_pending_signals(void)
+{
+    return (atomic_load_explicit(&ocamlcc_poll_pending, memory_order_acquire) &
+            OCAMLCC_POLL_SIGNAL_BIT) != 0;
 }
 
 static int finalizer_budget_due(void)
@@ -1007,7 +1014,7 @@ int64_t ocamlcc_finalizers_due(void)
 {
     /* Pending registrations stay counted through dispatch. An empty
        registry can skip both the dispatch state and allocation budget. */
-    if (atomic_load_explicit(&ocamlcc_pending_signals, memory_order_acquire))
+    if (has_pending_signals())
         return tag_int(1);
     if (!has_finalizers())
         return 1;
@@ -1053,7 +1060,8 @@ static int64_t run_finalizers(int automatic)
             arc_release_val(f->value);
         arc_release_val(result);
         arc_release(f);
-        atomic_fetch_sub_explicit(&ocamlcc_finalizer_count, 1, memory_order_relaxed);
+        atomic_fetch_sub_explicit(&ocamlcc_poll_pending, OCAMLCC_POLL_FINALIZER_STEP,
+                                  memory_order_relaxed);
         int raised = ocamlcc_get_exn() != 0;
         /* A caller can skip its TLS check until an automatic callback
          * propagates an exception, even if that callback was the last one. */
@@ -1088,7 +1096,7 @@ int64_t caml_gc_major(int64_t ignored)
 
 int64_t ocamlcc_poll_finalizers(void)
 {
-    if (atomic_load_explicit(&ocamlcc_pending_signals, memory_order_acquire) &&
+    if (has_pending_signals() &&
         ocamlcc_get_exn() == 0) {
         ocamlcc_dispatch_signals();
         if (ocamlcc_get_exn() != 0) {
@@ -1131,7 +1139,8 @@ static int64_t register_finalizer(int64_t fn, int64_t v, int last)
     arc_retain_val(fn);
     f->callback = fn;
     f->last = last;
-    atomic_fetch_add_explicit(&ocamlcc_finalizer_count, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&ocamlcc_poll_pending, OCAMLCC_POLL_FINALIZER_STEP,
+                              memory_order_relaxed);
     if (last) {
         f->value = ocamlcc_weak_create(tag_int(1));
         ArcWeakArray *weak = (ArcWeakArray *)(uintptr_t)f->value;

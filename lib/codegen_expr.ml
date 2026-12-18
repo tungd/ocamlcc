@@ -79,13 +79,9 @@ let emit_finalizer_poll b idle =
     emit b (Binop (And, Word, phase, tick, Int 63L));
     close_block b (Br (phase, idle, sample));
     start_block b sample) (poll_tick b);
-  let count = fresh_temp b "finalizer_count" in
-  let active = fresh_temp b "finalizers_active" in
   (* An aligned load is a relaxed atomic read on the supported targets. *)
-  emit b (Load (Loadl, Long, count, Global "ocamlcc_finalizer_count"));
-  let pending = emit_load b "signals" Loadl Long (Global "ocamlcc_pending_signals") in
-  let work = emit_binop b "poll_work" Or Long count pending in
-  emit b (Cmp (Ne, Long, active, work, Int 0L));
+  let work = emit_load b "poll_work" Loadl Long (Global "ocamlcc_poll_pending") in
+  let active = emit_cmp b "finalizers_active" Ne Long work (Int 0L) in
   close_block b (Br (active, check, idle));
   start_block b check;
   let polled = emit_call b "polled" Long { fn = Global "ocamlcc_finalizers_due"; args = [] } in

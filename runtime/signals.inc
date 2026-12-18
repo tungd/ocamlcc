@@ -55,8 +55,6 @@ int64_t caml_sys_rev_convert_signal_number(int64_t signo)
     return number > INT_MAX ? signo : tag_int(signal_from_native((int)number));
 }
 
-_Atomic uint64_t ocamlcc_pending_signals;
-
 #ifndef OCAMLCC_FREESTANDING
 _Static_assert(__atomic_always_lock_free(sizeof(uint64_t), 0) &&
                ATOMIC_CHAR_LOCK_FREE == 2, "signal flags must be lock-free");
@@ -69,7 +67,8 @@ DEFINE_IMMORTAL_STR(bad_signal, "Sys.signal: unavailable signal");
 static void record_signal(int signo)
 {
     atomic_store_explicit(&pending[signo], 1, memory_order_relaxed);
-    atomic_store_explicit(&ocamlcc_pending_signals, 1, memory_order_release);
+    atomic_fetch_or_explicit(&ocamlcc_poll_pending, OCAMLCC_POLL_SIGNAL_BIT,
+                             memory_order_release);
 }
 
 int64_t caml_install_signal_handler(int64_t number, int64_t behavior)
@@ -109,7 +108,8 @@ void ocamlcc_dispatch_signals(void)
     if (!pthread_equal(pthread_self(), initial_thread) || dispatching)
         return;
     dispatching = 1;
-    atomic_exchange_explicit(&ocamlcc_pending_signals, 0, memory_order_acq_rel);
+    atomic_fetch_and_explicit(&ocamlcc_poll_pending, ~OCAMLCC_POLL_SIGNAL_BIT,
+                              memory_order_acq_rel);
     for (int i = 1; i < NSIG; i++) {
         if (!atomic_exchange_explicit(&pending[i], 0, memory_order_relaxed))
             continue;
@@ -127,7 +127,8 @@ void ocamlcc_dispatch_signals(void)
         arc_release_val(result);
         if (ocamlcc_get_exn() != 0) {
             /* Unvisited signals must remain visible at the next poll. */
-            atomic_store_explicit(&ocamlcc_pending_signals, 1, memory_order_release);
+            atomic_fetch_or_explicit(&ocamlcc_poll_pending, OCAMLCC_POLL_SIGNAL_BIT,
+                                     memory_order_release);
             break;
         }
     }

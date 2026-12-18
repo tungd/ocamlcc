@@ -19,7 +19,9 @@
 #define ARC_THREAD_LOCAL _Thread_local
 #endif
 
-extern _Atomic uint64_t ocamlcc_pending_signals;
+#define OCAMLCC_POLL_SIGNAL_BIT     1ull
+#define OCAMLCC_POLL_FINALIZER_STEP 2ull
+extern _Atomic uint64_t ocamlcc_poll_pending;
 void ocamlcc_dispatch_signals(void);
 
 #define SLAB_SIZE        (64u * 1024u)
