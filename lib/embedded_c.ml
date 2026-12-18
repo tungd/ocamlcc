@@ -344,6 +344,7 @@ let computation ctx : Anf.cexpr -> string =
       named_call sym args
   | LoopPollDue _ | KeepAlive _ ->
       "OCAMLCC_EMBEDDED_CONST_INT(0)"
+  | ScalarApp _ | DirectScalarApp _ -> unsupported "scalar call"
   | _ -> unsupported "computation"
 
 let rec is_tail_return res = function
@@ -433,7 +434,8 @@ let rec emit_body out ctx handlers indent destination code =
       bind res "OCAMLCC_EMBEDDED_CONST_INT(0)";
       rest next
   | Let (id, Fun fn, next) ->
-      if fn.loop_scalars <> [] then unsupported "scalar loop in closure";
+      if fn.loop_scalars <> [] || fn.scalar_params <> [] || Option.is_some fn.return_scalar then
+        unsupported "scalar loop or signature in closure";
       let arity = List.length fn.params in
       if arity = 0 then unsupported "zero-arity closure";
       let captures =
@@ -642,7 +644,8 @@ let const_list_opt pool atoms =
 
 let functions pool code =
   let check_fn known (fn : Anf.lfunction) =
-    if Option.is_some fn.closure_owner || fn.loop_scalars <> [] then
+    if Option.is_some fn.closure_owner || fn.loop_scalars <> []
+       || fn.scalar_params <> [] || Option.is_some fn.return_scalar then
       unsupported "closure or scalar loop";
     if not (Ident.Set.subset (Anf.function_free_vars fn) known) then
       unsupported "capturing closure"

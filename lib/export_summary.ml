@@ -32,8 +32,19 @@ module Rows = struct
   type suspension = May_suspend | Proven_non_suspending | Legacy_non_suspending
 
   let leaf_prefix = "leaf="
+  let scalar_prefix = "scalar="
   let unicode_test = "unicode-test"
   let unicode_check = "unicode-check"
+
+  let encode_scalar_rep = function
+    | None -> 'v'
+    | Some Anf.Double_scalar -> 'd'
+    | Some (Integer_scalar _) -> invalid_arg "integer scalar summary"
+
+  let parse_scalar_rep = function
+    | 'v' -> None
+    | 'd' -> Some Anf.Double_scalar
+    | _ -> invalid_arg "invalid scalar signature"
 
   let encode ~cmi_digest exports =
     let buffer = Buffer.create 256 in
@@ -53,6 +64,15 @@ module Rows = struct
       Option.iter (function
         | Anf.Unicode_test -> Buffer.add_string buffer (" " ^ unicode_test)
         | Unicode_check -> Buffer.add_string buffer (" " ^ unicode_check)) fn.unicode_validation;
+      Option.iter (fun (symbol, (sig_ : Anf.scalar_signature)) ->
+        Buffer.add_string buffer " ";
+        Buffer.add_string buffer scalar_prefix;
+        Buffer.add_string buffer symbol;
+        Buffer.add_char buffer ':';
+        List.iter (fun rep -> Buffer.add_char buffer (encode_scalar_rep rep)) sig_.param_reps;
+        Buffer.add_char buffer ':';
+        Buffer.add_char buffer (encode_scalar_rep sig_.return_rep))
+        fn.scalar_entry;
       Option.iter (fun payload -> Printf.bprintf buffer " %s%s" leaf_prefix payload)
         (inline_payload fn);
       Buffer.add_char buffer '\n')
@@ -87,6 +107,11 @@ module Rows = struct
             let len = String.length leaf_prefix in
             List.rev rest, Some (String.sub token len (String.length token - len))
         | _ -> fields, None in
+      let fields, scalar_spec = match List.rev fields with
+        | token :: rest when String.starts_with ~prefix:scalar_prefix token ->
+            let len = String.length scalar_prefix in
+            List.rev rest, Some (String.sub token len (String.length token - len))
+        | _ -> fields, None in
       let fields, unicode_validation = match List.rev fields with
         | tag :: rest when tag = unicode_test -> List.rev rest, Some Anf.Unicode_test
         | tag :: rest when tag = unicode_check -> List.rev rest, Some Anf.Unicode_check
@@ -118,6 +143,16 @@ module Rows = struct
               | '0' -> false | '1' -> true | _ -> invalid_arg "invalid borrow mask") in
             symbol, flags) worker in
           let borrowed_entry = if yields then None else borrowed_entry in
+          let scalar_entry = Option.map (fun spec ->
+            match String.split_on_char ':' spec with
+            | [symbol; params; ret]
+              when entry_valid symbol && symbol <> entry
+                   && String.length params = arity && String.length ret = 1
+                   && (String.contains params 'd' || ret = "d") ->
+                let param_reps = List.init arity (fun i -> parse_scalar_rep params.[i]) in
+                let return_rep = parse_scalar_rep ret.[0] in
+                symbol, { Anf.param_reps; return_rep }
+            | _ -> invalid_arg "invalid scalar entry") scalar_spec in
           let inline_lambda, inline_init =
             match leaf, stamped_initializer unit_name entry with
             | Some payload, Some init when include_leaves && suspension <> May_suspend ->
@@ -126,7 +161,7 @@ module Rows = struct
                  | None -> None, None)
             | _ -> None, None in
           let fn : Anf.imported_function =
-            { unit_name; symbol = entry; arity; yields; borrowed_entry;
+            { unit_name; symbol = entry; arity; yields; borrowed_entry; scalar_entry;
               raises = (match raises with
                 | "false" -> No_raise | "finalizer" -> Finalizer_raise | "true" -> May_raise
                 | _ -> invalid_arg "invalid exception effect");
@@ -167,10 +202,11 @@ let seal ?dbgfile il exports =
       let exports = List.map (fun (path, (fn : Anf.imported_function)) ->
         let symbol = rename fn.symbol in
         let borrowed_entry = Option.map (fun (worker, flags) -> rename worker, flags) fn.borrowed_entry in
+        let scalar_entry = Option.map (fun (worker, sig_) -> rename worker, sig_) fn.scalar_entry in
         let inline_init =
           if Option.is_some (inline_payload fn) then stamped_initializer fn.unit_name symbol
           else None in
-        path, { fn with symbol; borrowed_entry; inline_init }) exports in
+        path, { fn with symbol; borrowed_entry; scalar_entry; inline_init }) exports in
       let aliases =
         List.filter_map (fun (_, (fn : Anf.imported_function)) ->
           Option.map (fun alias -> alias, init_name fn.unit_name) fn.inline_init) exports

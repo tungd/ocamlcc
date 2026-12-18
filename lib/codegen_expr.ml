@@ -656,6 +656,26 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
       let symbol = Option.fold ~none:target.symbol ~some:fst target.borrowed_entry in
       let args = List.map (fun a -> Long, compile_atom hooks b a) args in
       return_call b ~tail { fn = Global symbol; args }
+  | ScalarApp (fn, sig_, sargs) ->
+      let info = function_info b fn in
+      let prefix = if info.has_closure then [ Long, bound_value b fn ] else [] in
+      let cargs =
+        List.map (function
+          | Anf.Boxed_arg a -> Long, compile_atom hooks b a
+          | Scalar_arg (rep, op) -> scalar_type rep, compile_scalar_operand hooks b rep op)
+          sargs
+      in
+      let retty = Option.fold ~none:Long ~some:scalar_type sig_.return_rep in
+      emit_call b "scall" retty { fn = Global info.global; args = prefix @ cargs }
+  | DirectScalarApp (_target, symbol, sig_, sargs) ->
+      let cargs =
+        List.map (function
+          | Anf.Boxed_arg a -> Long, compile_atom hooks b a
+          | Scalar_arg (rep, op) -> scalar_type rep, compile_scalar_operand hooks b rep op)
+          sargs
+      in
+      let retty = Option.fold ~none:Long ~some:scalar_type sig_.return_rep in
+      emit_call b "dscall" retty { fn = Global symbol; args = cargs }
   | ImportDependency _ -> unit_const
   | GetGlobal mod_name ->
       let gsym = "ocamlcc_global_" ^ sanitize mod_name in
@@ -701,13 +721,18 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
             (Printf.sprintf "codegen: assignment to non-mutable %s"
                (sanitize (Ident.name id))))
 
+let zero_for_ty b = function
+  | Long -> unit_const
+  | Word -> Int 0L
+  | Double -> define_temp b "fzero" (fun dst -> Cast (Double, dst, Int 0L))
+
 let emit_unwind b : t =
   (match try_handler b with
   | Some lcatch -> close_block b (Jmp lcatch)
   | None when in_initializer b ->
       call_void b "ocamlcc_uncaught_exception" [];
       close_block b Hlt
-  | None -> close_block b (Ret (Some unit_const)));
+  | None -> close_block b (Ret (Some (zero_for_ty b (return_ty b)))));
   unit_const
 
 let with_dereferenced_receiver b (ce : Anf.cexpr) f =
@@ -882,7 +907,8 @@ and[@inline never] compile_checked_access hooks b tail id ce on_err on_ok =
 and[@inline never] compile_let hooks b tail id ce body =
   emit_loc b id;
   let frame = match ce with
-    | App _ | DirectApp _ | Ccall _ | NativeCcall _ -> trace_site b ~is_raise:false id
+    | App _ | DirectApp _ | ScalarApp _ | DirectScalarApp _ | Ccall _ | NativeCcall _ ->
+        trace_site b ~is_raise:false id
     | _ -> None
   in
   Option.iter (call_value b "ocamlcc_trace_push") frame;

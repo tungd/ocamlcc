@@ -3,3 +3,4 @@ numeric loops: ok
 boxed seeds: ok
 boxed loop values: ok
 mutable numeric slots: ok
+scalar workers: ok

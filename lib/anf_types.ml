@@ -122,6 +122,15 @@ type integer_relation = Predicate of Lambda.integer_comparison | Three_way
 
 type scalar_operand = Boxed_scalar of atom | Raw_scalar of Ident.t
 
+type scalar_signature = {
+  param_reps : scalar_rep option list;
+  return_rep : scalar_rep option;
+}
+
+type scalar_arg =
+  | Boxed_arg of atom
+  | Scalar_arg of scalar_rep * scalar_operand
+
 module Byte_store = struct
   type t = Uint16 of atom | Int32 of scalar_operand | Int64 of scalar_operand
 
@@ -197,9 +206,11 @@ type cexpr =
   | CreateBytes of atom
   | MakeArrayInit of atom * atom
   | App of atom * atom list
+  | ScalarApp of Ident.t * scalar_signature * scalar_arg list
   | Recur of Ident.t option * atom list
   | KeepAlive of atom list
   | DirectApp of imported_function * atom list
+  | DirectScalarApp of imported_function * string * scalar_signature * scalar_arg list
   | Builtin of string * Builtins.arg_kind * atom
   | Ccall of string * atom list
   | PollFinalizers
@@ -224,6 +235,7 @@ and imported_function = {
   raises : exception_effect;
   returns_immediate : bool;
   borrowed_entry : (string * bool list) option;
+  scalar_entry : (string * scalar_signature) option;
   inline_leaf : lfunction option;
   inline_lambda : Lambda.lfunction option;
   inline_init : string option;
@@ -237,6 +249,8 @@ and lfunction = {
   closure_owner : Ident.t option;
   periodic_poll : bool;
   loop_scalars : (Ident.t * (scalar_rep * Ident.t)) list;
+  scalar_params : (Ident.t * scalar_rep) list;
+  return_scalar : scalar_rep option;
   body : aexpr;
 }
 
@@ -287,5 +301,6 @@ type program = {
   value_kinds : Lambda.value_kind Ident.Map.t;
   inline_bodies : Lambda.lfunction Ident.Map.t;
   inline_initializers : (string * string) list;
+  scalar_workers : (Ident.t * scalar_signature) Ident.Map.t;
   locs : Debuginfo.Scoped_location.t Ident.Map.t;
 }

@@ -29,6 +29,13 @@ let cexpr_is_imm ~pure ~imm_funs imm (ce : Anf.cexpr) =
   | NativeCcall ({ primitive; _ }, _) ->
       not (Primitive.equal_native_repr primitive.prim_native_repr_res Same_as_ocaml_repr)
   | DirectApp (target, _) -> target.returns_immediate
+  | ScalarApp (_, { return_rep = Some _; _ }, _)
+  | DirectScalarApp (_, _, { return_rep = Some _; _ }, _) -> true
+  | ScalarApp (fn, { return_rep = None; _ }, args) -> (
+      match Ident.Map.find_opt fn imm_funs with
+      | Some arity -> List.length args = arity
+      | None -> false)
+  | DirectScalarApp (target, _, { return_rep = None; _ }, _) -> target.returns_immediate
   | App (Var fn, args) -> (
       match Ident.Map.find_opt fn imm_funs with
       | Some arity -> List.length args = arity
@@ -39,10 +46,11 @@ let cexpr_is_imm ~pure ~imm_funs imm (ce : Anf.cexpr) =
       false
 
 let imm_params_of (lf : Anf.lfunction) : Ident.Set.t =
+  let base = Ident.Set.of_list (List.map fst lf.loop_scalars @ List.map fst lf.scalar_params) in
   List.fold_left
     (fun s (p, vk) ->
       match vk with Lambda.Pintval -> Ident.Set.add p s | _ -> s)
-    (Ident.Set.of_list (List.map fst lf.loop_scalars)) lf.params
+    base lf.params
 
 let set_imm imm id proven =
   if proven then Ident.Set.add id imm else Ident.Set.remove id imm
@@ -183,6 +191,12 @@ let split_borrowed flags args =
   List.combine flags args
   |> List.partition_map (function true, a -> Either.Left a | false, a -> Either.Right a)
 
+let split_scalar_args sargs =
+  List.partition_map (function
+    | Anf.Boxed_arg a -> Either.Right a
+    | Scalar_arg (_, Boxed_scalar a) -> Either.Left a
+    | Scalar_arg (_, Raw_scalar _) -> Either.Left Anf.Unit) sargs
+
 let atom_operands : Anf.cexpr -> Ident.Set.t * Anf.atom list = function
   | Atom value | StoreModuleSlot (_, value) | Assign (_, value) | AssignImm (_, value) ->
       Ident.Set.empty, [value]
@@ -190,6 +204,12 @@ let atom_operands : Anf.cexpr -> Ident.Set.t * Anf.atom list = function
   | DirectApp ({ borrowed_entry = None; _ }, args) | Recur (None, args) ->
       Ident.Set.empty, args
   | App (fn, args) -> Ident.Set.empty, fn :: args
+  | ScalarApp (fn, _, sargs) ->
+      let borrowed, consumed = split_scalar_args sargs in
+      atoms_vars borrowed, Var fn :: consumed
+  | DirectScalarApp (_, _, _, sargs) ->
+      let borrowed, consumed = split_scalar_args sargs in
+      atoms_vars borrowed, consumed
   | Recur (Some self, args) -> Ident.Set.empty, Var self :: args
   | SetField (_, Lambda.Pointer, owner, value) | MakeArrayInit (owner, value) ->
       atom_vars owner, [value]
@@ -205,7 +225,8 @@ let pointer_parameters (lf : Anf.lfunction) =
   if lf.loop_scalars <> [] then Ident.Set.empty else
   List.fold_left
     (fun set (id, kind) ->
-      if kind = Lambda.Pintval then set else Ident.Set.add id set)
+      if kind = Lambda.Pintval || List.mem_assoc id lf.scalar_params then set
+      else Ident.Set.add id set)
     Ident.Set.empty lf.params
 
 let borrow_flags (lf : Anf.lfunction) read_only =
@@ -225,6 +246,18 @@ let read_only_parameters ~borrowed (lf : Anf.lfunction) =
                  if borrows then params else Ident.Set.diff params (atom_vars arg))
                params flags args
          | _ -> remove_uses params args)
+    | Anf.ScalarApp (fn, _, sargs) ->
+        let params = Ident.Set.remove fn params in
+        (match borrowed fn with
+         | Some flags when List.length flags = List.length sargs ->
+             List.fold_left2
+               (fun params borrows -> function
+                 | Anf.Boxed_arg arg when not borrows -> Ident.Set.diff params (atom_vars arg)
+                 | Anf.Boxed_arg _ | Scalar_arg _ -> params)
+               params flags sargs
+         | _ ->
+             let _, consumed = split_scalar_args sargs in
+             remove_uses params consumed)
     | App (fn, args) -> remove_uses params (fn :: args)
     | Ccall _ | NativeCcall _ -> params
     | Fun lf -> Ident.Set.diff params (Anf.free_vars lf.body)
@@ -287,8 +320,12 @@ let operation_can_raise ~finalizers known raising = function
       (match Ident.Map.find_opt fn known with
        | Some arity when List.compare_length_with args arity = 0 -> Ident.Set.mem fn raising
        | _ -> true)
+  | Anf.ScalarApp (fn, _, args) ->
+      (match Ident.Map.find_opt fn known with
+       | Some arity when List.compare_length_with args arity = 0 -> Ident.Set.mem fn raising
+       | _ -> true)
   | App _ -> true
-  | DirectApp (target, _) ->
+  | DirectApp (target, _) | DirectScalarApp (target, _, _, _) ->
       target.raises = May_raise || (finalizers && target.raises = Finalizer_raise)
   | Binop ((Div | Mod), _, Int n) when n <> 0 -> false
   | Binop ((Div | Mod), _, _) -> true
@@ -313,8 +350,14 @@ let operation_can_raise ~finalizers known raising = function
 let call_can_suspend known yielding = function
   | Anf.Ccall (name, _) -> is_yielding_ccall name
   | NativeCcall ({ may_suspend; _ }, _) -> may_suspend
-  | DirectApp (target, _) -> target.yields
+  | DirectApp (target, _) | DirectScalarApp (target, _, _, _) -> target.yields
   | App (Var fn, args) ->
+      (match Ident.Map.find_opt fn known with
+      | Some arity ->
+          let supplied = List.compare_length_with args arity in
+          supplied > 0 || (supplied = 0 && Ident.Set.mem fn yielding)
+      | None -> true)
+  | ScalarApp (fn, _, args) ->
       (match Ident.Map.find_opt fn known with
       | Some arity ->
           let supplied = List.compare_length_with args arity in

@@ -46,7 +46,7 @@ let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry =
     ?(optimize = true) ?(debug_info = false)
     ?(unicode_validation = fun _ -> None) ~exported ~effects ~inline_leaf ~borrowed
     (program : Anf.program) =
-  let { Anf.module_ident; code; locs; inline_initializers; inline_bodies; _ } = program in
+  let { Anf.module_ident; code; locs; inline_initializers; inline_bodies; scalar_workers; _ } = program in
   let unit_name = Ident.name module_ident in
   let mod_sym = sanitize unit_name in
   let may_suspend id = let yields, _, _ = effects id in yields in
@@ -134,8 +134,12 @@ let compile_with_exports ?(target = Target.detect_host_target ()) ?(emit_entry =
           match emitted_function b worker with
           | Some (symbol, false, worker_arity) when arity = worker_arity -> Some (symbol, flags)
           | _ -> None) in
+        let scalar_entry = Option.bind (Ident.Map.find_opt id scalar_workers) (fun (worker, sig_) ->
+          match emitted_function b worker with
+          | Some (symbol, false, worker_arity) when arity = worker_arity -> Some (symbol, sig_)
+          | _ -> None) in
         Some (path, { Anf.unit_name; symbol; arity; yields; raises; returns_immediate; inline_init = None;
-                      borrowed_entry; inline_leaf; inline_lambda;
+                      borrowed_entry; scalar_entry; inline_leaf; inline_lambda;
                       unicode_validation = unicode_validation id }))
     exported
   in

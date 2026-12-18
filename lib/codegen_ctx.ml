@@ -56,6 +56,7 @@ type fn_state = {
   mutable try_stack : string list;
   mutable compact_arc : bool;
   mutable last_loc : (int * int) option;
+  return_ty : Qbe_il.ty;
   in_init : bool;
 }
 
@@ -86,7 +87,7 @@ type t = {
 
 let fresh_fn_state ?(entry_label = "start") ?(self = None)
     ?(group_entries = Ident.Map.empty) ?tagged_entries
-    ?(in_init = false) ~incoming_arity () =
+    ?(return_ty = Long) ?(in_init = false) ~incoming_arity () =
   { open_label = "start";
     insts = [];
     start_allocs = [];
@@ -106,6 +107,7 @@ let fresh_fn_state ?(entry_label = "start") ?(self = None)
     try_stack = [];
     compact_arc = false;
     last_loc = None;
+    return_ty;
     in_init }
 
 let create ?(target = Target.detect_host_target ()) ?(may_suspend = fun _ -> true)
@@ -135,9 +137,9 @@ let create ?(target = Target.detect_host_target ()) ?(may_suspend = fun _ -> tru
 
 (* Execute [f ()] with an isolated [fn_state], restoring the enclosing
    function's state even if [f] raises. *)
-let with_fn_state ?group_entries ?tagged_entries b ~self ~entry_label ~in_init ~incoming_arity f =
+let with_fn_state ?group_entries ?tagged_entries ?return_ty b ~self ~entry_label ~in_init ~incoming_arity f =
   let saved = b.cur_fn in
-  b.cur_fn <- fresh_fn_state ~entry_label ~self ?group_entries ?tagged_entries ~in_init ~incoming_arity ();
+  b.cur_fn <- fresh_fn_state ~entry_label ~self ?group_entries ?tagged_entries ?return_ty ~in_init ~incoming_arity ();
   Fun.protect ~finally:(fun () -> b.cur_fn <- saved) f
 
 (* Temporarily shadow [b.vars] entries for [bindings] and restore prior
@@ -209,6 +211,7 @@ let may_suspend b id = b.may_suspend id
 let optimize b = b.optimize
 let compact_arc b = b.cur_fn.compact_arc
 let in_initializer b = b.cur_fn.in_init
+let return_ty b = b.cur_fn.return_ty
 let self b = b.cur_fn.self
 let group_entry b id = Ident.Map.find_opt id b.cur_fn.group_entries
 let poll_tick b = b.cur_fn.poll_tick

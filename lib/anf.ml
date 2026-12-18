@@ -206,7 +206,7 @@ and conv_fun env ?self (lf : Lambda.lfunction) : lfunction =
         [tup, Lambda.Pgenval], false, bind_fields 0 lf.params
   in
   { params; return = lf.return; private_entry = false; closure_owner = None;
-    periodic_poll; loop_scalars = []; body }
+    periodic_poll; loop_scalars = []; scalar_params = []; return_scalar = None; body }
 
 and conv_recursive env bindings =
   List.map (fun (rb : Lambda.rec_binding) ->
@@ -836,9 +836,12 @@ let lower ?(use_builtins = true) ?(include_dirs = []) ?stdlib_dir ?(imports = []
     in
     let anf =
       Anf_scalar.run
+        ~exported:(List.map snd optimized.export_ids)
+        ~enable_scalar_workers:(optimize && int_bits = 63)
         { module_ident = program.module_ident; code;
           value_kinds = optimized.value_kinds; inline_bodies = optimized.inline_bodies;
-          inline_initializers = optimized.inline_initializers; locs }
+          inline_initializers = optimized.inline_initializers;
+          scalar_workers = Ident.Map.empty; locs }
     in
     Ok (anf, optimized.export_ids)
   with Unsupported what -> Error what

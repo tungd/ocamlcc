@@ -11,9 +11,26 @@ let () =
       let fn : Anf.imported_function =
         { unit_name; symbol = "ocamlcc_Provider_step"; arity = 1;
           yields = false; raises = No_raise; returns_immediate = true;
-          borrowed_entry = None; inline_leaf = None; inline_lambda = None; inline_init = None;
+          borrowed_entry = None; scalar_entry = None; inline_leaf = None; inline_lambda = None; inline_init = None;
           unicode_validation = None }
       in
+      let scalar_fn : Anf.imported_function =
+        { fn with
+          symbol = "ocamlcc_Provider_fstep";
+          returns_immediate = false;
+          scalar_entry = Some ("ocamlcc_Provider_fstep_scalar", {
+            Anf.param_reps = [Some Anf.Double_scalar];
+            return_rep = Some Anf.Double_scalar;
+          }) }
+      in
+      let scalar_prefix = Filename.concat dir "scalar_provider" in
+      let scalar_cmi = scalar_prefix ^ ".cmi" and scalar_obj = scalar_prefix ^ ".o" in
+      Sys_util.write_file scalar_cmi "scalar-cmi";
+      Sys_util.write_file scalar_obj "scalar-obj";
+      Export_summary.write_unit ~prefix:scalar_prefix [[0], scalar_fn];
+      Export_summary.write_unit_object (scalar_prefix ^ ".opt");
+      let scalar_loader = Export_summary.Loader.create () in
+      assert (Export_summary.Loader.lookup scalar_loader ~unit_name ~cmi:scalar_cmi = Some [[0], scalar_fn]);
       Export_summary.write_unit ~prefix [[0], fn];
       Export_summary.write_archive ~archive ~units:[prefix ^ ".opt"];
       let check path ~header ?archive () =

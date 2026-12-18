@@ -31,6 +31,10 @@ type borrowed_entry = {
   borrow : bool list;
 }
 
+type borrow_plan =
+  | Borrowed_app of Ident.t * (bool * Anf.atom) list
+  | Borrowed_scalar_app of Ident.t * Anf.scalar_signature * (bool * Anf.scalar_arg) list
+
 module Scope = struct
   type t = {
     owned : Ident.Set.t;
@@ -149,8 +153,16 @@ let borrowed_call env live = function
   | Anf.App (Var fn, args) -> (
       match Ident.Map.find_opt fn env.borrowed_entries with
       | Some entry when can_borrow_arguments env live entry.borrow args ->
-          Some (entry.worker, List.combine entry.borrow args)
+          Some (Borrowed_app (entry.worker, List.combine entry.borrow args))
       | _ -> None)
+  | Anf.ScalarApp (fn, sig_, sargs) -> (
+      match Ident.Map.find_opt fn env.borrowed_entries with
+      | Some entry ->
+          let boxed = List.map (function Anf.Boxed_arg a -> a | Scalar_arg _ -> Anf.Unit) sargs in
+          if can_borrow_arguments env live entry.borrow boxed then
+            Some (Borrowed_scalar_app (entry.worker, sig_, List.combine entry.borrow sargs))
+          else None
+      | None -> None)
   | _ -> None
 
 let select_imported_entry env live = function
@@ -164,6 +176,22 @@ let rec restore_borrowed pairs consumed =
   | [], [] -> []
   | (true, a) :: rest, _ -> a :: restore_borrowed rest consumed
   | (false, _) :: rest, a :: remaining -> a :: restore_borrowed rest remaining
+  | _ -> assert false
+
+let rec restore_borrowed_scalar pairs consumed =
+  match pairs, consumed with
+  | [], [] -> []
+  | (_, (Anf.Scalar_arg _ as s)) :: rest, _ -> s :: restore_borrowed_scalar rest consumed
+  | (true, Anf.Boxed_arg a) :: rest, _ -> Anf.Boxed_arg a :: restore_borrowed_scalar rest consumed
+  | (false, Anf.Boxed_arg _) :: rest, a :: remaining ->
+      Anf.Boxed_arg a :: restore_borrowed_scalar rest remaining
+  | _ -> assert false
+
+let rec restore_scalar_boxed sargs consumed =
+  match sargs, consumed with
+  | [], [] -> []
+  | (Anf.Scalar_arg _ as s) :: rest, _ -> s :: restore_scalar_boxed rest consumed
+  | Anf.Boxed_arg _ :: rest, a :: remaining -> Anf.Boxed_arg a :: restore_scalar_boxed rest remaining
   | _ -> assert false
 
 let is_yielding_ce env = call_can_suspend env.facts.known_funs env.facts.yielding
@@ -680,7 +708,7 @@ and[@inline never] transform_binding env (binding : Binding.t) id ce body =
     binding = Value && env.exn.in_tail && env.exn.try_depth = 0
     && Ident.Set.is_empty env.scope.frame_borrowed
     && Ident.Set.is_empty env.scope.muts
-    && match body with Halt (Var v) -> Ident.same id v | _ -> false
+    && (match body with Halt (Var v) | HaltScalar v -> Ident.same id v | _ -> false)
   in
   (* A view owned by this frame would require a drop after a borrowed call.
      Use the consuming entry so ARC can transfer or drop every owner first. *)
@@ -701,20 +729,39 @@ and[@inline never] transform_binding env (binding : Binding.t) id ce body =
     match binding with
     | Mutable _ -> None
     | Value ->
-        Option.bind (borrowed_call env base_live_body ce) (fun ((_, pairs) as entry) ->
-          let flags, args = List.split pairs in
-          if can_forward_borrow flags args then Some entry else None)
+        Option.bind (borrowed_call env base_live_body ce) (fun plan ->
+          let flags, args = match plan with
+            | Borrowed_app (_, pairs) -> List.split pairs
+            | Borrowed_scalar_app (_, _, pairs) ->
+                let flags, sargs = List.split pairs in
+                flags, List.map (function Anf.Boxed_arg a -> a | Scalar_arg _ -> Anf.Unit) sargs
+          in
+          if can_forward_borrow flags args then Some plan else None)
   in
   let borrowed_in_ce, consumed_in_ce, rebuild =
     match borrow with
     | None ->
         let borrowed, consumed = atom_operands ce in
         borrowed, consumed, rebuild_cexpr ce
-    | Some (worker, pairs) ->
+    | Some (Borrowed_app (worker, pairs)) ->
         let borrowed, consumed = List.partition_map
             (function true, a -> Either.Left a | false, a -> Either.Right a) pairs in
         let rebuild consumed = Anf.App (Var worker, restore_borrowed pairs consumed) in
         atoms_vars borrowed, consumed, rebuild
+    | Some (Borrowed_scalar_app (worker, sig_, pairs)) ->
+        let borrowed, consumed = List.partition_map (function
+          | true, Anf.Boxed_arg a -> Either.Left [a]
+          | _, Anf.Scalar_arg (_, Boxed_scalar a) -> Either.Left [a]
+          | _, Anf.Scalar_arg (_, Raw_scalar _) -> Either.Left []
+          | false, Anf.Boxed_arg a -> Either.Right a) pairs in
+        let borrowed = List.concat borrowed in
+        let rebuild atoms' = match atoms' with
+          | fn_atom :: rest ->
+              let fn' = match fn_atom with Anf.Var v -> v | _ -> worker in
+              Anf.ScalarApp (fn', sig_, restore_borrowed_scalar pairs rest)
+          | [] -> assert false
+        in
+        atoms_vars borrowed, Anf.Var worker :: consumed, rebuild
   in
   let borrowed_in_ce = keep_view_owners env borrowed_in_ce in
   let live_for_body = include_try_owners env body base_live_body in
@@ -846,9 +893,14 @@ and rebuild_cexpr (ce : Anf.cexpr) (atoms' : Anf.atom list) : Anf.cexpr =
   | ArraySet (s, k, arr, idx, _), [ v ] -> ArraySet (s, k, arr, idx, v)
   | MakeArrayInit (len, _), [ init ] -> MakeArrayInit (len, init)
   | App _, fn :: args -> App (fn, args)
+  | ScalarApp (_, sig_, sargs), fn_atom :: boxed_consumed ->
+      let fn' = match fn_atom with Var v -> v | _ -> assert false in
+      ScalarApp (fn', sig_, restore_scalar_boxed sargs boxed_consumed)
   | DirectApp (({ borrowed_entry = Some (_, flags); _ } as target), original), args ->
       DirectApp (target, restore_borrowed (List.combine flags original) args)
   | DirectApp (target, _), args -> DirectApp (target, args)
+  | DirectScalarApp (target, sym, sig_, sargs), boxed_consumed ->
+      DirectScalarApp (target, sym, sig_, restore_scalar_boxed sargs boxed_consumed)
   | Recur (Some _, _), Var self :: args -> Recur (Some self, args)
   | Recur (None, _), args -> Recur (None, args)
   | Assign (id, _), [ rhs ] -> Assign (id, rhs)

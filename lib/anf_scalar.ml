@@ -42,6 +42,14 @@ let map_scalar_operands ~float_fields ~byte_stores map ce =
   | FloatSign (op, v) -> FloatSign (op, float v)
   | IntOfFloat v -> IntOfFloat (float v)
   | FloatArraySet (safe, arr, index, v) -> FloatArraySet (safe, arr, index, float v)
+  | ScalarApp (fn, sig_, args) ->
+      ScalarApp (fn, sig_, List.map (function
+        | Scalar_arg (rep, op) -> Scalar_arg (rep, map rep op)
+        | Boxed_arg _ as arg -> arg) args)
+  | DirectScalarApp (target, sym, sig_, args) ->
+      DirectScalarApp (target, sym, sig_, List.map (function
+        | Scalar_arg (rep, op) -> Scalar_arg (rep, map rep op)
+        | Boxed_arg _ as arg -> arg) args)
   | IntegerBinop (kind, op, lhs, rhs) -> IntegerBinop (kind, op, integer kind lhs, integer kind rhs)
   | IntegerCompare (kind, op, lhs, rhs) -> IntegerCompare (kind, op, integer kind lhs, integer kind rhs)
   | IntOfInteger (kind, v) -> IntOfInteger (kind, integer kind v)
@@ -128,6 +136,12 @@ and specialize_scalar_arm rep bindings = function
   | Let (id, ce, body) -> specialize_scalar_arm rep ((id, Value ce) :: bindings) body
   | LetJoin (id, rhs, body) when boxed_branch rhs ->
       specialize_scalar_arm rep ((id, Join rhs) :: bindings) body
+  | MutLet (id, ce, body) ->
+      specialize_scalar_chain bindings (MutLet (id, ce, specialize_scalar_arm rep [] body))
+  | LetJoin (id, rhs, body) ->
+      specialize_scalar_chain bindings (LetJoin (id, rhs, specialize_scalar_arm rep [] body))
+  | LetRec (defs, body) ->
+      specialize_scalar_chain bindings (LetRec (defs, specialize_scalar_arm rep [] body))
   | Halt value ->
       let id = Ident.create_local "scalar" in
       let bindings = (id, Value (ScalarValue (rep, Boxed_scalar value))) :: bindings in
@@ -341,35 +355,337 @@ let with_entry_poll lf =
     in
     { lf with body = place lf.body }
 
-let rec specialize_scalar_bindings = function
-  | Let _ as expr -> specialize_let_chain [] expr
+type worker_env = {
+  enable_scalar_workers : bool;
+  exported : Ident.Set.t;
+  exported_workers : (Ident.t * scalar_signature) Ident.Map.t ref;
+  known_pure : Ident.Set.t;
+  scalar_funs : (Ident.t * scalar_signature) Ident.Map.t;
+}
+
+let scalar_args_of_atoms param_reps args =
+  List.map2 (fun rep a ->
+    match rep with
+    | None -> Boxed_arg a
+    | Some r -> Scalar_arg (r, Boxed_scalar a)) param_reps args
+
+let call_uses_only_double_param id expr =
+  let exception Boxed_use in
+  let check_atoms s = if Ident.Set.mem id s then raise Boxed_use in
+  let scalar_operand rep = function
+    | Boxed_scalar (Var v) when Ident.same v id && rep = Double_scalar -> Raw_scalar id
+    | operand -> operand
+  in
+  let rec check_aexpr expr =
+    (match expr with
+    | Halt value | Raise (_, _, value) | If (value, _, _) | ScalarIf (_, value, _, _)
+    | Switch (value, _) | StringSwitch (value, _, _) ->
+        check_atoms (Variables.atom Ident.Set.empty value)
+    | HaltScalar v -> check_atoms (Ident.Set.singleton v)
+    | StaticRaise (_, args) -> List.iter (fun a -> check_atoms (Variables.atom Ident.Set.empty a)) args
+    | For (_, first, last, _, _) ->
+        check_atoms (Variables.atom Ident.Set.empty first);
+        check_atoms (Variables.atom Ident.Set.empty last)
+    | Let (_, ce, _) | MutLet (_, ce, _) ->
+        let ce' = map_scalar_operands ~float_fields:true ~byte_stores:false scalar_operand ce in
+        check_atoms (Variables.computation ~include_raw:false free_vars Ident.Set.empty ce')
+    | LetRec (defs, _) ->
+        List.iter (fun (rb : rec_binding) -> check_atoms (free_vars rb.def.body)) defs
+    | _ -> ());
+    iter_children check_aexpr expr
+  in
+  try check_aexpr expr; true with Boxed_use -> false
+
+let replace_double_params ids expr =
+  if Ident.Set.is_empty ids then expr
+  else
+    let scalar_operand rep = function
+      | Boxed_scalar (Var v) when Ident.Set.mem v ids && rep = Double_scalar -> Raw_scalar v
+      | operand -> operand
+    in
+    let rewrite_ce ce = map_scalar_operands ~float_fields:true ~byte_stores:false scalar_operand ce in
+    let rec walk = function
+      | Let (id, ce, body) -> Let (id, rewrite_ce ce, walk body)
+      | MutLet (id, ce, body) -> MutLet (id, rewrite_ce ce, walk body)
+      | LetJoin (id, rhs, body) -> LetJoin (id, walk rhs, walk body)
+      | If (cond, yes, no) -> If (cond, walk yes, walk no)
+      | ScalarIf (rep, cond, yes, no) -> ScalarIf (rep, cond, walk yes, walk no)
+      | Switch (v, cases) -> Switch (v, map_switch_cases walk cases)
+      | StringSwitch (v, cases, fail) ->
+          StringSwitch (v, map_arms walk cases, Option.map walk fail)
+      | StaticCatch (body, label, params, handler, rep) ->
+          StaticCatch (walk body, label, params, walk handler, rep)
+      | While (cond, body) -> While (walk cond, walk body)
+      | For (id, first, last, dir, body) -> For (id, first, last, dir, walk body)
+      | TryWith (body, exn, handler) -> TryWith (walk body, exn, walk handler)
+      | expr -> expr
+    in
+    walk expr
+
+let analyze_fun_uses ~is_pure fn arity expr =
+  let calls = ref 0 and escapes = ref false in
+  let check_atom a =
+    if Ident.Set.mem fn (Variables.atom Ident.Set.empty a) then escapes := true
+  in
+  let rec walk_aexpr expr =
+    match expr with
+    | Halt value | Raise (_, _, value) -> check_atom value
+    | HaltScalar _ | Unwind -> ()
+    | StaticRaise (_, args) -> List.iter check_atom args
+    | (If (value, _, _) | ScalarIf (_, value, _, _)
+      | Switch (value, _) | StringSwitch (value, _, _)) as branch ->
+        check_atom value;
+        iter_children walk_aexpr branch
+    | For (_, first, last, _, body) ->
+        check_atom first;
+        check_atom last;
+        walk_aexpr body
+    | Let (_, ce, body) | MutLet (_, ce, body) ->
+        walk_ce ce;
+        walk_aexpr body
+    | LetRec (defs, body) ->
+        List.iter (fun (rb : rec_binding) ->
+          if not is_pure && Ident.Set.mem fn (function_free_vars rb.def) then escapes := true;
+          walk_aexpr rb.def.body) defs;
+        walk_aexpr body
+    | e -> iter_children walk_aexpr e
+  and walk_ce = function
+    | App (Var callee, args) when Ident.same callee fn && List.length args = arity ->
+        incr calls;
+        List.iter check_atom args
+    | ScalarApp (callee, _, args) when Ident.same callee fn && List.length args = arity ->
+        incr calls;
+        List.iter (function
+          | Boxed_arg a | Scalar_arg (_, Boxed_scalar a) -> check_atom a
+          | Scalar_arg (_, Raw_scalar _) -> ()) args
+    | Fun inner ->
+        if not is_pure && Ident.Set.mem fn (function_free_vars inner) then escapes := true;
+        walk_aexpr inner.body
+    | ce ->
+        if Ident.Set.mem fn (Variables.computation free_vars Ident.Set.empty ce) then escapes := true
+  in
+  walk_aexpr expr;
+  !calls, !escapes
+
+let wrap_scalar_entry worker sig_ (lf : lfunction) =
+  let fresh_params = List.map (fun (id, kind) -> Ident.rename id, kind) lf.params in
+  let unboxed =
+    List.map2 (fun (pid, _) rep ->
+      match rep with
+      | None -> None, Boxed_arg (Var pid)
+      | Some r ->
+          let raw = Ident.create_local "wrap_arg" in
+          Some (raw, ScalarValue (r, Boxed_scalar (Var pid))), Scalar_arg (r, Raw_scalar raw))
+      fresh_params sig_.param_reps
+  in
+  let sargs = List.map snd unboxed in
+  let call_tail =
+    let res = Ident.create_local "wrap_res" in
+    match sig_.return_rep with
+    | Some rep ->
+        let boxed = Ident.create_local "wrap_box" in
+        Let (res, ScalarApp (worker, sig_, sargs),
+          Let (boxed, BoxScalar (rep, Raw_scalar res), Halt (Var boxed)))
+    | None ->
+        Let (res, ScalarApp (worker, sig_, sargs), Halt (Var res))
+  in
+  let body =
+    List.fold_right (fun (binding, _) rest ->
+      match binding with
+      | None -> rest
+      | Some (raw, ce) -> Let (raw, ce, rest))
+      unboxed call_tail
+  in
+  with_entry_poll
+    { params = fresh_params;
+      return = lf.return;
+      private_entry = false;
+      closure_owner = None;
+      periodic_poll = false;
+      loop_scalars = [];
+      scalar_params = [];
+      return_scalar = None;
+      body }
+
+let rec specialize_scalar_bindings env = function
+  | Let _ as expr -> specialize_let_chain env [] expr
   | LetJoin (_, rhs, _) as expr when boxed_branch rhs ->
-      specialize_let_chain [] expr
+      specialize_let_chain env [] expr
   | LetRec (defs, body) ->
+      let rec_ids = List.fold_left (fun acc (rb : rec_binding) -> Ident.Set.add rb.id acc) Ident.Set.empty defs in
+      let all_pure =
+        let allowed = Ident.Set.union rec_ids env.known_pure in
+        List.for_all (fun (rb : rec_binding) ->
+          Option.is_none rb.def.closure_owner && Ident.Set.subset (function_free_vars rb.def) allowed) defs
+      in
+      let inner_env = if all_pure then { env with known_pure = Ident.Set.union rec_ids env.known_pure } else env in
       let defs =
         match defs with
         | [rb] ->
-            let def = match scalarize_loop specialize_scalar_bindings rb with
+            let def = match scalarize_loop (specialize_scalar_bindings inner_env) rb with
               | Some def -> with_entry_poll def
-              | None -> specialize_scalar_function rb.def
+              | None -> specialize_scalar_function inner_env rb.def
             in
             [{ rb with def }]
-        | _ -> List.map (fun rb -> { rb with def = specialize_scalar_function rb.def }) defs
+        | _ -> List.map (fun rb -> { rb with def = specialize_scalar_function inner_env rb.def }) defs
       in
-      LetRec (defs, specialize_scalar_bindings body)
-  | expr -> map_loop_children (fun ~tail:_ -> specialize_scalar_bindings) ~tail:false expr
+      LetRec (defs, specialize_scalar_bindings inner_env body)
+  | MutLet (id, DirectApp ({ scalar_entry = Some (sym, sig_); inline_leaf = None; _ } as target, args), body)
+    when env.enable_scalar_workers && List.compare_lengths sig_.param_reps args = 0 ->
+      let sargs = scalar_args_of_atoms sig_.param_reps args in
+      let body = specialize_scalar_bindings env body in
+      (match sig_.return_rep with
+      | Some rep ->
+          let raw = Ident.create_local "scalar_call" in
+          Let (raw, DirectScalarApp (target, sym, sig_, sargs),
+            MutLet (id, BoxScalar (rep, Raw_scalar raw), body))
+      | None ->
+          MutLet (id, DirectScalarApp (target, sym, sig_, sargs), body))
+  | MutLet (id, App (Var fn, args), body) when env.enable_scalar_workers ->
+      (match Ident.Map.find_opt fn env.scalar_funs with
+      | Some (worker, sig_) when List.compare_lengths sig_.param_reps args = 0 ->
+          let sargs = scalar_args_of_atoms sig_.param_reps args in
+          let body = specialize_scalar_bindings env body in
+          (match sig_.return_rep with
+          | Some rep ->
+              let raw = Ident.create_local "scalar_call" in
+              Let (raw, ScalarApp (worker, sig_, sargs),
+                MutLet (id, BoxScalar (rep, Raw_scalar raw), body))
+          | None ->
+              MutLet (id, ScalarApp (worker, sig_, sargs), body))
+      | _ -> MutLet (id, App (Var fn, args), specialize_scalar_bindings env body))
+  | expr -> map_loop_children (fun ~tail:_ -> specialize_scalar_bindings env) ~tail:false expr
 
-and specialize_let_chain bindings = function
+and specialize_scalar_def env lf =
+  let return_rep =
+    if lf.return = Lambda.Pfloatval then Some Double_scalar else None
+  in
+  let body = specialize_scalar_bindings env lf.body in
+  let body =
+    match return_rep with
+    | Some rep -> specialize_scalar_arm rep [] body
+    | None -> body
+  in
+  let param_reps =
+    List.map (fun (pid, kind) ->
+      if kind = Lambda.Pfloatval && call_uses_only_double_param pid body then
+        Some Double_scalar
+      else None) lf.params
+  in
+  if not (List.exists Option.is_some param_reps || Option.is_some return_rep) then None
+  else
+    let unboxed_ids =
+      List.fold_left2 (fun acc (pid, _) rep ->
+        match rep with Some Double_scalar -> Ident.Set.add pid acc | _ -> acc)
+        Ident.Set.empty lf.params param_reps
+    in
+    let body = replace_double_params unboxed_ids body in
+    let scalar_params =
+      List.filter_map (fun ((pid, _), rep) -> Option.map (fun r -> pid, r) rep)
+        (List.combine lf.params param_reps)
+    in
+    let sig_ = { param_reps; return_rep } in
+    Some (with_entry_poll { lf with scalar_params; return_scalar = return_rep; body }, sig_)
+
+and specialize_let_chain env bindings = function
+  | Let (fn, Fun lf, body) ->
+      let can_specialize =
+        env.enable_scalar_workers && lf.loop_scalars = [] && lf.scalar_params = []
+        && lf.return_scalar = None && lf.params <> []
+      in
+      let is_pure =
+        Option.is_none lf.closure_owner
+        && Ident.Set.subset (function_free_vars lf) env.known_pure
+      in
+      let is_exported = Ident.Set.mem fn env.exported in
+      let arity = List.length lf.params in
+      let call_count, escapes =
+        if can_specialize then analyze_fun_uses ~is_pure fn arity body else 0, true
+      in
+      let in_place = can_specialize && not is_exported && call_count > 0 && not escapes in
+      let worker_pair = can_specialize && is_pure && (is_exported || (call_count > 0 && escapes)) in
+      if in_place then
+        match specialize_scalar_def env lf with
+        | Some (lf', sig_) ->
+            let env_body =
+              { env with
+                known_pure = if is_pure then Ident.Set.add fn env.known_pure else env.known_pure;
+                scalar_funs = Ident.Map.add fn (fn, sig_) env.scalar_funs }
+            in
+            specialize_let_chain env_body ((fn, Value (Fun lf')) :: bindings) body
+        | None ->
+            let lf' = specialize_scalar_function env lf in
+            let env_body =
+              if is_pure then { env with known_pure = Ident.Set.add fn env.known_pure } else env
+            in
+            specialize_let_chain env_body ((fn, Value (Fun lf')) :: bindings) body
+      else if worker_pair then
+        match specialize_scalar_def env lf with
+        | Some (lf_worker, sig_) ->
+            let worker = Ident.create_local (Ident.name fn ^ "_scalar") in
+            let lf_worker = { lf_worker with private_entry = not is_exported } in
+            let lf_wrapper = wrap_scalar_entry worker sig_ lf in
+            if is_exported then
+              env.exported_workers := Ident.Map.add fn (worker, sig_) !(env.exported_workers);
+            let env_body =
+              { env with
+                known_pure = Ident.Set.add fn (Ident.Set.add worker env.known_pure);
+                scalar_funs = Ident.Map.add fn (worker, sig_) env.scalar_funs }
+            in
+            specialize_let_chain env_body
+              ((fn, Value (Fun lf_wrapper)) :: (worker, Value (Fun lf_worker)) :: bindings) body
+        | None ->
+            let lf' = specialize_scalar_function env lf in
+            let env_body =
+              if is_pure then { env with known_pure = Ident.Set.add fn env.known_pure } else env
+            in
+            specialize_let_chain env_body ((fn, Value (Fun lf')) :: bindings) body
+      else
+        let lf' = specialize_scalar_function env lf in
+        let env_body =
+          if is_pure then { env with known_pure = Ident.Set.add fn env.known_pure } else env
+        in
+        specialize_let_chain env_body ((fn, Value (Fun lf')) :: bindings) body
+  | Let (id, DirectApp ({ scalar_entry = Some (sym, sig_); inline_leaf = None; _ } as target, args), body)
+    when env.enable_scalar_workers && List.compare_lengths sig_.param_reps args = 0 ->
+      let sargs = scalar_args_of_atoms sig_.param_reps args in
+      (match sig_.return_rep with
+      | Some rep ->
+          let raw = Ident.create_local "scalar_call" in
+          specialize_let_chain env
+            ((id, Value (BoxScalar (rep, Raw_scalar raw)))
+             :: (raw, Value (DirectScalarApp (target, sym, sig_, sargs))) :: bindings)
+            body
+      | None ->
+          specialize_let_chain env
+            ((id, Value (DirectScalarApp (target, sym, sig_, sargs))) :: bindings) body)
+  | Let (id, App (Var fn, args), body)
+    when env.enable_scalar_workers
+         && Option.is_some (Ident.Map.find_opt fn env.scalar_funs) ->
+      let worker, sig_ = Ident.Map.find fn env.scalar_funs in
+      if List.compare_lengths sig_.param_reps args = 0 then
+        let sargs = scalar_args_of_atoms sig_.param_reps args in
+        match sig_.return_rep with
+        | Some rep ->
+            let raw = Ident.create_local "scalar_call" in
+            specialize_let_chain env
+              ((id, Value (BoxScalar (rep, Raw_scalar raw)))
+               :: (raw, Value (ScalarApp (worker, sig_, sargs))) :: bindings)
+              body
+        | None ->
+            specialize_let_chain env ((id, Value (ScalarApp (worker, sig_, sargs))) :: bindings) body
+      else
+        specialize_let_chain env ((id, Value (App (Var fn, args))) :: bindings) body
   | Let (id, ce, body) ->
-      let ce = match ce with Fun lf -> Fun (specialize_scalar_function lf) | _ -> ce in
-      specialize_let_chain ((id, Value ce) :: bindings) body
+      specialize_let_chain env ((id, Value ce) :: bindings) body
   | LetJoin (id, rhs, body) when boxed_branch rhs ->
-      let rhs = specialize_scalar_bindings rhs in
-      specialize_let_chain ((id, Join rhs) :: bindings) body
+      let rhs = specialize_scalar_bindings env rhs in
+      specialize_let_chain env ((id, Join rhs) :: bindings) body
   | tail ->
-      let tail = specialize_scalar_bindings tail in
+      let tail = specialize_scalar_bindings env tail in
       if List.exists (function
         | _, Value (BoxScalar _ | AssignScalar _ | ScalarStore _ | FloatBinop _ | FloatMath _ | IntegerBinop _
+                   | ScalarApp _ | DirectScalarApp _
                    | BytesSetN (_, _, _, (Int32 _ | Int64 _))
                    | ScalarValue _ | IntegerCompare _ | IntOfInteger _
                    | FloatCompare _ | IntOfFloat _ | FloatArraySet _ | SetFloatField _ | SetBoxedFloatField _) -> true
@@ -377,8 +693,17 @@ and specialize_let_chain bindings = function
       then specialize_scalar_chain bindings tail
       else List.fold_left (fun body (id, binding) -> bind_scalar_chain id binding body) tail bindings
 
-and specialize_scalar_function lf =
-  with_entry_poll { lf with body = specialize_scalar_bindings lf.body }
+and specialize_scalar_function env lf =
+  with_entry_poll { lf with body = specialize_scalar_bindings env lf.body }
 
-let run program =
-  { program with code = specialize_scalar_bindings program.code }
+let run ?(exported = []) ?(enable_scalar_workers = false) program =
+  let exported_workers = ref Ident.Map.empty in
+  let env =
+    { enable_scalar_workers;
+      exported = Ident.Set.of_list exported;
+      exported_workers;
+      known_pure = Ident.Set.empty;
+      scalar_funs = Ident.Map.empty }
+  in
+  let code = specialize_scalar_bindings env program.code in
+  { program with code; scalar_workers = !(env.exported_workers) }

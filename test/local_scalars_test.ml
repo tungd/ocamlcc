@@ -238,6 +238,11 @@ let () =
     try ignore (Str.search_forward (Str.regexp_string fragment) text 0); true
     with Not_found -> false
   in
+  let fn_body_d il name =
+    let start = Str.search_forward (Str.regexp ("function d \\$" ^ Str.quote name ^ "(")) il 0 in
+    let finish = Str.search_forward (Str.regexp_string "\n}") il start in
+    String.sub il start (finish - start)
+  in
   let fn_body il name =
     let start = Str.search_forward (Str.regexp ("function l \\$" ^ Str.quote name ^ "(")) il 0 in
     let finish = Str.search_forward (Str.regexp_string "\n}") il start in
@@ -269,10 +274,10 @@ let () =
   let f_line_end = Str.search_forward (Str.regexp_string "\n") il f_sig_pos in
   let f_sig = String.sub il f_sig_pos (f_line_end - f_sig_pos) in
   if contains f_sig "," then failwith ("const_float_fold.f should take 1 param, not closure: " ^ f_sig);
-  let f = fn_body il "ocamlcc_Const_float_fold.f" in
-  if contains f "$pow(" then failwith "const_float_fold.f: unexpected pow call";
-  if contains f "$sqrt(" then failwith "const_float_fold.f: unexpected sqrt call";
-  if not (contains f " =d mul ") then failwith "const_float_fold.f: expected =d mul for x ** 2.";
+  let f = fn_body_d il "ocamlcc_Const_float_fold.f_scalar" in
+  if contains f "$pow(" then failwith "const_float_fold.f_scalar: unexpected pow call";
+  if contains f "$sqrt(" then failwith "const_float_fold.f_scalar: unexpected sqrt call";
+  if not (contains f " =d mul ") then failwith "const_float_fold.f_scalar: expected =d mul for x ** 2.";
   let h = fn_body il "ocamlcc_Const_float_fold.h" in
   if contains h "$arc_alloc(" then failwith "const_float_fold.h: unexpected closure allocation";
   let same = fn_body il "ocamlcc_Const_float_fold.same_flt" in
@@ -282,3 +287,82 @@ let () =
   let flt0 = String.sub same flt0_pos (flt_sym_end - flt0_pos) in
   if not (contains (String.sub same flt_sym_end (String.length same - flt_sym_end)) flt0) then
     failwith "const_float_fold.same_flt: expected shared float constant symbol"
+
+let () =
+  let contains text fragment =
+    try ignore (Str.search_forward (Str.regexp_string fragment) text 0); true
+    with Not_found -> false
+  in
+  let fn_block_re pat il =
+    let start = Str.search_forward (Str.regexp pat) il 0 in
+    let finish = Str.search_forward (Str.regexp_string "\n}") il start in
+    String.sub il start (finish - start)
+  in
+  let dir = Filename.temp_dir "ocamlcc-scalar-worker-" "" in
+  Fun.protect ~finally:(fun () -> Sys_util.rm_rf dir) (fun () ->
+    let prefix = Filename.concat dir "fprovider" in
+    let provider =
+      match Pipeline.compile_source
+        { (Pipeline.Request.create ~filename:(prefix ^ ".ml") ~modname:"Fprovider") with
+          output_prefix = Some prefix; emit_cmi = true; export_policy = Seal } {|
+        let[@inline never] helper x =
+          let u = x +. 1. in
+          u *. u -. 0.5
+        let[@inline never] pub_double x =
+          let[@inline never] local_scale z = z *. 1.5 -. 0.25 in
+          let a = helper (local_scale x) in
+          let b = helper (local_scale (x +. 2.)) in
+          a +. b
+      |} with
+      | Ok output -> output
+      | Error error -> failwith error
+    in
+    let obj = prefix ^ ".o" in
+    Out_channel.with_open_bin obj (fun out -> output_string out provider.ssa);
+    Export_summary.publish_object ~unit_name:"Fprovider" ~cmi:(Option.get provider.interface) ~obj provider.exports;
+    let exports_text = Sys_util.read_file (prefix ^ ".exports") in
+    if not (contains exports_text "scalar=ocamlcc_Fprovider.pub_double_scalar__") then
+      failwith ("expected scalar= entry in .exports:\n" ^ exports_text);
+    let local_fn = fn_block_re "function d \\$ocamlcc_Fprovider\\.local_scale(" provider.ssa in
+    if contains local_fn "$ocamlcc_alloc_float(" then
+      failwith "local pure helper should not allocate float box";
+    let helper_fn = fn_block_re "export function d \\$ocamlcc_Fprovider\\.helper_scalar__" provider.ssa in
+    if contains helper_fn "$ocamlcc_alloc_float(" then
+      failwith "exported helper_scalar should not allocate float box";
+    let pub_fn = fn_block_re "export function d \\$ocamlcc_Fprovider\\.pub_double_scalar__" provider.ssa in
+    if contains pub_fn "$ocamlcc_alloc_float(" then
+      failwith "exported pub_double_scalar should not allocate float box";
+    let consumer =
+      match Pipeline.compile_source
+        { (Pipeline.Request.create ~filename:"fconsumer.ml" ~modname:"Fconsumer") with
+          include_dirs = [dir]; summaries = Some (Export_summary.Loader.create ()) } {|
+        let loop_clos a x0 n =
+          let[@inline never] inner x =
+            let sum = ref 0. in
+            for i = 0 to n - 1 do
+              sum := !sum +. a.(i) *. x
+            done;
+            !sum
+          in
+          let acc = ref 0. in
+          for i = 0 to n - 1 do
+            acc := !acc +. Fprovider.pub_double (inner (x0 +. float_of_int i))
+          done;
+          !acc
+      |} with
+      | Ok output -> output.ssa
+      | Error error -> failwith error
+    in
+    let inner_fn = fn_block_re "function d \\$ocamlcc_Fconsumer\\.inner(" consumer in
+    if contains inner_fn "$ocamlcc_alloc_float(" then
+      failwith "non-escaping scalar closure should not allocate float box";
+    let caller_fn = fn_block_re "export function l \\$ocamlcc_Fconsumer\\.loop_clos(" consumer in
+    if contains caller_fn "$arc_fiber_push" then
+      failwith "direct scalar cross-module call should not push shadow stack";
+    if not (contains caller_fn " =d call extern $ocamlcc_Fprovider.pub_double_scalar__") then
+      failwith "consumer should call pub_double_scalar__";
+    if not (contains caller_fn " =d call $ocamlcc_Fconsumer.inner(") then
+      failwith "consumer should call local inner with Double ABI";
+    let allocs = List.length (Str.split_delim (Str.regexp_string "call extern $ocamlcc_alloc_float(") caller_fn) - 1 in
+    if allocs > 1 then
+      failwith (Printf.sprintf "consumer loop should allocate at most 1 return float, got %d" allocs))

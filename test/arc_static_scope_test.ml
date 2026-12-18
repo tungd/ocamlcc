@@ -13,7 +13,7 @@ let () =
   let program =
     { module_ident = Ident.create_persistent "Arc_static_scope";
       code; value_kinds = Ident.Map.empty; inline_bodies = Ident.Map.empty;
-      inline_initializers = []; locs = Ident.Map.empty }
+      inline_initializers = []; scalar_workers = Ident.Map.empty; locs = Ident.Map.empty }
   in
   let result = Arc_pass.run program in
   (match result.code with

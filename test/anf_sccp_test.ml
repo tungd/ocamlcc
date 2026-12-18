@@ -47,7 +47,7 @@ let () =
   let optimized =
     Anf_sccp.run { module_ident = Ident.create_persistent "Sccp_program";
       code; locs; value_kinds = Ident.Map.empty; inline_bodies = Ident.Map.empty;
-      inline_initializers = [] }
+      inline_initializers = []; scalar_workers = Ident.Map.empty }
   in
   assert (optimized.locs = locs);
   let rec contains_effect = function

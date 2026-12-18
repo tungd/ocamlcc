@@ -5,7 +5,7 @@ let fold int_bits before =
   let input = { module_ident = Ident.create_persistent "Check_fold";
     code = Let (id, before, Halt (Var id)); locs = Ident.Map.empty;
     value_kinds = Ident.Map.empty; inline_bodies = Ident.Map.empty;
-    inline_initializers = [] } in
+    inline_initializers = []; scalar_workers = Ident.Map.empty } in
   match (Anf_sccp.run ~int_bits input).code with
   | Let (_, Atom (Int result), Halt (Int returned)) ->
       assert (result = returned);

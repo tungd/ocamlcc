@@ -42,6 +42,10 @@ let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~is_owned ~stable id i
         allocates_on_continuation yes || allocates_on_continuation no
     | _ -> false
   in
+  let use_in ce =
+    let borrowed, consumed = atom_operands ce in
+    Ident.Set.mem id borrowed || List.exists uses consumed
+  in
   let reader next ce =
     (* The callee can run finalizers or mutate through aliases. Across the
        call, only a projection from a stable, directly owned base can lend
@@ -63,6 +67,46 @@ let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~is_owned ~stable id i
     | DirectApp (({ borrowed_entry = Some (_, flags); yields = false; _ } as target), args)
       when stable_receiver () ->
         through_call (Anf.free_vars next) flags args (fun args -> DirectApp (target, args))
+    | ScalarApp (fn, sig_, sargs) ->
+        let fused_scalar = List.map (function
+          | Scalar_arg (rep, op) -> Scalar_arg (rep, scalar op)
+          | Boxed_arg _ as arg -> arg) sargs in
+        let candidate = ScalarApp (fn, sig_, fused_scalar) in
+        if not (use_in candidate) then Some candidate
+        else if not (Ident.Set.mem fn yielding) && stable_receiver () then
+          Option.bind (borrowed_flags fn) (fun flags ->
+            if List.compare_lengths flags fused_scalar <> 0 then None
+            else
+              let args_for_borrow = List.map2 (fun borrow -> function
+                | Boxed_arg a -> if borrow then substitute a else a
+                | Scalar_arg _ -> Unit) flags fused_scalar in
+              if can_borrow (Anf.free_vars next) flags args_for_borrow then
+                let sargs' = List.map2 (fun borrow -> function
+                  | Boxed_arg a -> Boxed_arg (if borrow then substitute a else a)
+                  | Scalar_arg _ as s -> s) flags fused_scalar in
+                Some (ScalarApp (fn, sig_, sargs'))
+              else None)
+        else None
+    | DirectScalarApp (target, sym, sig_, sargs) ->
+        let fused_scalar = List.map (function
+          | Scalar_arg (rep, op) -> Scalar_arg (rep, scalar op)
+          | Boxed_arg _ as arg -> arg) sargs in
+        let candidate = DirectScalarApp (target, sym, sig_, fused_scalar) in
+        if not (use_in candidate) then Some candidate
+        else if not target.yields && stable_receiver () then
+          Option.bind target.borrowed_entry (fun (_, flags) ->
+            if List.compare_lengths flags fused_scalar <> 0 then None
+            else
+              let args_for_borrow = List.map2 (fun borrow -> function
+                | Boxed_arg a -> if borrow then substitute a else a
+                | Scalar_arg _ -> Unit) flags fused_scalar in
+              if can_borrow (Anf.free_vars next) flags args_for_borrow then
+                let sargs' = List.map2 (fun borrow -> function
+                  | Boxed_arg a -> Boxed_arg (if borrow then substitute a else a)
+                  | Scalar_arg _ as s -> s) flags fused_scalar in
+                Some (DirectScalarApp (target, sym, sig_, sargs'))
+              else None)
+        else None
     | FloatBinop (op, a, b) -> Some (FloatBinop (op, scalar a, scalar b))
     | FloatMath (sym, args) -> Some (FloatMath (sym, List.map scalar args))
     | FloatCompare (op, a, b) -> Some (FloatCompare (op, scalar a, scalar b))
@@ -114,7 +158,12 @@ let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~is_owned ~stable id i
          | Some flags when List.compare_lengths flags args = 0 ->
              not (Ident.Set.mem fn yielding) && can_cross_call next ce
          | _ -> false)
-    | DirectApp ({ yields = false; _ }, _) ->
+    | ScalarApp (fn, _, args) ->
+        (match borrowed_flags fn with
+         | Some flags when List.compare_lengths flags args = 0 ->
+             not (Ident.Set.mem fn yielding) && can_cross_call next ce
+         | _ -> false)
+    | DirectApp ({ yields = false; _ }, _) | DirectScalarApp ({ yields = false; _ }, _, _, _) ->
         can_cross_call next ce
     | _ -> false
   in
@@ -132,10 +181,6 @@ let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~is_owned ~stable id i
     | If (_, yes, no) | LetJoin (_, yes, no) ->
         index_expression yes && index_expression no
     | _ -> false
-  in
-  let use_in ce =
-    let borrowed, consumed = atom_operands ce in
-    Ident.Set.mem id borrowed || List.exists uses consumed
   in
   let switch_read scrut arms fail =
     uses scrut
@@ -210,7 +255,7 @@ let analyze_view owner id body =
     let read = Ident.Set.mem id borrowed in
     match owner, ce with
     | _, Fun lf when captures lf -> raise Unsafe_view
-    | Field_owner, (App _ | DirectApp _ | Ccall _ | NativeCcall _) when read -> raise Unsafe_view
+    | Field_owner, (App _ | ScalarApp _ | DirectApp _ | DirectScalarApp _ | Ccall _ | NativeCcall _) when read -> raise Unsafe_view
     | Mutable_slot slot, (Assign (target, _) | AssignImm (target, _) | AssignScalar (target, _, _)) ->
         access ~overwrite:(Ident.same target slot) read
     | _ -> access read
@@ -314,6 +359,7 @@ let rec rewrite_reuse ?(in_shadow = false) (tok : Ident.t) (e : Anf.aexpr) :
              | FloatField _ | SetFloatField _ | SetBoxedFloatField _ | OffsetRef _
              | StringGet _ | BytesSet _ | BytesGetN _ | BytesSetN _ | Bswap16 _ | BswapBint _ | ArrayGet _ | ArraySet _
              | CreateBytes _ | MakeArrayInit _ | MakeArray _ | App _ | DirectApp _
+             | ScalarApp _ | DirectScalarApp _
              | IntegerOfInt _ | IntOfInteger _ | IntegerConvert _
              | FloatArrayGet _ | FloatArraySet _ | FloatSign _ | FloatCompare _
              | FloatOfInt _ | IntOfFloat _ | BoxScalar _

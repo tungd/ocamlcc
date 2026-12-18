@@ -158,3 +158,37 @@ let () =
   let result = last_published sink 2 in
   assert (result == Option.get !sink);
   print_endline "mutable numeric slots: ok"
+
+exception Bad_float of float
+
+let[@inline never] guarded_helper x =
+  if x < 0. then raise (Bad_float x)
+  else (x +. 1.) *. 2.
+
+let[@inline never] run_scalar_workers n =
+  let scale = ref 1.5 in
+  let local_pure x =
+    let t = guarded_helper x in
+    t *. 0.5
+  in
+  let local_closure x =
+    let acc = ref (!scale *. x) in
+    for i = 1 to n do
+      let term =
+        try local_pure (x -. float_of_int i)
+        with Bad_float v -> -.v
+      in
+      acc := !acc +. term
+    done;
+    !acc
+  in
+  let total = ref 0. in
+  for i = 0 to 2 do
+    total := !total +. local_closure (float_of_int i)
+  done;
+  !total
+
+let () =
+  let res = Sys.opaque_identity run_scalar_workers 2 in
+  assert (abs_float (res -. 12.5) < 1e-9);
+  print_endline "scalar workers: ok"

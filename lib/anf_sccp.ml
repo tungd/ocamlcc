@@ -126,6 +126,18 @@ let rewrite_computation ~validate bits env expr =
            let selected = match op with Builtins.Min -> min a b | Max -> max a b in
            result ce (Some selected)
        | _ -> ce, Value.Varying)
+  | ScalarApp (fn, sig_, args) ->
+      let args = List.map (function
+        | Boxed_arg a -> Boxed_arg (use a)
+        | Scalar_arg _ as s -> s) args
+      in
+      ScalarApp (fn, sig_, args), Value.Varying
+  | DirectScalarApp (target, sym, sig_, args) ->
+      let args = List.map (function
+        | Boxed_arg a -> Boxed_arg (use a)
+        | Scalar_arg _ as s -> s) args
+      in
+      DirectScalarApp (target, sym, sig_, args), Value.Varying
   | expr -> expr, Value.Varying
 
 let run ?(int_bits = 63) program =

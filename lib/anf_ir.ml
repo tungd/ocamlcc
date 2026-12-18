@@ -145,6 +145,11 @@ let scalar_operand_vars acc = function
   | Boxed_scalar a -> atom_vars acc a
   | Raw_scalar id -> Ident.Set.add id acc
 
+let scalar_arg_vars ?(include_raw = true) acc = function
+  | Boxed_arg a -> atom_vars acc a
+  | Scalar_arg (_, Raw_scalar _) when not include_raw -> acc
+  | Scalar_arg (_, op) -> scalar_operand_vars acc op
+
 let byte_store_vars ?(include_raw = true) acc = function
   | Byte_store.Uint16 a -> atom_vars acc a
   | Int32 (Raw_scalar _) | Int64 (Raw_scalar _) when not include_raw -> acc
@@ -208,6 +213,8 @@ let cexpr_vars ?(include_raw = true) free_aexpr acc ce =
       atom_vars (atom_vars (atom_vars acc a) b) c
   | App (fn, args) ->
       List.fold_left atom_vars (atom_vars acc fn) args
+  | ScalarApp (fn, _, args) ->
+      List.fold_left (scalar_arg_vars ~include_raw) (Ident.Set.add fn acc) args
   | Builtin (_, _, a) -> atom_vars acc a
   | StoreModuleSlot (_, a) -> atom_vars acc a
   | Recur (self, args) ->
@@ -216,6 +223,8 @@ let cexpr_vars ?(include_raw = true) free_aexpr acc ce =
   | BigarrayAccess (_, args) | Ccall (_, args) | NativeCcall (_, args)
   | DirectApp (_, args) | KeepAlive args ->
       List.fold_left atom_vars acc args
+  | DirectScalarApp (_, _, _, args) ->
+      List.fold_left (scalar_arg_vars ~include_raw) acc args
   | GetGlobal _ | ImportDependency _ | PollFinalizers -> acc
   | Assign (id, a) | AssignImm (id, a) -> Ident.Set.add id (atom_vars acc a)
   | ReadScalarSlot (_, slot) -> Ident.Set.add slot acc

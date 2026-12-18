@@ -64,12 +64,14 @@ type tail_entry
 val with_fn_state :
   ?group_entries:tail_entry Ident.Map.t ->
   ?tagged_entries:(int * (int64 * tail_entry) list) ->
+  ?return_ty:ty ->
   t -> self:Ident.t option -> entry_label:string ->
   in_init:bool -> incoming_arity:int -> (unit -> 'a) -> 'a
 
 val self : t -> Ident.t option
 val group_entry : t -> Ident.t -> tail_entry option
 val in_initializer : t -> bool
+val return_ty : t -> ty
 val poll_tick : t -> Qbe_il.t option
 val set_poll_tick : t -> Qbe_il.t option -> unit
 

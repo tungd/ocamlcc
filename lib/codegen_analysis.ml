@@ -55,7 +55,7 @@ let collect_globals self_sym (e : Anf.aexpr) : string list =
   let scan_cexpr (ce : Anf.cexpr) =
     match ce with
     | GetGlobal name | ImportDependency name -> add name
-    | DirectApp (target, _) -> add target.unit_name
+    | DirectApp (target, _) | DirectScalarApp (target, _, _, _) -> add target.unit_name
     | Ccall (("ocamlcc_effect_perform" | "ocamlcc_effect_runstack"
              | "ocamlcc_effect_resume" | "ocamlcc_effect_reperform"), _) ->
         (* Primitive calls can mention no module global. Initialize the

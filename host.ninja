@@ -512,7 +512,7 @@ build $host/test/linker_test_unit.cmx | $host/test/linker_test_unit.o $host/test
 build $host/test/local_refs_test_unit.ml: host_test_wrap test/local_refs_test.ml | tools/gen-host-test-wrapper.py
 build $host/test/local_refs_test_unit.cmx | $host/test/local_refs_test_unit.o $host/test/local_refs_test_unit.cmi: host_test_compile $host/test/local_refs_test_unit.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
 build $host/test/local_scalars_test_unit.ml: host_test_wrap test/local_scalars_test.ml | tools/gen-host-test-wrapper.py
-build $host/test/local_scalars_test_unit.cmx | $host/test/local_scalars_test_unit.o $host/test/local_scalars_test_unit.cmi: host_test_compile $host/test/local_scalars_test_unit.ml | $host/lib/lambda_loop_loads.cmi $host/lib/lambda_loop_loads.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx
+build $host/test/local_scalars_test_unit.cmx | $host/test/local_scalars_test_unit.o $host/test/local_scalars_test_unit.cmi: host_test_compile $host/test/local_scalars_test_unit.ml | $host/lib/export_summary.cmi $host/lib/export_summary.cmx $host/lib/lambda_loop_loads.cmi $host/lib/lambda_loop_loads.cmx $host/lib/pipeline.cmi $host/lib/pipeline.cmx $host/lib/sys_util.cmi $host/lib/sys_util.cmx
 build $host/test/mutrec_closure_tail_test_unit.ml: host_test_wrap test/mutrec_closure_tail_test.ml | tools/gen-host-test-wrapper.py
 build $host/test/mutrec_closure_tail_test_unit.cmx | $host/test/mutrec_closure_tail_test_unit.o $host/test/mutrec_closure_tail_test_unit.cmi: host_test_compile $host/test/mutrec_closure_tail_test_unit.ml | $host/lib/pipeline.cmi $host/lib/pipeline.cmx
 build $host/test/native_ffi_test_unit.ml: host_test_wrap test/native_ffi_test.ml | tools/gen-host-test-wrapper.py

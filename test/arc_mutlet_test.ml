@@ -173,6 +173,14 @@ let rec count_release_mut id (e : Anf.aexpr) : int =
     | Anf.DirectApp (_, args)
     | Anf.Recur (_, args) | Anf.KeepAlive args ->
         List.fold_left count_atom acc args
+    | Anf.ScalarApp (fn, _, args) ->
+        List.fold_left (fun acc -> function
+          | Anf.Boxed_arg a | Anf.Scalar_arg (_, Anf.Boxed_scalar a) -> count_atom acc a
+          | Anf.Scalar_arg (_, Anf.Raw_scalar _) -> acc) (count_atom acc (Anf.Var fn)) args
+    | Anf.DirectScalarApp (_, _, _, args) ->
+        List.fold_left (fun acc -> function
+          | Anf.Boxed_arg a | Anf.Scalar_arg (_, Anf.Boxed_scalar a) -> count_atom acc a
+          | Anf.Scalar_arg (_, Anf.Raw_scalar _) -> acc) acc args
     | Anf.IntegerOfInt _ | Anf.IntOfInteger _ | Anf.IntegerConvert _ -> acc
     | Anf.SetFloatField _ | Anf.SetBoxedFloatField _
     | Anf.FloatArrayGet _ | Anf.FloatArraySet _ | Anf.FloatSign _ | Anf.FloatCompare _

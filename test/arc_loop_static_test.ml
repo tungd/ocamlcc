@@ -61,7 +61,7 @@ let () =
   let m_id = Ident.create_persistent "M" in
   let prog1 = Arc_pass.run { Anf.module_ident = m_id; code = tail_while;
                            value_kinds = Ident.Map.empty; inline_bodies = Ident.Map.empty;
-                           inline_initializers = []; locs = Ident.Map.empty } in
+                           inline_initializers = []; scalar_workers = Ident.Map.empty; locs = Ident.Map.empty } in
   let rm_while = count_release_mut prog1.code in
 
   (* 2. Tail-position For with owning MutLet must emit ReleaseMut on normal exit. *)
@@ -73,7 +73,7 @@ let () =
   in
   let prog2 = Arc_pass.run { Anf.module_ident = m_id; code = tail_for;
                            value_kinds = Ident.Map.empty; inline_bodies = Ident.Map.empty;
-                           inline_initializers = []; locs = Ident.Map.empty } in
+                           inline_initializers = []; scalar_workers = Ident.Map.empty; locs = Ident.Map.empty } in
   let rm_for = count_release_mut prog2.code in
 
   (* 3. StaticRaise inside While inside StaticCatch must drop dead frame_borrowed x. *)
@@ -92,7 +92,7 @@ let () =
   let prog3 =
     Arc_pass.run { Anf.module_ident = m_id; code = static_raise_in_while;
                    value_kinds = Ident.Map.empty; inline_bodies = Ident.Map.empty;
-                   inline_initializers = []; locs = Ident.Map.empty }
+                   inline_initializers = []; scalar_workers = Ident.Map.empty; locs = Ident.Map.empty }
   in
   let rel_x = count_release_of x prog3.code in
   Printf.printf "rm_while=%d rm_for=%d rel_x=%d\n" rm_while rm_for rel_x

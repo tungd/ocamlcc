@@ -138,11 +138,17 @@ let compile_function compile_aexpr b id (lf : Anf.lfunction) ~has_closure
     @ env
   in
   let clos_param = fresh_name b "clos" in
+  let param_ty pid =
+    match List.assoc_opt pid lf.scalar_params with
+    | None -> Long
+    | Some rep -> Codegen_scalar.scalar_type rep
+  in
+  let retty = Option.fold ~none:Long ~some:Codegen_scalar.scalar_type lf.return_scalar in
   let loop_binders =
     List.map (fun (pid, _) ->
       let ty =
         match List.assoc_opt pid lf.loop_scalars with
-        | None -> Long
+        | None -> param_ty pid
         | Some (rep, _) -> Codegen_scalar.scalar_type rep
       in
       ty, fresh_name b "loop") lf.params
@@ -155,9 +161,9 @@ let compile_function compile_aexpr b id (lf : Anf.lfunction) ~has_closure
   in
   let tagged_entries = Option.map (fun (index, cases) ->
     index, List.map (fun (tag, entry, _) -> tag, entry) cases) dispatch in
-  let ps = List.map (fun (_, n) -> (Long, n)) param_binders in
+  let ps = List.map (fun (pid, n) -> (param_ty pid, n)) param_binders in
   let params = if has_closure then (Long, clos_param) :: ps else ps in
-  with_fn_state ?tagged_entries b ~self:(Some id) ~entry_label:"loop"
+  with_fn_state ?tagged_entries ~return_ty:retty b ~self:(Some id) ~entry_label:"loop"
     ~in_init:false ~incoming_arity:(List.length params) (fun () ->
       with_shadowed_vars b shadowed_ids (fun () ->
           if has_closure then bind_closure b id lf.closure_owner env clos_param;
@@ -212,7 +218,7 @@ let compile_function compile_aexpr b id (lf : Anf.lfunction) ~has_closure
           let func =
             { name = g;
               export = not has_closure && not lf.private_entry;
-              retty = Some Long;
+              retty = Some retty;
               params;
               blocks = finish_blocks b }
           in
