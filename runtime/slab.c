@@ -1,13 +1,21 @@
 /* Slab pages, per-arena/class locks, and size-class-scaled thread magazines. */
 #include "arc_internal.h"
 
+#ifdef OCAMLCC_FREESTANDING
+#define SLAB_MAX_EMPTY_PER_CLASS 2u
+#else
+#define SLAB_MAX_EMPTY_PER_CLASS 8u
+#endif
+
 typedef struct __attribute__((aligned(64))) SlabClass {
 #ifndef OCAMLCC_FREESTANDING
     ArcSpinLock lock;
 #endif
     SlabPage   *partial;
     SlabPage   *full;
+    SlabPage   *empty;
     uint32_t    slab_count;
+    uint32_t    empty_count;
 } SlabClass;
 
 static SlabClass g_classes[SLAB_ARENAS][NUM_SIZE_CLASSES];
@@ -78,6 +86,19 @@ static inline ArcHeader *slab_take_slot(SlabPage *s, uint32_t step)
 }
 
 
+static inline void slab_reset_page(SlabPage *s, uint32_t arena, int cls)
+{
+    s->prev = NULL;
+    s->next = NULL;
+    s->free_list = NULL;
+    s->cls = (uint32_t)cls;
+    s->used_slots = 0u;
+    s->bump_off = (uint32_t)sizeof(SlabPage);
+    s->is_full = 0u;
+    s->arena = arena;
+    s->_pad = 0u;
+}
+
 static ArcHeader *slab_alloc_shared(uint32_t arena, int cls,
                                     ArcHeader **extra, uint32_t *count)
 {
@@ -86,19 +107,21 @@ static ArcHeader *slab_alloc_shared(uint32_t arena, int cls,
     uint32_t mag_cap = k_class_mag_cap[cls];
     slab_lock(sc);
     while (sc->partial == NULL) {
+        if (sc->empty != NULL) {
+            SlabPage *reused = sc->empty;
+            slab_list_remove(&sc->empty, reused);
+            sc->empty_count--;
+            slab_reset_page(reused, arena, cls);
+            slab_list_push(&sc->partial, reused);
+            sc->slab_count++;
+            account_objects(&g_active_slabs, 1);
+            break;
+        }
         slab_unlock(sc);
         SlabPage *fresh = pal_page_alloc_aligned(SLAB_SIZE, SLAB_SIZE);
         if (fresh == NULL)
             pal_abort();
-        fresh->prev = NULL;
-        fresh->next = NULL;
-        fresh->free_list = NULL;
-        fresh->cls = (uint32_t)cls;
-        fresh->used_slots = 0u;
-        fresh->bump_off = (uint32_t)sizeof(SlabPage);
-        fresh->is_full = 0u;
-        fresh->arena = arena;
-        fresh->_pad = 0u;
+        slab_reset_page(fresh, arena, cls);
         slab_lock(sc);
         if (sc->partial == NULL) {
             slab_list_push(&sc->partial, fresh);
@@ -143,6 +166,11 @@ static SlabPage *slab_return_slot_locked(SlabClass *sc, ArcHeader *hdr)
             slab_list_remove(&sc->partial, s);
         sc->slab_count--;
         account_objects(&g_active_slabs, -1);
+        if (sc->empty_count < SLAB_MAX_EMPTY_PER_CLASS) {
+            slab_list_push(&sc->empty, s);
+            sc->empty_count++;
+            return NULL;
+        }
         return s;
     }
     if (s->is_full) {
@@ -316,7 +344,7 @@ static SlabThreadCache *slab_cache_init(void)
 static inline SlabThreadCache *slab_thread_cache(void)
 {
     SlabThreadCache *cache = tls_slab_cache;
-    if (cache == NULL)
+    if (__builtin_expect(cache == NULL, 0))
         cache = slab_cache_init();
     return cache;
 }
@@ -336,6 +364,28 @@ void slab_drain_local_magazines(void)
     SlabMagazine *magazines = slab_local_magazines();
     if (magazines != NULL)
         slab_drain_magazines(magazines);
+}
+
+void slab_trim_empty_slabs(void)
+{
+    for (uint32_t arena = 0; arena < SLAB_ARENAS; arena++) {
+        for (int cls = 0; cls < NUM_SIZE_CLASSES; cls++) {
+            SlabClass *sc = &g_classes[arena][cls];
+            SlabPage *retired = NULL;
+            slab_lock(sc);
+            if (sc->empty != NULL) {
+                retired = sc->empty;
+                sc->empty = NULL;
+                sc->empty_count = 0u;
+            }
+            slab_unlock(sc);
+            while (retired != NULL) {
+                SlabPage *next = retired->next;
+                pal_page_free(retired, SLAB_SIZE);
+                retired = next;
+            }
+        }
+    }
 }
 
 int64_t slab_local_magazine_slots(void)

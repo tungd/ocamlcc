@@ -569,5 +569,6 @@ int64_t ocamlcc_arc_collect(int64_t unit)
     (void)unit;
     int64_t reclaimed = collect_cycles(0);
     slab_drain_local_magazines();
+    slab_trim_empty_slabs();
     return tag_int(reclaimed < 0 ? 0 : reclaimed);
 }

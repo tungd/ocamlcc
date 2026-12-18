@@ -701,13 +701,16 @@ void *arc_alloc_reuse(void *reuse_tok, uint16_t tag, uint16_t scan_fields, uint3
         return arc_alloc(tag, scan_fields, byte_size);
 
     ArcHeader *hdr = (ArcHeader *)reuse_tok;
+    SlabThreadCache *cache = arc_tls_cache();
     if (reuse_fits(hdr, byte_size)) {
-        init_live_header(hdr, tag, raw_scan_fields(tag, scan_fields, byte_size), byte_size);
-        account_reuse_hit();
+        init_live_header_with_cache(cache, hdr, tag,
+                                    raw_scan_fields(tag, scan_fields, byte_size),
+                                    byte_size);
+        account_reuse_hit_with_cache(cache);
         return hdr + 1;
     }
 
-    slab_free(hdr);
+    slab_free_with_cache(cache, hdr);
     return arc_alloc(tag, scan_fields, byte_size);
 }
 
@@ -1100,6 +1103,7 @@ int64_t caml_gc_full_major(int64_t ignored)
 {
     int64_t result = caml_gc_major(ignored);
     slab_drain_local_magazines();
+    slab_trim_empty_slabs();
     return result;
 }
 

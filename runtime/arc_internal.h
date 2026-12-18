@@ -108,6 +108,7 @@ extern ARC_PRIVATE _Atomic int64_t g_reuse_hits;
 extern ARC_PRIVATE _Atomic int64_t g_active_slabs;
 ARC_PRIVATE int64_t slab_local_magazine_slots(void);
 ARC_PRIVATE void slab_drain_local_magazines(void);
+ARC_PRIVATE void slab_trim_empty_slabs(void);
 ARC_PRIVATE int64_t cc_root_count(void);
 extern ARC_PRIVATE _Atomic uint64_t g_alloc_words;
 
@@ -324,9 +325,9 @@ static inline int is_cycle_candidate_obj(const ArcHeader *hdr)
 
 
 ARC_PRIVATE void *alloc_object(uint16_t tag, uint16_t scan_fields, uint32_t byte_size);
-#define SLAB_MAGAZINE_MAX_CAPACITY 256u
+#define SLAB_MAGAZINE_MAX_CAPACITY 512u
 static const uint32_t k_class_mag_cap[NUM_SIZE_CLASSES] = {
-    256u, 256u, 128u, 128u, 64u, 64u, 32u, 32u, 32u, 32u, 16u, 16u
+    512u, 512u, 256u, 256u, 128u, 128u, 64u, 64u, 32u, 32u, 16u, 16u
 };
 
 typedef struct FreeSlot {
@@ -538,12 +539,12 @@ static inline void account_words(uint64_t words)
     account_words_with_cache(arc_tls_cache(), words);
 }
 
-static inline void account_reuse_hit(void)
+static inline void account_reuse_hit_with_cache(SlabThreadCache *cache)
 {
 #ifdef OCAMLCC_FREESTANDING
+    (void)cache;
     account_objects(&g_reuse_hits, 1);
 #else
-    SlabThreadCache *cache = tls_slab_cache;
     if (cache != NULL) {
         int64_t hits = atomic_load_explicit(&cache->reuse_hits, memory_order_relaxed);
         atomic_store_explicit(&cache->reuse_hits, hits + 1, memory_order_relaxed);
@@ -551,6 +552,11 @@ static inline void account_reuse_hit(void)
         atomic_fetch_add_explicit(&g_reuse_hits, 1, memory_order_relaxed);
     }
 #endif
+}
+
+static inline void account_reuse_hit(void)
+{
+    account_reuse_hit_with_cache(arc_tls_cache());
 }
 
 static inline void account_dead_with_cache(SlabThreadCache *cache, const ArcHeader *hdr)

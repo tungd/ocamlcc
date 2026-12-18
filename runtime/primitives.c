@@ -228,7 +228,7 @@ static void raise_failure_cstr(const char *msg, size_t len)
 
 int64_t ocamlcc_alloc_float(double d)
 {
-    double *p = (double *)arc_alloc((uint16_t)ARC_TAG_FLOAT, 0u, 8u);
+    double *p = (double *)alloc_object((uint16_t)ARC_TAG_FLOAT, 0u, 8u);
     *p = d;
     return (int64_t)(uintptr_t)p;
 }
