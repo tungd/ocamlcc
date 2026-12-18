@@ -461,3 +461,23 @@ Sequential benchmarks on the same Apple M4 Pro host comparing pre-optimization `
 | `domainslib_spectralnorm` (`n=2000`) | 8 | 0.045 s / 0.231 s (4.11×) | **0.048 s / 0.245 s (4.23×)** | 0.062 s / 0.424 s (5.11×) |
 
   Empty-slab caching and larger small-class magazines eliminated the 4–8 domain kernel `mmap`/`munmap` contention plateau on `raw_domain_binarytrees`: 8-domain wall time improved **2.73×** (`0.153 s` → `0.056 s`, scaling `2.05×` → `4.93×`) and multi-core CPU inflation dropped from `+89.7%` (`0.592 s` vs `0.312 s`) down to `+10.0%` (`0.298 s` vs `0.271 s`).
+
+### 2026-12-18 poll coalescing, base-case poll sinking, and pure-tail exn elision
+
+Two additional commits reduced per-call finalizer/signal poll and post-call exception-check overhead (`_ocamlcc_Binarytrees5.check_borrowed` fast path shrank from ~19 overhead insns on entry and both recursive calls to 0 poll/exn overhead on `Empty` leaves and a single 5-insn `ocamlcc_poll_pending` entry check plus 1 `Finalizer_raise` check per `Node`):
+
+1. **Coalesced poll flag (`4781375`)**: merged `ocamlcc_finalizer_count` and `ocamlcc_pending_signals` into a single lock-free `_Atomic uint64_t ocamlcc_poll_pending` (`OCAMLCC_POLL_SIGNAL_BIT = 1ull`, `OCAMLCC_POLL_FINALIZER_STEP = 2ull`) across `runtime/arc.c`, `runtime/arc_internal.h`, `runtime/signals.inc`, and `Codegen_expr.emit_finalizer_poll`.
+2. **Base-case poll sinking, bounded-local scalar ops, and pure-tail exn elision (`e389b49`)**: widened `Anf_ir.is_local_operation` (`is_bounded_local`) for pure non-div scalar/float ops (`Float*`, `ScalarValue`, non-div `IntegerBinop`, `IntegerCompare`/`Neg`/`Shift`/`Convert`, `Bswap16`); updated `Anf_scalar.with_entry_poll` (`sink`/`place`) to push non-periodic polls past pure immediate prefixes and sole non-bounded `If`/`Switch` arms so base-case leaves (`Empty`, `[]`) execute zero poll instructions; and updated `Arc_pass.emit_shadowed_call` (`Exn_frame.in_function`) to elide trailing `Finalizer_raise` `CheckExn` guards when the remaining tail is pure non-faulting immediate/scalar work (`on_err = Unwind`, `try_depth = 0`) because the caller already checks `ocamlcc_automatic_finalizer_raised` upon return.
+
+Sequential benchmarks after `e389b49` ([`runtime-samples-broad-poll.csv`](runtime-samples-broad-poll.csv) `--pairs 5`, `loadavg_1m` `5.30–8.45`; [`parallel-scaling-poll.csv`](parallel-scaling-poll.csv) `loadavg_1m` `5.06–5.42`):
+
+| Workload | Stock wall / CPU (`e389b49` run) | Post-poll `occ` (`e389b49`) | Overhead vs stock |
+| --- | ---: | ---: | ---: |
+| `binarytrees` (`depth=18`) | 0.321 s / 0.317 s | **0.599 s / 0.593 s** | **+86.30% / +86.91%** |
+| `map` (`IntMap` ops) | 0.162 s / 0.159 s | **0.583 s / 0.576 s** | +260.14% / +261.72% |
+| `jsont` (`sample.json` × 80) | 0.272 s / 0.269 s | **0.629 s / 0.623 s** | +130.92% / +131.55% |
+| `cmarkit` (CommonMark × 250) | 0.246 s / 0.239 s | **0.698 s / 0.691 s** | +183.65% / +189.43% |
+| `lexifi_g2pp` | 2.354 s / 2.323 s | **8.420 s / 8.300 s** | +257.72% / +257.25% |
+
+- **`binarytrees` (`depth=18`)** dropped from `0.682 s / 0.648 s (+105.34% / +97.81%)` at `adf5e6d` to **`0.599 s / 0.593 s (+86.30% / +86.91%)`** (cumulative `-19.4%` CPU from the `30eb24f` `0.736 s` baseline), and `map` CPU dropped from `0.681 s` to **`0.576 s`**, `jsont` from `0.699 s` to **`0.623 s`**.
+- **Parallel scaling (`parallel-scaling-poll.csv`)** stayed fast: `raw_domain_binarytrees` (`depth=17`) ran `0.262 s / 0.260 s` (1d) → **`0.060 s / 0.310 s` (`4.36×`)** at 8d (vs stock `0.115 s` → `0.032 s`, `3.60×`); `domainslib_spectralnorm` (`n=2000`) scaled `1d 0.191 s` → **`8d 0.046 s` (`4.12×`, `0.238 s` CPU vs stock `0.070 s`, `0.464 s` CPU)**.
