@@ -769,12 +769,14 @@ value arc_unix_mktime(value timestamp)
         .tm_mday = number(fields[3]),
         .tm_mon = number(fields[4]),
         .tm_year = number(fields[5]),
+        .tm_wday = -1,
         .tm_isdst = -1,
     };
     errno = 0;
     time_t seconds = mktime(&calendar);
-    if (seconds == (time_t)-1 && errno != 0)
-        return boxed(1, integer(errno));
+    /* -1 is also a valid timestamp; only success fills in tm_wday. */
+    if (seconds == (time_t)-1 && calendar.tm_wday == -1)
+        return boxed(1, integer(errno != 0 ? errno : EOVERFLOW));
     return boxed(0, pair(0, ocamlcc_alloc_float((double)seconds), calendar_value(&calendar)));
 }
 
