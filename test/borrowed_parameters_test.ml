@@ -337,7 +337,8 @@ let () =
       if i >= 0 && i < length r.data then get r.data i else -1
     let[@inline never] handled a i =
       try get a i with _ -> -1
-    let handled_call a i = handled a i + 1
+    let handled_call a i = (handled a i, i)
+    let handled_tail a i = handled a i + 1
     let[@inline never] rethrow a i =
       try get a i with e -> raise e
     let rethrow_call a i = rethrow a i + 1
@@ -347,6 +348,7 @@ let () =
   require (function_body il "other_array") "@bnd_oob";
   require (function_body il "reload") "@bnd_oob";
   require (function_body il "handled_call") "$ocamlcc_automatic_finalizer_raised";
+  forbid (function_body il "handled_tail") "$ocamlcc_automatic_finalizer_raised";
   forbid (function_body il "rethrow_call") "$ocamlcc_automatic_finalizer_raised";
   require (function_body il "rethrow_call") "call extern $ocamlcc_get_exn("
 
@@ -386,4 +388,11 @@ let () =
   forbid check_borrowed "arc_retain";
   forbid check_borrowed "atincw ";
   forbid check_borrowed "arc_release";
-  forbid check_borrowed "atdecw "
+  forbid check_borrowed "atdecw ";
+  let rec count_sub sub pos acc =
+    match Str.search_forward (Str.regexp_string sub) check_borrowed pos with
+    | idx -> count_sub sub (idx + 1) (acc + 1)
+    | exception Not_found -> acc
+  in
+  if count_sub "loadw extern $ocamlcc_automatic_finalizer_raised" 0 0 > 1 then
+    failwith "expected pure-tail Finalizer_raise elision in check_borrowed"

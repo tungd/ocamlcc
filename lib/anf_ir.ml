@@ -64,24 +64,36 @@ let function_bindings expr =
   in
   collect [] expr
 
+let integer_literal kind = function
+  | Boxed_scalar (Int32 n) when kind = Lambda.Pint32 -> Some (Int64.of_int32 n)
+  | Boxed_scalar (Int64 n) when kind = Lambda.Pint64 -> Some n
+  | Boxed_scalar (Nativeint n) when kind = Lambda.Pnativeint -> Some (Int64.of_nativeint n)
+  | _ -> None
+
 (* Calls and allocations on the success path need the usual poll.
    Checked scalar byte accesses only allocate when they leave via a bounds
    exception. Their error continuations are still marked as raising. *)
 let is_local_operation = function
   | Binop ((Div | Mod), _, Int n) -> n <> 0
-  | Atom _ | Field _ | SetField _ | StoreModuleSlot _ | IntSelect _ | Assign _ | AssignImm _
+  | Atom _ | Field _ | FloatField _ | SetField _ | SetFloatField _
+  | StoreModuleSlot _ | IntSelect _ | Assign _ | AssignImm _
   | ImportDependency _
   | ReadScalarSlot _ | AssignScalar _
   | IntegerOfInt _ | IntOfInteger (_, Raw_scalar _)
-  | ScalarValue (Integer_scalar _, Raw_scalar _)
+  | ScalarValue ((Double_scalar | Integer_scalar _), Raw_scalar _)
+  | ScalarValue (_, Boxed_scalar _)
   | BytesGetN (_, Raw_word _, _, _)
   | BytesSetN (_, _, _, (Int32 (Raw_scalar _) | Int64 (Raw_scalar _)))
   | Binop ((Add | Sub | Mul | And | Or | Xor | Lsl | Lsr | Asr
-           | Cmp _ | Compare_ints | Isout), _, _)
+           | Cmp _ | Compare_ints | Isout | Compare_floats), _, _)
   | Unop ((Neg | Not | Offset _ | Isint | String_length | Array_length), _)
+  | FloatBinop _ | FloatSign _ | FloatCompare _ | FloatOfInt _ | IntOfFloat _ | FloatMath _
+  | IntegerBinop (_, (Add_int | Sub_int | Mul_int | And_int | Or_int | Xor_int), _, _)
+  | IntegerCompare _ | IntegerNeg _ | IntegerShift _ | IntegerConvert _ | Bswap16 _
   | StringGet (false, _, _)
   | BytesSet (false, _, _, _) | ArraySet (false, _, _, _, _)
-  | ArrayGet (false, (Int_array | Addr_array), _, _) -> true
+  | ArrayGet (false, (Int_array | Addr_array), _, _)
+  | FloatArrayGet (false, _, _) | FloatArraySet (false, _, _, _) -> true
   | DirectApp (target, _) -> Option.is_some target.inline_leaf
   (* Generic reads can box a flat-float element. *)
   | _ -> false

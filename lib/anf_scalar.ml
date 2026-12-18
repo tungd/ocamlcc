@@ -287,8 +287,59 @@ let scalarize_loop specialize (rb : rec_binding) =
       | exception Boxed_use -> None
 
 let with_entry_poll lf =
-  if is_bounded_local lf.body then lf
-  else { lf with body = Let (Ident.create_local "poll", PollFinalizers, lf.body) }
+  let bounded expr = is_bounded_local expr in
+  if bounded lf.body then lf
+  else if lf.periodic_poll || lf.loop_scalars <> [] then
+    { lf with body = Let (Ident.create_local "poll", PollFinalizers, lf.body) }
+  else
+    let is_imm_local = function
+      | Atom (Var _ | Int _ | Char _ | Unit)
+      | Field (_, Immediate_field, _)
+      | Binop ((Add | Sub | Mul | And | Or | Xor | Lsl | Lsr | Asr | Cmp _ | Compare_ints | Isout), _, _)
+      | Unop ((Neg | Not | Offset _ | Isint | String_length | Array_length), _)
+      | IntSelect _
+      | FloatField _ | FloatBinop _ | FloatSign _ | FloatCompare _ | FloatOfInt _ | IntOfFloat _
+      | IntegerOfInt _ | IntOfInteger _ | IntegerConvert _ | IntegerNeg _ | IntegerShift _ | IntegerCompare _
+      | IntegerBinop (_, (Add_int | Sub_int | Mul_int | And_int | Or_int | Xor_int), _, _)
+      | ScalarValue _ | Bswap16 _
+      | StringGet (false, _, _) | ArrayGet (false, Int_array, _, _) | BytesGetN (false, _, _, _) -> true
+      | Binop ((Div | Mod), _, Int n) -> n <> 0
+      | _ -> false
+    in
+    let rec sink expr =
+      match expr with
+      | Let (id, ce, body) when is_imm_local ce ->
+          Option.map (fun body -> Let (id, ce, body)) (sink body)
+      | If (cond, yes, no) -> (
+          match bounded yes, bounded no with
+          | true, false -> Some (If (cond, yes, place no))
+          | false, true -> Some (If (cond, place yes, no))
+          | _ -> None)
+      | Switch (scrut, sw) ->
+          let count_arm acc (_, arm) = if bounded arm then acc else acc + 1 in
+          let non_bounded =
+            List.fold_left count_arm
+              (List.fold_left count_arm
+                 (match sw.fail with Some f when not (bounded f) -> 1 | _ -> 0)
+                 sw.consts)
+              sw.blocks
+          in
+          if non_bounded = 1 then
+            let place_arm ((k, arm) as pair) = if bounded arm then pair else k, place arm in
+            Some (Switch (scrut, {
+              sw with
+              consts = List.map place_arm sw.consts;
+              blocks = List.map place_arm sw.blocks;
+              fail = Option.map (fun arm -> if bounded arm then arm else place arm) sw.fail;
+            }))
+          else None
+      | _ -> None
+    and place expr =
+      match sink expr with
+      | Some sunk -> sunk
+      | None -> Let (Ident.create_local "poll", PollFinalizers, expr)
+    in
+    { lf with body = place lf.body }
 
 let rec specialize_scalar_bindings = function
   | Let _ as expr -> specialize_let_chain [] expr

@@ -69,11 +69,15 @@ module Exn_frame = struct
     try_depth : int;
     (* [Halt] at a join or loop exit still needs checks for its continuation. *)
     in_tail : bool;
+    in_function : bool;
   }
 
   let root =
     { handlers = Labels.empty; try_owned = Ident.Set.empty;
-      try_muts = Ident.Set.empty; try_depth = 0; in_tail = true }
+      try_muts = Ident.Set.empty; try_depth = 0; in_tail = true;
+      in_function = false }
+
+  let function_root = { root with in_function = true }
 
   let handler label frame = Labels.find_opt label frame.handlers
 
@@ -299,6 +303,37 @@ let unwind_cleanup (env : state) (live_vars : Ident.Set.t)
   let drop_muts = Ident.Set.diff live_muts env.exn.try_muts in
   emit_plain_drops env drop_vars (emit_mut_releases drop_muts Anf.Unwind)
 
+let is_imm_atom_lit = function
+  | Anf.Var _ | Int _ | Char _ | Unit -> true
+  | _ -> false
+
+let is_pure_nonfaulting_ce = function
+  | Anf.Atom a -> is_imm_atom_lit a
+  | Binop ((Add | Sub | Mul | And | Or | Xor | Lsl | Lsr | Asr
+           | Cmp _ | Compare_ints | Isout), a, b)
+  | IntSelect (_, a, b) -> is_imm_atom_lit a && is_imm_atom_lit b
+  | Unop ((Neg | Not | Offset _ | Isint), a)
+  | FloatOfInt a
+  | IntegerOfInt (_, a) -> is_imm_atom_lit a
+  | FloatBinop (_, Raw_scalar _, Raw_scalar _)
+  | FloatSign (_, Raw_scalar _)
+  | FloatCompare (_, Raw_scalar _, Raw_scalar _)
+  | IntOfFloat (Raw_scalar _)
+  | IntOfInteger (_, Raw_scalar _)
+  | IntegerNeg (_, Raw_scalar _)
+  | IntegerConvert (_, _, Raw_scalar _)
+  | IntegerBinop (_, (Add_int | Sub_int | Mul_int | And_int | Or_int | Xor_int),
+                  Raw_scalar _, Raw_scalar _)
+  | IntegerCompare (_, _, Raw_scalar _, Raw_scalar _) -> true
+  | IntegerShift (_, _, Raw_scalar _, a) -> is_imm_atom_lit a
+  | _ -> false
+
+let rec is_pure_nonfaulting_tail = function
+  | Anf.Halt a -> is_imm_atom_lit a
+  | HaltScalar _ -> true
+  | Let (_, ce, next) -> is_pure_nonfaulting_ce ce && is_pure_nonfaulting_tail next
+  | _ -> false
+
 let emit_shadowed_call (env : state) ~(ce : Anf.cexpr) ~(ce_may_raise : bool)
     ~(is_pure_tail : bool) ~(rem_after_before : Ident.Set.t)
     ~(body_cont : Anf.aexpr) (make_let : Anf.aexpr -> Anf.aexpr) : Anf.aexpr =
@@ -320,8 +355,13 @@ let emit_shadowed_call (env : state) ~(ce : Anf.cexpr) ~(ce_may_raise : bool)
   in
   let after_ce =
     if ce_may_raise && not is_pure_tail then
+      let exn_kind = exception_check env ce in
       let on_err = unwind_cleanup env rem_after_before env.scope.muts in
-      Anf.CheckExn (exception_check env ce, wrap_pop on_err, wrap_pop body_cont)
+      if exn_kind = Anf.Finalizer_raise && env.exn.in_function && env.exn.in_tail
+         && env.exn.try_depth = 0 && not can_suspend && on_err = Anf.Unwind
+         && is_pure_nonfaulting_tail body_cont
+      then body_cont
+      else Anf.CheckExn (exn_kind, wrap_pop on_err, wrap_pop body_cont)
     else wrap_pop body_cont
   in
   let inner = make_let after_ce in
@@ -787,7 +827,7 @@ and transform_fun (env : state) ~self_id ~has_closure
     { Scope.empty with owned; borrowed; view_owners;
       imm = Ident.Set.union (Ident.Set.diff env.scope.imm params) (imm_params_of lf) }
   in
-  let fn_env = { env with scope; exn = Exn_frame.root } in
+  let fn_env = { env with scope; exn = Exn_frame.function_root } in
   let live_body = live_with_handlers fn_env lf.body in
   let dead = Ident.Set.diff owned live_body in
   let body =

@@ -8,6 +8,7 @@ let il =
       external ( - ) : int -> int -> int = "%subint"
       external ( = ) : int -> int -> bool = "%equal"
       external ( < ) : int -> int -> bool = "%lessthan"
+      external ( <. ) : float -> float -> bool = "%lessthan"
       external ( && ) : bool -> bool -> bool = "%sequand"
       external ( || ) : bool -> bool -> bool = "%sequor"
       external side_effect : int -> unit = "test_unknown_primitive"
@@ -42,6 +43,11 @@ let il =
       let rec recurse_with_call n =
         if n = 0 then () else (side_effect n; recurse_with_call (n - 1))
       let ascii c stop = if c < stop && c < 127 && (c = 9 || 31 < c) then c else 0
+      let float_cmp (x : float) (y : float) = x <. y
+      type tree = Empty | Node of tree * tree
+      let rec check_tree = function
+        | Empty -> 0
+        | Node (l, r) -> 1 + check_tree l + check_tree r
       let loop n = for i = 0 to n do () done
       let indexed (a : int array) n =
         for i = 0 to n do
@@ -118,4 +124,21 @@ let () =
   check "dynamic_div" "ocamlcc_global_Division_by_zero" true;
   let guard = "loadw extern $ocamlcc_automatic_finalizer_raised" in
   check "after_allocate" guard true;
-  check "after_dynamic" guard false
+  check "after_dynamic" guard false;
+  check "float_cmp" poll false;
+  let tree_borrowed =
+    let find text start = Str.search_forward (Str.regexp_string text) il start in
+    let start = find "function l $ocamlcc_Finalizer_poll.check_tree_borrowed(" 0 in
+    let finish = find "\n}" start in
+    String.sub il start (finish - start)
+  in
+  let branch_pos =
+    try Str.search_forward (Str.regexp "jnz %") tree_borrowed 0
+    with Not_found -> failwith "check_tree_borrowed: missing Empty branch"
+  in
+  let poll_pos =
+    try Str.search_forward (Str.regexp_string "loadl extern $ocamlcc_poll_pending") tree_borrowed 0
+    with Not_found -> failwith "check_tree_borrowed: missing sunk poll"
+  in
+  if branch_pos >= poll_pos then
+    failwith "check_tree_borrowed: expected Empty check before sunk poll"

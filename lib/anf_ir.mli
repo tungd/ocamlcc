@@ -24,6 +24,7 @@ val function_free_vars : lfunction -> Ident.Set.t
 val parameter_free_vars : lfunction -> Ident.Set.t
 val reachable_functions : Ident.Set.t -> (Ident.t * lfunction) list -> Ident.Set.t
 val bound_parameters : lfunction -> Ident.t list
+val integer_literal : Lambda.boxed_integer -> scalar_operand -> int64 option
 val is_bounded_local : ?backedge:(Ident.t * int) -> aexpr -> bool
 
 val pure_defs : aexpr -> (Ident.t * lfunction) list
