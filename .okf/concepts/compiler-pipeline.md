@@ -5,8 +5,8 @@ description: The four-stage architecture — official OCaml frontend, middle-end
 tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
-  by: codex/1
-  at: 2026-12-10T08:53:12Z
+  by: fx/0.0.20
+  at: 2026-12-18
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -162,14 +162,17 @@ ANF lowers float and boxed-width integer arithmetic—as well as the 34 stdlib
 `FloatMath`—to typed unboxed scalar operations so transcendental loops call
 C `libm` directly with unboxed `double` values without boxing intermediates.
 A `BoxScalar` makes the result an owned OCaml value when needed.
-For pure exported float functions and non-escaping local float helpers/closures,
-`Anf_scalar` also specializes unboxed `Double`-ABI workers (`scalar_params`,
-`return_scalar`, `ScalarApp`, `DirectScalarApp`, plus optional
-`scalar=<symbol>:<params>:<ret>` export summary tokens) with matching `Double`
-unwind values (`Cast (Double, 0L)`) when exceptions unwind, while `Lambda_opt`
-simplifies single-exit `Lstaticcatch` bindings, flattens let-RHS before local
-inlining, and folds scalar/float constants and `x ** 2.` (`Codegen_ctx` interns
-float constants per 64-bit pattern).
+For eligible exported float functions and non-escaping local float helpers,
+`Anf_scalar` specializes `Double`-ABI workers (`scalar_params`,
+`return_scalar`, `ScalarApp`, `DirectScalarApp`, and optional
+`scalar=<symbol>:<params>:<ret>` export summary tokens). A worker returns an
+unboxed float only when its normal returns produce fresh, unpublished boxes
+or when all calls to a non-escaping local worker consume just the numeric
+value. Float parameters can still be unboxed when the result stays boxed.
+Double-returning workers use `Cast (Double, 0L)` on exception unwind.
+`Lambda_opt` simplifies single-exit `Lstaticcatch` bindings, flattens let-RHS
+before local inlining, and folds scalar/float constants and `x ** 2.`
+(`Codegen_ctx` interns float constants per 64-bit pattern).
 `Anf_ir.is_bounded_local` treats pure non-div scalar ops as local work, and
 `Anf_scalar.with_entry_poll` sinks non-periodic `PollFinalizers` checks past
 pure immediate prefixes and single non-bounded `If`/`Switch` arms so base-case

@@ -53,8 +53,12 @@ done
 for tgt in amd64_sysv amd64_apple; do
     "$qbe" -t "$tgt" "$tmp/atomic.ssa" > "$tmp/$tgt.s"
     grep -q 'lock addl \$1, (%' "$tmp/$tgt.s"
-    grep -q 'lock subl \$1, (%' "$tmp/$tgt.s"
     grep -q 'sete %' "$tmp/$tgt.s"
+    if ! sed -n -E '/^_?dec_dead:$/,/^\/\* end function dec_dead/p' "$tmp/$tgt.s" |
+         grep -q 'lock subl \$1, (%'; then
+        echo "$tgt: dead-result atdecw did not emit a locked decrement" >&2
+        exit 1
+    fi
 done
 
 "$qbe" -t rv64 "$tmp/atomic.ssa" > "$tmp/rv64.s"
