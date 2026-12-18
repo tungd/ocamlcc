@@ -37,6 +37,7 @@ let map_scalar_operands ~float_fields ~byte_stores map ce =
   | BytesSetN (safe, bytes, index, Int64 v) when byte_stores ->
       BytesSetN (safe, bytes, index, Int64 (integer Pint64 v))
   | FloatBinop (op, lhs, rhs) -> FloatBinop (op, float lhs, float rhs)
+  | FloatMath (sym, args) -> FloatMath (sym, List.map float args)
   | FloatCompare (op, lhs, rhs) -> FloatCompare (op, float lhs, float rhs)
   | FloatSign (op, v) -> FloatSign (op, float v)
   | IntOfFloat v -> IntOfFloat (float v)
@@ -317,7 +318,7 @@ and specialize_let_chain bindings = function
   | tail ->
       let tail = specialize_scalar_bindings tail in
       if List.exists (function
-        | _, Value (BoxScalar _ | AssignScalar _ | ScalarStore _ | FloatBinop _ | IntegerBinop _
+        | _, Value (BoxScalar _ | AssignScalar _ | ScalarStore _ | FloatBinop _ | FloatMath _ | IntegerBinop _
                    | BytesSetN (_, _, _, (Int32 _ | Int64 _))
                    | ScalarValue _ | IntegerCompare _ | IntOfInteger _
                    | FloatCompare _ | IntOfFloat _ | FloatArraySet _ | SetFloatField _ | SetBoxedFloatField _) -> true

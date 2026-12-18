@@ -170,6 +170,7 @@ let cexpr_vars ?(include_raw = true) free_aexpr acc ce =
   | ScalarStore (_, a, indices, v) ->
       scalar_operand_vars (List.fold_left atom_vars (atom_vars acc a) indices) v
   | FloatBinop (_, a, b) | FloatCompare (_, a, b) | IntegerBinop (_, _, a, b) | IntegerCompare (_, _, a, b) -> scalar_operand_vars (scalar_operand_vars acc a) b
+  | FloatMath (_, args) -> List.fold_left scalar_operand_vars acc args
   | Atom a -> atom_vars acc a
   | Binop (_, a, b) | IntSelect (_, a, b) | LoopPollDue (a, b) -> atom_vars (atom_vars acc a) b
   | Unop (_, a) -> atom_vars acc a

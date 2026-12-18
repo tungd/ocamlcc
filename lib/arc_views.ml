@@ -64,6 +64,7 @@ let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~is_owned ~stable id i
       when stable_receiver () ->
         through_call (Anf.free_vars next) flags args (fun args -> DirectApp (target, args))
     | FloatBinop (op, a, b) -> Some (FloatBinop (op, scalar a, scalar b))
+    | FloatMath (sym, args) -> Some (FloatMath (sym, List.map scalar args))
     | FloatCompare (op, a, b) -> Some (FloatCompare (op, scalar a, scalar b))
     | Field (i, kind, base) -> Some (Field (i, kind, substitute base))
     | FloatField (i, base) -> Some (FloatField (i, substitute base))
@@ -103,7 +104,7 @@ let fuse_field_read ~can_borrow ~borrowed_flags ~yielding ~is_owned ~stable id i
     match ce with
     | Atom _ | Field _ | FloatField _
     | Binop ((Add | Sub | Mul | And | Or | Xor | Lsl | Lsr | Asr | Cmp _), _, _)
-    | FloatBinop _ | FloatSign _ | FloatCompare _ | FloatOfInt _ | IntOfFloat _
+    | FloatBinop _ | FloatMath _ | FloatSign _ | FloatCompare _ | FloatOfInt _ | IntOfFloat _
     | IntegerOfInt _ | ScalarValue (Integer_scalar _, Raw_scalar _)
     | Unop ((String_length | Array_length | Isint), _)
     | ArrayGet (false, (Int_array | Addr_array), _, _)
@@ -316,7 +317,7 @@ let rec rewrite_reuse ?(in_shadow = false) (tok : Ident.t) (e : Anf.aexpr) :
              | IntegerOfInt _ | IntOfInteger _ | IntegerConvert _
              | FloatArrayGet _ | FloatArraySet _ | FloatSign _ | FloatCompare _
              | FloatOfInt _ | IntOfFloat _ | BoxScalar _
-             | ScalarLoad _ | ScalarStore _ | ScalarValue _ | FloatBinop _ | IntegerBinop _ | IntegerCompare _ | IntegerNeg _ | IntegerShift _
+             | ScalarLoad _ | ScalarStore _ | ScalarValue _ | FloatBinop _ | FloatMath _ | IntegerBinop _ | IntegerCompare _ | IntegerNeg _ | IntegerShift _
              | Builtin _ | BigarrayAccess _ | Ccall _ | NativeCcall _ | GetGlobal _ | Assign _ | AssignImm _
              | ReadScalarSlot _ | AssignScalar _
              | MakeBlock (_, _, [])) as ce), body) ->

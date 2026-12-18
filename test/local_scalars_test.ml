@@ -195,3 +195,40 @@ let () =
   check_preserved Immutable (value 1);
   check_preserved Mutable (value 0);
   check_preserved Immutable (Lvar i)
+
+let () =
+  let il =
+    match Pipeline.compile_source (Pipeline.Request.create ~filename:"math_loops.ml" ~modname:"Math_loops") {|
+      external sqrt : float -> float = "caml_sqrt_float"
+      external exp : float -> float = "caml_exp_float"
+      external log : float -> float = "caml_log_float"
+      external ( ** ) : float -> float -> float = "caml_power_float"
+      let rec math_loop n (acc : float) (x : float) =
+        if n <= 0 then acc
+        else math_loop (n - 1) (acc +. sqrt (exp x +. log (x ** 2.))) x
+    |} with
+    | Ok { Pipeline.Output.ssa = il; _ } -> il
+    | Error error -> failwith error
+  in
+  let start = Str.search_forward (Str.regexp_string "function l $ocamlcc_Math_loops.math_loop(") il 0 in
+  let finish = Str.search_forward (Str.regexp_string "\n}") il start in
+  let body = String.sub il start (finish - start) in
+  let count_calls symbol =
+    let pat = Str.regexp_string ("call extern $" ^ symbol ^ "(") in
+    let rec loop acc pos =
+      match Str.search_forward pat body pos with
+      | index -> loop (acc + 1) (index + 1)
+      | exception Not_found -> acc
+    in
+    loop 0 0
+  in
+  List.iter (fun sym ->
+    if count_calls sym <> 1 then
+      failwith (Printf.sprintf "math_loop: expected 1 direct call to %s, got %d" sym (count_calls sym)))
+    ["exp"; "pow"; "log"; "sqrt"];
+  List.iter (fun sym ->
+    if count_calls sym <> 0 then
+      failwith (Printf.sprintf "math_loop: unexpected boxed call to %s" sym))
+    ["caml_exp_float"; "caml_power_float"; "caml_log_float"; "caml_sqrt_float"];
+  if count_calls "ocamlcc_alloc_float" > 1 then
+    failwith "math_loop: expected at most return-site float boxing"

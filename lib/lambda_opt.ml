@@ -989,6 +989,10 @@ let specialize_mutable_slots ~optimize ~byte_access code =
     | Paddfloat | Psubfloat | Pmulfloat | Pdivfloat
     | Pfloatofint | Pnegfloat | Pabsfloat | Pfloatfield _
     | Parrayrefu Pfloatarray | Parrayrefs Pfloatarray -> Some Double_scalar
+    | Pccall pd
+      when Option.is_some
+             (Anf_ir.float_math_primitive pd.Primitive.prim_name pd.Primitive.prim_arity) ->
+        Some Double_scalar
     | Pbintofint k | Pcvtbint (_, k) | Pnegbint k
     | Paddbint k | Psubbint k | Pmulbint k | Pandbint k | Porbint k | Pxorbint k
     | Plslbint k | Plsrbint k | Pasrbint k
@@ -1025,6 +1029,10 @@ let specialize_mutable_slots ~optimize ~byte_access code =
     let expected = match prim with
       | Paddfloat | Psubfloat | Pmulfloat | Pdivfloat | Pfloatcomp _
       | Pnegfloat | Pabsfloat | Pintoffloat -> Some Double_scalar
+      | Pccall pd
+        when Option.is_some
+               (Anf_ir.float_math_primitive pd.Primitive.prim_name pd.Primitive.prim_arity) ->
+          Some Double_scalar
       | Parraysets Pfloatarray | Parraysetu Pfloatarray when index = 2 -> Some Double_scalar
       | Paddbint k | Psubbint k | Pmulbint k | Pandbint k | Porbint k | Pxorbint k
       | Pdivbint { size = k; _ } | Pmodbint { size = k; _ }

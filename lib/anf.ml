@@ -520,30 +520,34 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
              compiler/runtime implementation details, not a user ABI);
              registered runtime entries use ocamlcc's boxed ABI.
              User externals use the native entry and its declared ABI. *)
-          if String.starts_with ~prefix:"caml_" sym then
-            match Ccalls.find_opt sym with
-            | Some abi when abi.Ccalls.argc = List.length args -> ccall sym args
-            | Some _ ->
-                raise
-                  (Unsupported
-                    (Printf.sprintf "C primitive %s with %d arguments" sym
-                       (List.length args)))
-            | None -> raise (Unsupported (describe lam))
-          else if Ccalls.is_known sym then ccall sym args
-          else conv_atoms env args (fun vs ->
-            let native_symbol = Primitive.native_name pd in
-            let may_suspend =
-              match Ccalls.find_opt native_symbol with
-              | Some abi -> abi.yields
-              | None -> not (List.mem native_symbol env.nonsuspending_externals)
-            in
-            let call = NativeCcall ({ primitive = pd; may_suspend }, vs) in
-            match native_scalar pd.prim_native_repr_res with
-            | None -> emit_cexpr call
-            | Some rep ->
-                let raw = Ident.create_local "native_result" in
-                record_lambda_loc env raw lam;
-                Let (raw, call, emit_cexpr (BoxScalar (rep, Raw_scalar raw)))))
+          match float_math_primitive sym (List.length args) with
+          | Some c_sym ->
+              conv_float_operands env args (fun vs -> box Double_scalar (FloatMath (c_sym, vs)))
+          | None ->
+              if String.starts_with ~prefix:"caml_" sym then
+                match Ccalls.find_opt sym with
+                | Some abi when abi.Ccalls.argc = List.length args -> ccall sym args
+                | Some _ ->
+                    raise
+                      (Unsupported
+                        (Printf.sprintf "C primitive %s with %d arguments" sym
+                           (List.length args)))
+                | None -> raise (Unsupported (describe lam))
+              else if Ccalls.is_known sym then ccall sym args
+              else conv_atoms env args (fun vs ->
+                let native_symbol = Primitive.native_name pd in
+                let may_suspend =
+                  match Ccalls.find_opt native_symbol with
+                  | Some abi -> abi.yields
+                  | None -> not (List.mem native_symbol env.nonsuspending_externals)
+                in
+                let call = NativeCcall ({ primitive = pd; may_suspend }, vs) in
+                match native_scalar pd.prim_native_repr_res with
+                | None -> emit_cexpr call
+                | Some rep ->
+                    let raw = Ident.create_local "native_result" in
+                    record_lambda_loc env raw lam;
+                    Let (raw, call, emit_cexpr (BoxScalar (rep, Raw_scalar raw)))))
       | _ -> raise (Unsupported (describe lam)))
   | Lprim (Pgetglobal id, [], _) -> emit_cexpr (GetGlobal (Ident.name id))
   | Lprim (Praise kind, [ arg ], _) ->
@@ -667,12 +671,25 @@ and conv_float_operand env lam k =
   | Lprim (((Paddfloat | Psubfloat | Pmulfloat | Pdivfloat) as prim), [lhs; rhs], _) ->
       conv_float_operand env lhs (fun l ->
           conv_float_operand env rhs (fun r -> bind (FloatBinop (float_arithmetic prim, l, r))))
+  | Lprim (Pccall pd, args, _)
+    when pd.Primitive.prim_arity = List.length args -> (
+      match float_math_primitive pd.Primitive.prim_name (List.length args) with
+      | Some c_sym ->
+          conv_float_operands env args (fun vs -> bind (FloatMath (c_sym, vs)))
+      | None -> conv_expr env lam (fun a -> k (Boxed_scalar a)))
   | Lifthenelse (cond, yes, no) ->
       conv_expr env cond (fun cond ->
           let id = Ident.create_local "scalar_join" in
           let branches = ScalarIf (Double_scalar, cond, conv_float_tail env yes, conv_float_tail env no) in
           LetJoin (id, branches, k (Raw_scalar id)))
   | _ -> conv_expr env lam (fun a -> k (Boxed_scalar a))
+
+and conv_float_operands env args k =
+  match args with
+  | [] -> k []
+  | arg :: rest ->
+      conv_float_operand env arg (fun v ->
+        conv_float_operands env rest (fun vs -> k (v :: vs)))
 
 and conv_float_tail env lam =
   conv_float_operand env lam (function

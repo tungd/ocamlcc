@@ -23,7 +23,7 @@ let cexpr_is_imm ~pure ~imm_funs imm (ce : Anf.cexpr) =
   | IntegerOfInt _ | IntOfInteger _ | IntegerConvert _
   | FloatArrayGet _ | FloatArraySet _ | FloatOfInt _ | IntOfFloat _
   | FloatSign _ | FloatCompare _ | KeepAlive _ -> true
-  | MakeBlock (_, _, []) | ScalarLoad _ | ScalarValue _ | FloatBinop _ | IntegerBinop _ | IntegerCompare _ | IntegerNeg _ | IntegerShift _ | ScalarStore _ -> true
+  | MakeBlock (_, _, []) | ScalarLoad _ | ScalarValue _ | FloatBinop _ | FloatMath _ | IntegerBinop _ | IntegerCompare _ | IntegerNeg _ | IntegerShift _ | ScalarStore _ -> true
   | PollFinalizers | LoopPollDue _ -> true
   | Ccall (name, _) -> Ccalls.returns_imm name
   | NativeCcall ({ primitive; _ }, _) ->

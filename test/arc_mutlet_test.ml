@@ -177,7 +177,7 @@ let rec count_release_mut id (e : Anf.aexpr) : int =
     | Anf.SetFloatField _ | Anf.SetBoxedFloatField _
     | Anf.FloatArrayGet _ | Anf.FloatArraySet _ | Anf.FloatSign _ | Anf.FloatCompare _
     | Anf.FloatOfInt _ | Anf.IntOfFloat _ | Anf.BoxScalar _
-    | Anf.ScalarLoad _ | Anf.ScalarStore _ | Anf.FloatBinop _ | Anf.IntegerBinop _ | Anf.IntegerCompare _ | Anf.IntegerNeg _ | Anf.IntegerShift _ | Anf.ScalarValue _ | Anf.GetGlobal _ -> acc
+    | Anf.ScalarLoad _ | Anf.ScalarStore _ | Anf.FloatBinop _ | Anf.FloatMath _ | Anf.IntegerBinop _ | Anf.IntegerCompare _ | Anf.IntegerNeg _ | Anf.IntegerShift _ | Anf.ScalarValue _ | Anf.GetGlobal _ -> acc
     | Anf.Fun lf -> count_release_mut id lf.Anf.body
     | Anf.Assign (_, a) | Anf.AssignImm (_, a) | Anf.StoreModuleSlot (_, a) -> count_atom acc a
     | Anf.ReadScalarSlot _ | Anf.AssignScalar _ | Anf.ImportDependency _

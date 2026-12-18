@@ -622,6 +622,9 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
       scalar_binop Double_scalar lhs rhs (float_compare b op)
   | FloatBinop (op, lhs, rhs) ->
       scalar_binop Double_scalar lhs rhs (float_binop b op)
+  | FloatMath (sym, args) ->
+      let cargs = List.map (fun a -> Double, scalar Double_scalar a) args in
+      emit_call b "fmath" Double { fn = Global sym; args = cargs }
   | IntegerBinop (kind, op, lhs, rhs) ->
       scalar_binop (Integer_scalar kind) lhs rhs (integer_binop b kind op)
   | IntegerCompare (kind, relation, lhs, rhs) ->
