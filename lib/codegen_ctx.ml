@@ -77,6 +77,7 @@ type t = {
   groups : (string, (Ident.t * Anf.lfunction) list) Hashtbl.t;
   compiled_groups : (string, unit) Hashtbl.t;
   mutable group_counter : int;
+  float_consts : (int64, string) Hashtbl.t;
   used_globals : (string, unit) Hashtbl.t;
   mutable funcs : func list; (* reversed *)
   mutable datas : data list; (* reversed *)
@@ -126,6 +127,7 @@ let create ?(target = Target.detect_host_target ()) ?(may_suspend = fun _ -> tru
     groups = Hashtbl.create 8;
     compiled_groups = Hashtbl.create 8;
     group_counter = 0;
+    float_consts = Hashtbl.create 16;
     used_globals = Hashtbl.create 16;
     funcs = [];
     datas = [];
@@ -575,8 +577,10 @@ let immortal_box_data b ~prefix ~tag ~byte_size ?(reserved = 0l) items =
   add_immortal_data b name ~tag ~scan:0 ~byte_size ~reserved items
 
 let float_data b f =
-  immortal_box_data b ~prefix:"flt" ~tag:arc_tag_float ~byte_size:8l
-    [ D_long (Int64.bits_of_float f) ]
+  let bits = Int64.bits_of_float f in
+  Sys_util.memoized b.float_consts bits (fun () ->
+    immortal_box_data b ~prefix:"flt" ~tag:arc_tag_float ~byte_size:8l
+      [ D_long bits ])
 
 let custom_data b kind bits =
   immortal_box_data b ~prefix:"cst" ~tag:arc_tag_custom ~byte_size:8l

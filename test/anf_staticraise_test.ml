@@ -51,6 +51,9 @@ and dump_ce (ce : Anf.cexpr) : string =
         (dump_atom a) (dump_atom b)
   | _ -> "<cexpr>"
 
+let of_lambda prog =
+  Result.map fst (Anf.lower ~optimize:false ~collect_exports:false prog)
+
 let check name ok =
   Printf.printf "%s: %s\n" name (if ok then "PASS" else "FAIL");
   ok
@@ -73,7 +76,7 @@ let () =
   in
   let ok =
     match
-      Anf.of_lambda
+      of_lambda
         { Lambda.module_ident = Ident.create_local "Test";
           main_module_block_size = 0;
           required_globals = Ident.Set.empty;
@@ -103,7 +106,7 @@ let () =
        unused bound continuation is dropped the same way. *)
     let a2 = Ident.create_local "a2" in
     match
-      Anf.of_lambda
+      of_lambda
         { Lambda.module_ident = Ident.create_local "Test2";
           main_module_block_size = 0;
           required_globals = Ident.Set.empty;
@@ -128,7 +131,7 @@ let () =
        computation, which binds through a [Let] before the raise. *)
     let a3 = Ident.create_local "a3" in
     match
-      Anf.of_lambda
+      of_lambda
         { Lambda.module_ident = Ident.create_local "Test3";
           main_module_block_size = 0;
           required_globals = Ident.Set.empty;

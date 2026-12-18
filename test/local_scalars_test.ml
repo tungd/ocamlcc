@@ -205,7 +205,7 @@ let () =
       external ( ** ) : float -> float -> float = "caml_power_float"
       let rec math_loop n (acc : float) (x : float) =
         if n <= 0 then acc
-        else math_loop (n - 1) (acc +. sqrt (exp x +. log (x ** 2.))) x
+        else math_loop (n - 1) (acc +. sqrt (exp x +. log (x ** 2.5))) x
     |} with
     | Ok { Pipeline.Output.ssa = il; _ } -> il
     | Error error -> failwith error
@@ -232,3 +232,53 @@ let () =
     ["caml_exp_float"; "caml_power_float"; "caml_log_float"; "caml_sqrt_float"];
   if count_calls "ocamlcc_alloc_float" > 1 then
     failwith "math_loop: expected at most return-site float boxing"
+
+let () =
+  let contains text fragment =
+    try ignore (Str.search_forward (Str.regexp_string fragment) text 0); true
+    with Not_found -> false
+  in
+  let fn_body il name =
+    let start = Str.search_forward (Str.regexp ("function l \\$" ^ Str.quote name ^ "(")) il 0 in
+    let finish = Str.search_forward (Str.regexp_string "\n}") il start in
+    String.sub il start (finish - start)
+  in
+  let output =
+    match Pipeline.compile_source
+      { (Pipeline.Request.create ~filename:"const_float_fold.ml" ~modname:"Const_float_fold") with
+        export_policy = Collect } {|
+      let p, a1, a2 = 0.3275911, 0.254829592, (-0.284496736)
+      let f x = (p *. x +. a1) *. (x ** 2.) +. a2 /. sqrt 2.
+      let[@inline never] g x = x +. 1.
+      let h x y =
+        let add_a =
+          let a = g x in
+          fun z -> a +. z
+        in
+        add_a y
+      let same_flt () =
+        let x = 1.5 in
+        x == 1.5
+    |} with
+    | Ok output -> output
+    | Error error -> failwith error
+  in
+  if output.exports = [] then failwith "const_float_fold: expected exported functions";
+  let il = output.ssa in
+  let f_sig_pos = Str.search_forward (Str.regexp_string "function l $ocamlcc_Const_float_fold.f(l %") il 0 in
+  let f_line_end = Str.search_forward (Str.regexp_string "\n") il f_sig_pos in
+  let f_sig = String.sub il f_sig_pos (f_line_end - f_sig_pos) in
+  if contains f_sig "," then failwith ("const_float_fold.f should take 1 param, not closure: " ^ f_sig);
+  let f = fn_body il "ocamlcc_Const_float_fold.f" in
+  if contains f "$pow(" then failwith "const_float_fold.f: unexpected pow call";
+  if contains f "$sqrt(" then failwith "const_float_fold.f: unexpected sqrt call";
+  if not (contains f " =d mul ") then failwith "const_float_fold.f: expected =d mul for x ** 2.";
+  let h = fn_body il "ocamlcc_Const_float_fold.h" in
+  if contains h "$arc_alloc(" then failwith "const_float_fold.h: unexpected closure allocation";
+  let same = fn_body il "ocamlcc_Const_float_fold.same_flt" in
+  if not (contains same "$flt.") then failwith "const_float_fold.same_flt: expected interned flt symbol";
+  let flt0_pos = Str.search_forward (Str.regexp_string "$flt.") same 0 in
+  let flt_sym_end = Str.search_forward (Str.regexp "[^a-zA-Z0-9_.]") same (flt0_pos + 1) in
+  let flt0 = String.sub same flt0_pos (flt_sym_end - flt0_pos) in
+  if not (contains (String.sub same flt_sym_end (String.length same - flt_sym_end)) flt0) then
+    failwith "const_float_fold.same_flt: expected shared float constant symbol"

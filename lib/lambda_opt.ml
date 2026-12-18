@@ -133,7 +133,8 @@ let inline_local_calls ~imports code =
               Ident.Set.mem id !callbacks
               || (match Ident.Map.find_opt id !uses with
               | Some (Calls { count = 1; _ }) -> cost <= 64
-              | Some (Calls _) -> cost <= repeated_call_limit
+              | Some (Calls { count; _ }) ->
+                  cost <= repeated_call_limit || (scalar_helper def && count <= 2 && cost <= 48)
               (* Exporting or passing a helper as a value keeps its entry
                  point live, but a saturated local call can still avoid an
                  extra call or float box. Charge every copy to the unit budget. *)
@@ -825,6 +826,59 @@ let exported_functions ~imports ~inline_initializers code =
     Llet (Strict, Pgenval, id, Lfunction def, body)) code !entries in
   code, exported, List.sort_uniq compare !initializers
 
+let simplify_single_exit_catches code =
+  let open Lambda in
+  let count_static_exits label expr =
+    let count = ref 0 in
+    let rec scan = function
+      | Lstaticraise (l, args) ->
+          if l = label then incr count;
+          List.iter scan args
+      | Lstaticcatch (_, (inner, _), handler) when inner = label ->
+          scan handler
+      | e -> iter_head_constructor scan e
+    in
+    scan expr;
+    !count
+  in
+  let rec splice_tail label binders handler handler_fv bound = function
+    | Llet (mode, kind, id, rhs, body) ->
+        Option.map (fun body -> Llet (mode, kind, id, rhs, body))
+          (splice_tail label binders handler handler_fv (Ident.Set.add id bound) body)
+    | Lmutlet (kind, id, rhs, body) ->
+        Option.map (fun body -> Lmutlet (kind, id, rhs, body))
+          (splice_tail label binders handler handler_fv (Ident.Set.add id bound) body)
+    | Lsequence (action, body) ->
+        Option.map (fun body -> Lsequence (action, body))
+          (splice_tail label binders handler handler_fv bound body)
+    | Levent (body, ev) ->
+        Option.map (fun body -> Levent (body, ev))
+          (splice_tail label binders handler handler_fv bound body)
+    | Lifused (id, body) ->
+        Option.map (fun body -> Lifused (id, body))
+          (splice_tail label binders handler handler_fv bound body)
+    | Lstaticraise (l, args)
+      when l = label && List.compare_lengths binders args = 0
+           && Ident.Set.disjoint bound handler_fv ->
+        Some (List.fold_right2
+          (fun (id, kind) arg rest -> Llet (Strict, kind, id, arg, rest))
+          binders args handler)
+    | _ -> None
+  in
+  let rec visit expr =
+    match shallow_map visit expr with
+    | Lstaticcatch (body, (label, binders), handler) ->
+        let exits = count_static_exits label body in
+        if exits = 0 then body
+        else if exits = 1 then
+          let handler_fv = free_variables handler in
+          Option.value ~default:(Lstaticcatch (body, (label, binders), handler))
+            (splice_tail label binders handler handler_fv Ident.Set.empty body)
+        else Lstaticcatch (body, (label, binders), handler)
+    | e -> e
+  in
+  visit code
+
 let propagate_immediate_constants code =
   let open Lambda in
   let rec visit constants = function
@@ -837,6 +891,98 @@ let propagate_immediate_constants code =
     | expr -> shallow_map (visit constants) expr
   in
   visit Ident.Map.empty code
+
+let propagate_constants ~int_bits code =
+  let open Lambda in
+  let wrap value =
+    let pad = 64 - int_bits in
+    Int64.(to_int (shift_right (shift_left value pad) pad))
+  in
+  let float_of_const = function
+    | Lconst (Const_float s) -> Float.of_string_opt s
+    | _ -> None
+  in
+  let mk_float f = Lconst (Const_float (Printf.sprintf "%h" f)) in
+  let fold_prim const_blocks prim args loc =
+    match prim, args with
+    | Pfield (i, _, Immutable), [Lconst (Const_block (_, items))]
+      when i >= 0 && i < List.length items ->
+        Lconst (List.nth items i)
+    | Pfield (i, _, Immutable), [Lvar id] ->
+        (match Ident.Map.find_opt id const_blocks with
+         | Some items when i >= 0 && i < Array.length items -> Lconst items.(i)
+         | _ -> Lprim (prim, args, loc))
+    | Pnegint, [Lconst (Const_int n)] ->
+        Lconst (Const_int (wrap (Int64.neg (Int64.of_int n))))
+    | Poffsetint k, [Lconst (Const_int n)] ->
+        Lconst (Const_int (wrap (Int64.add (Int64.of_int n) (Int64.of_int k))))
+    | Paddint, [Lconst (Const_int a); Lconst (Const_int b)] ->
+        Lconst (Const_int (wrap (Int64.add (Int64.of_int a) (Int64.of_int b))))
+    | Psubint, [Lconst (Const_int a); Lconst (Const_int b)] ->
+        Lconst (Const_int (wrap (Int64.sub (Int64.of_int a) (Int64.of_int b))))
+    | Pmulint, [Lconst (Const_int a); Lconst (Const_int b)] ->
+        Lconst (Const_int (wrap (Int64.mul (Int64.of_int a) (Int64.of_int b))))
+    | Pdivint _, [Lconst (Const_int a); Lconst (Const_int b)] when b <> 0 ->
+        Lconst (Const_int (wrap (Int64.div (Int64.of_int a) (Int64.of_int b))))
+    | Pmodint _, [Lconst (Const_int a); Lconst (Const_int b)] when b <> 0 ->
+        Lconst (Const_int (wrap (Int64.rem (Int64.of_int a) (Int64.of_int b))))
+    | Pfloatofint, [Lconst (Const_int n)] ->
+        mk_float (Float.of_int n)
+    | Pnegfloat, [arg] ->
+        (match float_of_const arg with
+         | Some f -> mk_float (-.f)
+         | None -> Lprim (prim, args, loc))
+    | Pabsfloat, [arg] ->
+        (match float_of_const arg with
+         | Some f -> mk_float (Float.abs f)
+         | None -> Lprim (prim, args, loc))
+    | (Paddfloat | Psubfloat | Pmulfloat | Pdivfloat), [lhs; rhs] ->
+        (match float_of_const lhs, float_of_const rhs with
+         | Some a, Some b ->
+             let res = match prim with
+               | Paddfloat -> a +. b
+               | Psubfloat -> a -. b
+               | Pmulfloat -> a *. b
+               | Pdivfloat -> a /. b
+               | _ -> assert false
+             in
+             if Float.is_nan res then Lprim (prim, args, loc) else mk_float res
+         | _ -> Lprim (prim, args, loc))
+    | Pccall { Primitive.prim_name = "caml_sqrt_float"; prim_arity = 1; _ }, [arg] ->
+        (match float_of_const arg with
+         | Some f when f >= 0.0 && Float.is_finite f -> mk_float (Float.sqrt f)
+         | _ -> Lprim (prim, args, loc))
+    | Pccall { Primitive.prim_name = "caml_power_float"; prim_arity = 2; _ }, [base; exp] ->
+        (match float_of_const exp with
+         | Some 2.0 ->
+             (match base with
+              | Lvar _ | Lconst _ -> Lprim (Pmulfloat, [base; base], loc)
+              | _ ->
+                  let sq = Ident.create_local "sq" in
+                  Llet (Strict, Pfloatval, sq, base, Lprim (Pmulfloat, [Lvar sq; Lvar sq], loc)))
+         | _ -> Lprim (prim, args, loc))
+    | _ -> Lprim (prim, args, loc)
+  in
+  let rec visit constants const_blocks = function
+    | Lvar id as expr ->
+        (match Ident.Map.find_opt id constants with
+         | Some c -> Lconst c
+         | None -> expr)
+    | Llet (mode, kind, id, rhs, body) ->
+        (match visit constants const_blocks rhs with
+         | Lconst ((Const_int _ | Const_char _ | Const_float _) as c) ->
+             visit (Ident.Map.add id c constants) const_blocks body
+         | Lconst (Const_block (_, items)) as rhs ->
+             Llet (mode, kind, id, rhs,
+               visit constants (Ident.Map.add id (Array.of_list items) const_blocks) body)
+         | rhs ->
+             Llet (mode, kind, id, rhs, visit constants const_blocks body))
+    | Lprim (prim, args, loc) ->
+        let args = List.map (visit constants const_blocks) args in
+        fold_prim const_blocks prim args loc
+    | expr -> shallow_map (visit constants const_blocks) expr
+  in
+  visit Ident.Map.empty Ident.Map.empty code
 
 let module_bindings code =
   fst (fold_module_bindings
@@ -1190,7 +1336,12 @@ let optimize ?(optimize = true) ?(int_bits = 63) ?(byte_access = fun _ -> None)
     | _ -> code
   in
   let code, inline_initializers =
-    if optimize then inline_local_calls ~imports (propagate_immediate_constants code)
+    if optimize then
+      code
+      |> simplify_single_exit_catches
+      |> flatten_let_rhs
+      |> propagate_constants ~int_bits
+      |> inline_local_calls ~imports
     else code, []
   in
   let code =
