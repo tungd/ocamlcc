@@ -208,7 +208,7 @@ _NUMERIC_TYPES = ("int32", "int64", "nativeint")
 _FORMAT_INT = {("format_int", "caml_format_int"): "CamlinternalIntFmt.format_int"}
 _PRIMITIVES = "camlinternalPrimitives"
 _EARLY_MODULES = (
-    "camlinternalFormatBasics", _PRIMITIVES, "camlinternalIntFmt", "camlinternalBulkOps",
+    "camlinternalFormatBasics", _PRIMITIVES, "camlinternalIntFmt", "camlinternalSlice", "camlinternalBulkOps",
     "camlinternalChannel", "camlinternalMarshal", "camlinternalSys",
 )
 _NO_PERVASIVES = (*_EARLY_MODULES, "stdlib", "fiber")
@@ -642,6 +642,7 @@ def parse_cmi_deps(depend_path: Path, bases: list[str]) -> list[str]:
         add_dependency("stdlib", base)
     for base in (*_EARLY_MODULES[2:], "fiber"):
         add_dependency(base, _PRIMITIVES)
+    add_dependency("camlinternalBulkOps", "camlinternalSlice")
     add_dependency("camlinternalChannel", "camlinternalBulkOps")
     add_dependency("camlinternalMarshal", "camlinternalBulkOps")
     add_dependency("camlinternalMarshal", "camlinternalChannel")
@@ -951,7 +952,8 @@ def source_dependencies(vendor_src: Path, overlay_dir: Path) -> list[Path]:
     return [
         stdlib, overlay_dir, vendor_src,
         *sorted(vendor_src.iterdir()), *sorted(overlay_dir.iterdir()),
-        *sorted(stdlib.glob("camlinternal*.ml")), stdlib / "stdlib__fiber.ml",
+        *sorted(stdlib.glob("camlinternal*.ml")), *sorted(stdlib.glob("camlinternal*.mli")),
+        stdlib / "stdlib__fiber.ml",
     ]
 
 

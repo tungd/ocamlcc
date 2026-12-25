@@ -17,6 +17,12 @@ let () =
   List.iter valid [0; 0xD7FF; 0xE000; 0x10FFFF];
   List.iter invalid [min_int; -1; 0xD800; 0xDFFF; 0x110000; max_int];
 
+  (* Reject impossible sizes before allocating or narrowing the byte count. *)
+  List.iter (fun n ->
+      assert (match Bytes.create n with exception Invalid_argument _ -> true | _ -> false);
+      assert (match Array.make n (ref 0) with exception Invalid_argument _ -> true | _ -> false))
+    [min_int; -1; max_int];
+
   (* Bytes blit / overlap / blit_string / fill / equal / compare *)
   let b = Bytes.of_string "abcdefgh" in
   Bytes.blit b 0 b 2 4;

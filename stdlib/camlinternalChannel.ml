@@ -38,6 +38,7 @@ type channel = {
   mutable cur : int;
   mutable max : int;
   buf : bytes;
+  lock : Mutex.t;
 }
 
 type in_channel = channel
@@ -111,6 +112,7 @@ let make_channel fd is_out =
     cur = 0;
     max = 0;
     buf = bytes_create bufsz;
+    lock = Mutex.create ();
   }
 
 let open_descriptor_in fd = make_channel fd false
@@ -130,6 +132,9 @@ let set_channel_name (_ch : channel) (_name : string) = ()
 
 let check_open ch = if ch.closed then raise (Sys_error "Closed channel")
 
+(* A domain-local formatter still writes to a shared channel. Hold the
+   channel lock across changes to the cursor, buffer and descriptor.
+   Internal operations used under the lock must never reacquire it. *)
 let flush_internal ch =
   if ch.is_out && not ch.closed then begin
     let n = ch.cur in
@@ -140,37 +145,39 @@ let flush_internal ch =
     if ch.is_std then stdio_flush ch.fd
   end
 
-let flush = flush_internal
+let flush ch = Mutex.protect ch.lock (fun () -> flush_internal ch)
 
 let write_bytes ch src ofs len =
-  check_open ch;
-  if len > 0 then begin
-    if ch.cur + len <= bufsz && not ch.unbuffered then begin
-      CamlinternalBulkOps.blit_bytes src ofs ch.buf ch.cur len;
-      ch.cur <- ch.cur + len
-    end else begin
-      flush_internal ch;
-      if len >= bufsz || ch.unbuffered then begin
-        raw_fd_write ch.fd src ofs len;
-        if ch.is_std then stdio_flush ch.fd
+  Mutex.protect ch.lock (fun () ->
+    check_open ch;
+    if len > 0 then begin
+      if not ch.unbuffered && CamlinternalSlice.valid ch.cur len bufsz then begin
+        CamlinternalBulkOps.blit_bytes src ofs ch.buf ch.cur len;
+        ch.cur <- ch.cur + len
       end else begin
-        CamlinternalBulkOps.blit_bytes src ofs ch.buf 0 len;
-        ch.cur <- len
+        flush_internal ch;
+        if len >= bufsz || ch.unbuffered then begin
+          raw_fd_write ch.fd src ofs len;
+          if ch.is_std then stdio_flush ch.fd
+        end else begin
+          CamlinternalBulkOps.blit_bytes src ofs ch.buf 0 len;
+          ch.cur <- len
+        end
       end
-    end
-  end
+    end)
 
 let output_char ch c =
-  check_open ch;
-  if not ch.unbuffered && ch.cur < bufsz then begin
-    bytes_unsafe_set ch.buf ch.cur c;
-    ch.cur <- ch.cur + 1
-  end else begin
-    flush_internal ch;
-    bytes_unsafe_set ch.buf 0 c;
-    ch.cur <- 1;
-    if ch.unbuffered then flush_internal ch
-  end
+  Mutex.protect ch.lock (fun () ->
+    check_open ch;
+    if not ch.unbuffered && ch.cur < bufsz then begin
+      bytes_unsafe_set ch.buf ch.cur c;
+      ch.cur <- ch.cur + 1
+    end else begin
+      flush_internal ch;
+      bytes_unsafe_set ch.buf 0 c;
+      ch.cur <- 1;
+      if ch.unbuffered then flush_internal ch
+    end)
 
 let output_byte ch b = output_char ch (char_of_int (b land 0xff))
 
@@ -180,15 +187,16 @@ let unsafe_output_string ch src ofs len =
   write_bytes ch (unsafe_bytes_of_string src) ofs len
 
 let output_int ch n =
-  check_open ch;
-  if ch.cur + 4 > bufsz then flush_internal ch;
-  let pos = ch.cur in
-  bytes_unsafe_set ch.buf pos (char_of_int ((n lsr 24) land 0xff));
-  bytes_unsafe_set ch.buf (pos + 1) (char_of_int ((n lsr 16) land 0xff));
-  bytes_unsafe_set ch.buf (pos + 2) (char_of_int ((n lsr 8) land 0xff));
-  bytes_unsafe_set ch.buf (pos + 3) (char_of_int (n land 0xff));
-  ch.cur <- pos + 4;
-  if ch.unbuffered then flush_internal ch
+  Mutex.protect ch.lock (fun () ->
+    check_open ch;
+    if ch.cur + 4 > bufsz then flush_internal ch;
+    let pos = ch.cur in
+    bytes_unsafe_set ch.buf pos (char_of_int ((n lsr 24) land 0xff));
+    bytes_unsafe_set ch.buf (pos + 1) (char_of_int ((n lsr 16) land 0xff));
+    bytes_unsafe_set ch.buf (pos + 2) (char_of_int ((n lsr 8) land 0xff));
+    bytes_unsafe_set ch.buf (pos + 3) (char_of_int (n land 0xff));
+    ch.cur <- pos + 4;
+    if ch.unbuffered then flush_internal ch)
 
 let refill ch =
   check_open ch;
@@ -211,8 +219,7 @@ let input_byte ch = int_of_char (input_char ch)
 
 let[@inline] read_buffered ch len transfer =
   if ch.cur < ch.max || refill ch <> 0 then begin
-    let available = ch.max - ch.cur in
-    let take = if len < available then len else available in
+    let take = CamlinternalSlice.take ch.cur ch.max len in
     transfer ch.buf ch.cur take;
     ch.cur <- ch.cur + take;
     take
@@ -248,13 +255,14 @@ let input_scan_line ch =
     find ch.cur
 
 let seek_64 ~output ch pos =
-  check_open ch;
-  if output then flush_internal ch;
-  ignore (raw_fd_lseek ch.fd pos 0);
-  if not output then begin
-    ch.cur <- 0;
-    ch.max <- 0
-  end
+  Mutex.protect ch.lock (fun () ->
+    check_open ch;
+    if output then flush_internal ch;
+    ignore (raw_fd_lseek ch.fd pos 0);
+    if not output then begin
+      ch.cur <- 0;
+      ch.max <- 0
+    end)
 
 let seek_out_64 = seek_64 ~output:true
 let seek_in_64 = seek_64 ~output:false
@@ -265,34 +273,36 @@ let position ch offset =
   check_open ch;
   i64_add (raw_fd_lseek ch.fd 0L 1) (i64_of_int offset)
 
-let pos_out_64 ch = position ch ch.cur
+let pos_out_64 ch = Mutex.protect ch.lock (fun () -> position ch ch.cur)
 let pos_out ch = i64_to_int (pos_out_64 ch)
 
 let pos_in_64 ch = position ch (ch.cur - ch.max)
 let pos_in ch = i64_to_int (pos_in_64 ch)
 
 let channel_size_64 ch =
-  check_open ch;
-  if ch.is_out then flush_internal ch;
-  raw_fd_size ch.fd
+  Mutex.protect ch.lock (fun () ->
+    check_open ch;
+    if ch.is_out then flush_internal ch;
+    raw_fd_size ch.fd)
 
 let channel_size ch = i64_to_int (channel_size_64 ch)
 
 let close_channel ch =
-  if not ch.closed then begin
-    let flush_err = try flush_internal ch; None with e -> Some e in
-    let close_err =
-      if not ch.is_std then
-        try raw_fd_close ch.fd; None
-        with e -> Some e
-      else None
-    in
-    ch.closed <- true;
-    match flush_err, close_err with
-    | Some e, _ -> raise e
-    | None, Some e -> raise e
-    | None, None -> ()
-  end
+  Mutex.protect ch.lock (fun () ->
+    if not ch.closed then begin
+      let flush_err = try flush_internal ch; None with e -> Some e in
+      let close_err =
+        if not ch.is_std then
+          try raw_fd_close ch.fd; None
+          with e -> Some e
+        else None
+      in
+      ch.closed <- true;
+      match flush_err, close_err with
+      | Some e, _ -> raise e
+      | None, Some e -> raise e
+      | None, None -> ()
+    end)
 
 let set_binary_mode ch mode =
   ch.binary <- mode
@@ -300,10 +310,11 @@ let set_binary_mode ch mode =
 let is_binary_mode ch = ch.binary
 
 let set_buffered ch mode =
-  ch.unbuffered <- not mode;
-  if not mode && ch.is_out && not ch.closed then flush_internal ch
+  Mutex.protect ch.lock (fun () ->
+    ch.unbuffered <- not mode;
+    if not mode && ch.is_out && not ch.closed then flush_internal ch)
 
-let is_buffered ch = not ch.unbuffered
+let is_buffered ch = Mutex.protect ch.lock (fun () -> not ch.unbuffered)
 
 let isatty ch =
   if ch.closed then false else raw_fd_isatty ch.fd
@@ -317,20 +328,21 @@ let unsafe_input_bigarray ch ba bofs len =
     read_buffered ch len (fun bytes pos take -> ba_of_bytes_slice ba bofs bytes pos take)
 
 let unsafe_output_bigarray ch ba bofs len =
-  check_open ch;
-  let rec loop ofs rem =
-    if rem <= 0 then begin
-      if ch.unbuffered then flush_internal ch
-    end else if not ch.unbuffered && ch.cur + rem <= bufsz then begin
-      ba_to_bytes ba ofs ch.buf ch.cur rem;
-      ch.cur <- ch.cur + rem
-    end else begin
-      flush_internal ch;
-      let chunk = if rem < bufsz then rem else bufsz in
-      ba_to_bytes ba ofs ch.buf 0 chunk;
-      ch.cur <- chunk;
-      if ch.unbuffered then flush_internal ch;
-      loop (ofs + chunk) (rem - chunk)
-    end
-  in
-  loop bofs len
+  Mutex.protect ch.lock (fun () ->
+    check_open ch;
+    let rec loop ofs rem =
+      if rem <= 0 then begin
+        if ch.unbuffered then flush_internal ch
+      end else if not ch.unbuffered && CamlinternalSlice.valid ch.cur rem bufsz then begin
+        ba_to_bytes ba ofs ch.buf ch.cur rem;
+        ch.cur <- ch.cur + rem
+      end else begin
+        flush_internal ch;
+        let chunk = CamlinternalSlice.take 0 bufsz rem in
+        ba_to_bytes ba ofs ch.buf 0 chunk;
+        ch.cur <- chunk;
+        if ch.unbuffered then flush_internal ch;
+        loop (ofs + chunk) (rem - chunk)
+      end
+    in
+    loop bofs len)

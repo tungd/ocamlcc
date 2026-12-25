@@ -1,7 +1,7 @@
 (**************************************************************************)
 (*                                                                        *)
 (*   Array / Floatarray / Bytes / String bulk operations       *)
-(*   Compiled with --nopervasives right after CamlinternalIntFmt.         *)
+(*   Compiled with --nopervasives right after CamlinternalSlice.          *)
 (*                                                                        *)
 (**************************************************************************)
 
@@ -24,7 +24,7 @@ external caml_hash : int -> int -> int -> 'a -> int = "caml_hash"
 let invalid_arg s = raise (Invalid_argument s)
 
 let check_slice ofs len cap =
-  if ofs < 0 || len < 0 || ofs > cap - len then
+  if not (CamlinternalSlice.valid ofs len cap) then
     invalid_arg "index out of bounds"
 
 let check_blit soff slen doff dlen len =
