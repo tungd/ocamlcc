@@ -12,17 +12,37 @@ type summary = {
 }
 
 type abs_val =
-  | Non_fun
+  | Never  (* The expression does not return. *)
+  | Non_fun  (* No callable target is known. Calling this is unresolved. *)
+  | Suspended of int  (* A lazy value whose body is this node. *)
   | Node_ref of { id : int; remaining : int; captured : abs_val list }
-  | Sym_ref of { canonical : string; display : string; remaining : int; captured : abs_val list }
-  | Prim_ref of { display : string; prim : string; remaining : int }
+  (* [arity] counts the arrows of the declared type. *)
+  | Sym_ref of { canonical : string; display : string; arity : int; captured : abs_val list }
+  | Prim_ref of { display : string; prim : string; remaining : int; captured : abs_val list }
   | Param of { id : Ident.t option; name : string }
   | Unknown_callable of string
   | Multi of abs_val list
 
 type edge =
   | Node_edge of int * abs_val list option
-  | Sym_edge of { canonical : string; display : string; args : abs_val list option }
+  | Sym_edge of { canonical : string; display : string; arity : int; args : abs_val list option }
+
+(* Two parameters can share a name. Supplying one callback must not
+   discharge the other, so the key also identifies the binding. Pattern
+   variables have no caller that could supply them. *)
+let callback_reason id name =
+  Printf.sprintf "opaque callback %s\000%s" name
+    (Option.fold ~none:"" ~some:Ident.unique_name id)
+
+let public_reason reason =
+  match String.index_opt reason '\000' with
+  | Some i -> String.sub reason 0 i
+  | None -> reason
+
+let rec declared_arity ty =
+  match Types.get_desc ty with
+  | Tarrow (_, _, result, _) -> 1 + declared_arity result
+  | _ -> 0
 
 module CapMap = Map.Make (struct
   type t = Contracts.capability
@@ -39,7 +59,8 @@ type node = {
   public : bool;
   arity : int;
   mutable param_ids : (Ident.t option * string) list;
-  mutable direct_invoked : (Ident.t option * string) list;
+  (* Parameters called in this body, with the number of arguments. *)
+  mutable direct_invoked : (Ident.t option * string * int) list;
   mutable direct_caps : string list CapMap.t;
   mutable direct_unknowns : unknown_edge list;
   mutable direct_prims : StrSet.t;
@@ -163,15 +184,16 @@ module Seed = struct
     in
     table_of (fs @ clock @ net @ pure)
 
-  let effect_compiler_prims =
-    [ "%perform"; "%reperform"; "%resume" ]
+  (* These run code chosen by their arguments. *)
+  let control_prims =
+    [ "%perform"; "%reperform"; "%resume"; "%apply"; "%revapply"; "%lazy_force" ]
 
   let classify_primitive name =
     match Hashtbl.find_opt prim_table name with
     | Some outcome -> outcome
     | None ->
         if String.length name > 0 && name.[0] = '%'
-           && not (List.mem name effect_compiler_prims)
+           && not (List.mem name control_prims)
         then Pure
         else Unknown ("unmodeled primitive " ^ name)
 
@@ -182,11 +204,9 @@ module Seed = struct
         "Stdlib.close_in"; "Stdlib.close_in_noerr";
         "Stdlib.close_out"; "Stdlib.close_out_noerr";
         "Stdlib__In_channel.open_text"; "Stdlib__In_channel.open_bin";
-        "Stdlib__In_channel.open_gen"; "Stdlib__In_channel.with_open_text";
-        "Stdlib__In_channel.with_open_bin"; "Stdlib__In_channel.with_open_gen";
+        "Stdlib__In_channel.open_gen";
         "Stdlib__Out_channel.open_text"; "Stdlib__Out_channel.open_bin";
-        "Stdlib__Out_channel.open_gen"; "Stdlib__Out_channel.with_open_text";
-        "Stdlib__Out_channel.with_open_bin"; "Stdlib__Out_channel.with_open_gen";
+        "Stdlib__Out_channel.open_gen";
         "Stdlib__Sys.file_exists"; "Stdlib__Sys.is_directory";
         "Stdlib__Sys.is_regular_file"; "Stdlib__Sys.remove";
         "Stdlib__Sys.rename"; "Stdlib__Sys.chdir"; "Stdlib__Sys.mkdir";
@@ -213,7 +233,7 @@ module Seed = struct
         "Stdlib.ref"; "Stdlib.incr"; "Stdlib.decr";
         "Stdlib__Option.is_none"; "Stdlib__Option.is_some";
         "Stdlib__Option.value"; "Stdlib__Option.get";
-        "Stdlib__Option.some"; "Stdlib__Option.equal";
+        "Stdlib__Option.some";
         "Stdlib__Int.add"; "Stdlib__Int.sub"; "Stdlib__Int.mul";
         "Stdlib__Int.div"; "Stdlib__Int.rem"; "Stdlib__Int.succ";
         "Stdlib__Int.pred"; "Stdlib__Int.abs"; "Stdlib__Int.max";
@@ -240,8 +260,7 @@ module Seed = struct
         "Stdlib__Array.make"; "Stdlib__Array.sub"; "Stdlib__Array.copy";
         "Stdlib__Array.append"; "Stdlib__Array.concat";
         "Stdlib__Array.to_list"; "Stdlib__Array.of_list";
-        "Stdlib__Fun.id"; "Stdlib__Fun.const"; "Stdlib__Fun.flip";
-        "Stdlib__Fun.negate" ]
+        "Stdlib__Fun.id"; "Stdlib__Fun.const" ]
       |> List.map (fun s -> s, Pure)
     in
     table_of (fs @ clock @ pure)
@@ -304,11 +323,15 @@ let add_edge node edge =
 
 let rec join_vals a b =
   match a, b with
-  | Non_fun, x | x, Non_fun -> x
-  | Multi xs, Multi ys -> Multi (xs @ ys)
-  | Multi xs, y -> Multi (y :: xs)
-  | x, Multi ys -> Multi (x :: ys)
-  | x, y -> if x = y then x else Multi [x; y]
+  | Never, x | x, Never -> x
+  | Multi xs, y | y, Multi xs -> List.fold_left add_target y xs
+  | x, y -> add_target x y
+
+and add_target v x =
+  match v, x with
+  | _, Multi _ -> join_vals x v
+  | Multi xs, _ -> if List.mem x xs then v else Multi (x :: xs)
+  | _ -> if v = x then v else Multi [v; x]
 
 let rec bind_pattern : type k. abs_val Ident.Map.t -> k general_pattern -> abs_val -> abs_val Ident.Map.t =
   fun env p v ->
@@ -319,6 +342,11 @@ let rec bind_pattern : type k. abs_val Ident.Map.t -> k general_pattern -> abs_v
   | _ ->
       let names = pat_bound_idents p in
       List.fold_left (fun env id -> Ident.Map.add id (Param { id = None; name = Ident.name id }) env) env names
+
+let forces_lazy pat =
+  exists_general_pattern
+    { f = (fun (type k) (p : k general_pattern) ->
+        match p.pat_desc with Tpat_lazy _ -> true | _ -> false) } pat
 
 let function_arity params body =
   List.length params + match body with Tfunction_body _ -> 0 | Tfunction_cases _ -> 1
@@ -333,6 +361,11 @@ let analyze_structure t ~modname structure =
     | [member], Some table -> Hashtbl.find_opt table member
     | _ -> None
   in
+  let bind : type k. node -> abs_val Ident.Map.t -> k general_pattern -> abs_val -> abs_val Ident.Map.t =
+    fun current env pat v ->
+    if forces_lazy pat then add_unknown current "unresolved lazy force" [];
+    bind_pattern env pat v
+  in
   let rec analyze_expr current env e =
     match e.exp_desc with
     | Texp_ident (path, _lid, desc) ->
@@ -343,7 +376,7 @@ let analyze_structure t ~modname structure =
                | `Ok (id, parts) -> display_of_parts id parts
                | `Contains_apply -> prim.prim_name
              in
-             Prim_ref { display; prim = prim.prim_name; remaining = max 1 prim.prim_arity }
+             Prim_ref { display; prim = prim.prim_name; remaining = max 1 prim.prim_arity; captured = [] }
          | Val_reg | Val_anc _ ->
              (match normalized with
               | Path.Pident id ->
@@ -363,7 +396,7 @@ let analyze_structure t ~modname structure =
                        if Ident.persistent id then
                          let canonical = canonical_of_parts id parts in
                          let display = display_of_parts id parts in
-                         Sym_ref { canonical; display; remaining = 1; captured = [] }
+                         Sym_ref { canonical; display; arity = declared_arity desc.val_type; captured = [] }
                        else
                          match resolve_module_member id parts with
                          | Some v -> v
@@ -413,24 +446,29 @@ let analyze_structure t ~modname structure =
         ignore (analyze_expr current env hi);
         ignore (analyze_expr current env body);
         Non_fun
+    | Texp_assert ({ exp_desc = Texp_construct (_, { cstr_name = "false"; _ }, []); _ }, _) -> Never
     | Texp_assert (cond, _) ->
         ignore (analyze_expr current env cond);
         Non_fun
     | Texp_lazy x ->
-        let v = analyze_expr current env x in
-        (match v with Non_fun -> Non_fun | _ -> Unknown_callable "lazy value")
+        (* Creating the value runs nothing. Forcing it runs this node. *)
+        let node = new_node t ~canonical:(Printf.sprintf "%s.<lazy#%d>" current.canonical t.next_id)
+          ~display:(if current.display = "" then "<lazy>" else current.display)
+          ~public:false ~arity:0 in
+        node.return_val <- analyze_expr node env x;
+        Suspended node.id
     | Texp_match (scrutinee, comp_cases, val_cases, _) ->
         ignore (analyze_expr current env scrutinee);
         let step_case : type k. k case -> abs_val -> abs_val = fun case acc ->
-          let env' = bind_pattern env case.c_lhs Non_fun in
+          let env' = bind current env case.c_lhs Non_fun in
           Option.iter (fun g -> ignore (analyze_expr current env' g)) case.c_guard;
           join_vals acc (analyze_expr current env' case.c_rhs)
         in
-        let acc = List.fold_left (fun a c -> step_case c a) Non_fun comp_cases in
+        let acc = List.fold_left (fun a c -> step_case c a) Never comp_cases in
         List.fold_left (fun a c -> step_case c a) acc val_cases
     | Texp_try (body, val_cases, eff_cases) ->
         let step_case case acc =
-          let env' = bind_pattern env case.c_lhs Non_fun in
+          let env' = bind current env case.c_lhs Non_fun in
           Option.iter (fun g -> ignore (analyze_expr current env' g)) case.c_guard;
           join_vals acc (analyze_expr current env' case.c_rhs)
         in
@@ -441,7 +479,7 @@ let analyze_structure t ~modname structure =
         let env' =
           List.fold_left (fun env vb ->
             let v = analyze_binding current env ~prefix:current.canonical vb in
-            bind_pattern env vb.vb_pat v) env bindings
+            bind current env vb.vb_pat v) env bindings
         in
         analyze_expr current env' body
     | Texp_let (Recursive, bindings, body) ->
@@ -458,17 +496,18 @@ let analyze_structure t ~modname structure =
         Node_ref { id = id.id; remaining = id.arity; captured = [] }
     | Texp_apply (fn, args) ->
         let fn_val = analyze_expr current env fn in
-        let actual =
-          List.filter_map (function _, Arg x -> Some (analyze_expr current env x) | _, Omitted _ -> None) args
+        let args =
+          List.map (function
+            | _, Arg x -> Some (analyze_expr current env x)
+            | _, Omitted _ -> None) args
         in
-        let argc = List.length actual in
-        (match fn.exp_desc, actual with
-         | Texp_ident (_, _, { val_kind = Val_prim { prim_name = "%revapply"; _ }; _ }), [x; f]
-         | Texp_ident (_, _, { val_kind = Val_prim { prim_name = "%apply"; _ }; _ }), [f; x] ->
-             apply_val current ~actual:[x] f 1
-         | _ ->
-             if argc = 0 then fn_val
-             else apply_val current ~actual fn_val argc)
+        (* Arguments after an omitted label do not reach the function yet. *)
+        let rec supplied = function
+          | Some v :: rest -> v :: supplied rest
+          | None :: _ | [] -> []
+        in
+        let result = apply_val current fn_val (supplied args) in
+        if List.mem None args then Unknown_callable "partial labeled application" else result
     | Texp_send (obj, _) ->
         ignore (analyze_expr current env obj);
         add_unknown current "unresolved method dispatch" [];
@@ -488,58 +527,76 @@ let analyze_structure t ~modname structure =
         Non_fun
     | Texp_letop { let_; ands; body; _ } ->
         List.iter (fun op -> ignore (analyze_expr current env op.bop_exp)) (let_ :: ands);
-        let env' = bind_pattern env body.c_lhs Non_fun in
+        let env' = bind current env body.c_lhs Non_fun in
         Option.iter (fun g -> ignore (analyze_expr current env' g)) body.c_guard;
         ignore (analyze_expr current env' body.c_rhs);
         add_unknown current ("unresolved binding operator " ^ let_.bop_op_name.txt) [];
         Non_fun
     | Texp_unreachable | Texp_extension_constructor _ -> Non_fun
 
-  and apply_val current ?(actual = []) fn argc =
+  (* Apply [fn] to one or more arguments. Any beyond its arity go to the result. *)
+  and apply_val current fn actual =
+    let argc = List.length actual in
+    if argc = 0 then fn else
     match fn with
-    | Prim_ref { display; prim; remaining } ->
-        if argc < remaining then Prim_ref { display; prim; remaining = remaining - argc }
-        else begin
-          record_prim_name current prim;
-          (match Seed.classify_primitive prim with
-           | Cap cap -> add_cap current cap [display]
-           | Pure -> ()
-           | Unknown reason -> add_unknown current reason [display]);
-          if argc > remaining then begin
-            add_unknown current ("unresolved over-applied return of " ^ display) [display];
-            Unknown_callable display
-          end else Non_fun
-        end
-    | Sym_ref { canonical; display; remaining; captured } ->
+    | Never -> Never
+    | Prim_ref { display; prim; remaining; captured } ->
         let args = captured @ actual in
         if argc < remaining then
-          Sym_ref { canonical; display; remaining = remaining - argc; captured = args }
-        else begin
-          add_edge current (Sym_edge { canonical; display; args = Some args });
-          if argc > remaining then Sym_ref { canonical; display; remaining = 1; captured = [] }
-          else Non_fun
-        end
+          Prim_ref { display; prim; remaining = remaining - argc; captured = args }
+        else
+          let now = List.take (List.length captured + remaining) args in
+          let result = match prim, now with
+            | "%apply", [f; x] | "%revapply", [x; f] -> apply_val current f [x]
+            | "%lazy_force", [v] -> force_val current v
+            | ("%raise" | "%reraise" | "%raise_notrace" | "%raise_with_backtrace"), _ -> Never
+            | ("%identity" | "%opaque"), [v] -> v
+            | _ ->
+                record_prim_name current prim;
+                (match Seed.classify_primitive prim with
+                 | Cap cap -> add_cap current cap [display]
+                 | Pure -> ()
+                 | Unknown reason -> add_unknown current reason [display]);
+                Non_fun
+          in
+          apply_val current result (List.drop remaining actual)
+    | Sym_ref { canonical; display; arity; captured } ->
+        (* The declared type may hide a body that runs after fewer arguments.
+           [solve] checks the count against the definition when it has one. *)
+        let args = captured @ actual in
+        add_edge current (Sym_edge { canonical; display; arity; args = Some args });
+        if List.length args < arity then Sym_ref { canonical; display; arity; captured = args }
+        else if List.mem canonical ["Stdlib.failwith"; "Stdlib.invalid_arg"] then Never
+        else Non_fun
     | Node_ref { id; remaining; captured } ->
-        let callee = Hashtbl.find t.nodes id in
-        let args = captured @ actual in
         if argc < remaining then
-          Node_ref { id; remaining = remaining - argc; captured = args }
+          Node_ref { id; remaining = remaining - argc; captured = captured @ actual }
         else begin
-          add_edge current (Node_edge (id, Some args));
-          if argc > remaining then apply_val current callee.return_val (argc - remaining)
-          else callee.return_val
+          add_edge current (Node_edge (id, Some (captured @ List.take remaining actual)));
+          apply_val current (Hashtbl.find t.nodes id).return_val (List.drop remaining actual)
         end
     | Param { id; name } ->
-        current.direct_invoked <- (id, name) :: current.direct_invoked;
-        add_unknown current ("opaque callback " ^ name) [name];
+        current.direct_invoked <- (id, name, argc) :: current.direct_invoked;
+        add_unknown current (callback_reason id name) [name];
         Unknown_callable ("callback " ^ name)
     | Unknown_callable desc ->
         add_unknown current ("unresolved call (" ^ desc ^ ")") [];
         Unknown_callable desc
     | Multi vs ->
-        List.fold_left (fun acc v -> join_vals acc (apply_val current ~actual v argc)) Non_fun vs
-    | Non_fun ->
+        List.fold_left (fun acc v -> join_vals acc (apply_val current v actual)) Never vs
+    | Non_fun | Suspended _ ->
         add_unknown current "unresolved call" [];
+        Non_fun
+
+  and force_val current = function
+    | Never -> Never
+    | Suspended id ->
+        add_edge current (Node_edge (id, None));
+        (Hashtbl.find t.nodes id).return_val
+    | Multi vs ->
+        List.fold_left (fun acc v -> join_vals acc (force_val current v)) Never vs
+    | _ ->
+        add_unknown current "unresolved lazy force" [];
         Non_fun
 
   and analyze_function_body node env params body =
@@ -561,7 +618,7 @@ let analyze_structure t ~modname structure =
     node.param_ids <- List.map (fun (pid, pname, _) -> pid, pname) param_infos @ extra;
     let env' =
       List.fold_left (fun env (pid, pname, pat) ->
-        bind_pattern env pat (Param { id = pid; name = pname })) env param_infos
+        bind node env pat (Param { id = pid; name = pname })) env param_infos
     in
     match body with
     | Tfunction_body body_expr ->
@@ -569,9 +626,9 @@ let analyze_structure t ~modname structure =
     | Tfunction_cases { cases; param; _ } ->
         let env' = Ident.Map.add param (Param { id = None; name = "match_arg" }) env' in
         List.fold_left (fun acc case ->
-          let cenv = bind_pattern env' case.c_lhs Non_fun in
+          let cenv = bind node env' case.c_lhs Non_fun in
           Option.iter (fun g -> ignore (analyze_expr node cenv g)) case.c_guard;
-          join_vals acc (analyze_expr node cenv case.c_rhs)) Non_fun cases
+          join_vals acc (analyze_expr node cenv case.c_rhs)) Never cases
 
   and analyze_binding current env ~prefix (vb : value_binding) =
     match vb.vb_pat.pat_desc, vb.vb_expr.exp_desc with
@@ -616,7 +673,7 @@ let analyze_structure t ~modname structure =
         if List.memq vb processed then env
         else
           let v = analyze_binding current env ~prefix vb in
-          bind_pattern env vb.vb_pat v) env' bindings
+          bind current env vb.vb_pat v) env' bindings
     in
     List.iter (fun (_, _, node, params, body) ->
       node.return_val <- analyze_function_body node env' params body) pre;
@@ -649,7 +706,7 @@ let analyze_structure t ~modname structure =
         let env' =
           List.fold_left (fun env vb ->
             let v = analyze_binding current env ~prefix vb in
-            bind_pattern env vb.vb_pat v) env bindings
+            bind current env vb.vb_pat v) env bindings
         in
         let bound =
           List.filter_map (fun vb ->
@@ -758,7 +815,7 @@ let merge_unknowns dst prefix src_unknowns =
   in
   !changed, next
 
-let solve t =
+let solve ?(fingerprints = true) t =
   let count = t.next_id in
   let caps = Array.init count (fun id -> (Hashtbl.find t.nodes id).direct_caps) in
   let unknowns =
@@ -780,7 +837,7 @@ let solve t =
     | Node_edge (id, args) ->
         let callee = Hashtbl.find t.nodes id in
         `Node (id, callee.display, args)
-    | Sym_edge { canonical; display; args } ->
+    | Sym_edge { canonical; display; args; _ } ->
         match Hashtbl.find_opt t.by_symbol canonical with
         | Some id ->
             let callee = Hashtbl.find t.nodes id in
@@ -833,16 +890,22 @@ let solve t =
                  | Cap cap -> record_cap id cap [display]
                  | Pure -> ()
                  | Unknown reason -> record_unknown id reason [display])
-    | Param { name; _ } -> record_unknown id ("opaque callback " ^ name) [name]
+    | Param { id = pid; name } -> record_unknown id (callback_reason pid name) [name]
     | Unknown_callable desc -> record_unknown id ("unresolved alias (" ^ desc ^ ")") []
     | Multi xs -> List.iter (expand_alias id) xs
-    | Node_ref _ | Non_fun -> ()
+    | Node_ref _ | Non_fun | Never | Suspended _ -> ()
   in
   for id = 0 to count - 1 do
     let node = Hashtbl.find t.nodes id in
     Option.iter (expand_alias id) node.alias;
     List.iter (fun edge ->
-      match resolve_edge node edge with
+      let resolved = resolve_edge node edge in
+      (match edge, resolved with
+       | Sym_edge { display; arity; args = Some args; _ }, (`Imported _ | `Ext _)
+         when List.length args > arity ->
+           record_unknown id "unresolved over-applied return" [display]
+       | _ -> ());
+      match resolved with
       | `Node _ -> ()
       | `Imported (display, imp_display, imp_summary) ->
           apply_import id display imp_display imp_summary
@@ -857,10 +920,10 @@ let solve t =
     let rec of_val acc = function
       | Node_ref { id; captured; _ } ->
           Node_edge (id, if captured = [] then None else Some captured) :: acc
-      | Sym_ref { canonical; display; captured; _ } ->
-          Sym_edge { canonical; display; args = if captured = [] then None else Some captured } :: acc
+      | Sym_ref { canonical; display; arity; captured } ->
+          Sym_edge { canonical; display; arity; args = if captured = [] then None else Some captured } :: acc
       | Multi xs -> List.fold_left of_val acc xs
-      | Prim_ref _ | Param _ | Unknown_callable _ | Non_fun -> acc
+      | Prim_ref _ | Param _ | Unknown_callable _ | Non_fun | Never | Suspended _ -> acc
     in
     match node.alias with None -> [] | Some v -> of_val [] v
   in
@@ -869,14 +932,17 @@ let solve t =
     Array.init count (fun id ->
       (Hashtbl.find t.nodes id).direct_invoked)
   in
-  let has_invoked id pid =
-    List.exists (function Some x, _ -> Ident.same x pid | None, _ -> false) invoked.(id)
+  (* The most arguments [id] passes to its parameter [pid], if it calls it. *)
+  let invoked_args id pid =
+    List.fold_left (fun most -> function
+      | Some x, _, n when Ident.same x pid -> max most (Some n)
+      | _ -> most) None invoked.(id)
   in
-  let add_invoked id pid pname =
-    if not (has_invoked id pid) then begin
-      invoked.(id) <- (Some pid, pname) :: invoked.(id);
+  let add_invoked id pid pname n =
+    invoked_args id pid < Some n && begin
+      invoked.(id) <- (Some pid, pname, n) :: invoked.(id);
       true
-    end else false
+    end
   in
   let inv_dirty = ref true in
   while !inv_dirty do
@@ -890,21 +956,21 @@ let solve t =
             let callee = Hashtbl.find t.nodes callee_id in
             if callee_display = node.display then
               List.iter (function
-                | Some pid, pname ->
+                | Some pid, pname, n ->
                     if List.exists (function Some x, _ -> Ident.same x pid | _ -> false) node.param_ids
-                       && add_invoked id pid pname
+                       && add_invoked id pid pname n
                     then inv_dirty := true
-                | None, _ -> ()) invoked.(callee_id);
+                | None, _, _ -> ()) invoked.(callee_id);
             (match args_opt with
              | None -> ()
              | Some actuals ->
                  List.iteri (fun idx (cal_pid_opt, _) ->
-                   match cal_pid_opt with
-                   | Some cal_pid when has_invoked callee_id cal_pid && idx < List.length actuals ->
+                   match Option.bind cal_pid_opt (invoked_args callee_id) with
+                   | Some n when idx < List.length actuals ->
                        let rec collect_param = function
                          | Param { id = Some pid; name } ->
-                             if add_invoked id pid name then inv_dirty := true;
-                             record_unknown id ("opaque callback " ^ name) [name]
+                             if add_invoked id pid name n then inv_dirty := true;
+                             record_unknown id (callback_reason (Some pid) name) [name]
                          | Multi xs -> List.iter collect_param xs
                          | _ -> ()
                        in
@@ -914,13 +980,20 @@ let solve t =
   done;
   (* Expand supplied concrete callback arguments and mask satisfied formal callback unknowns per call edge. *)
   let extra_node_edges = Array.make count [] in
-  let rec apply_supplied_callback id = function
-    | Node_ref { id = fn_id; _ } ->
-        extra_node_edges.(id) <- (fn_id, []) :: extra_node_edges.(id)
-    | Sym_ref { canonical; display; _ } ->
+  let rec call_value id n = function
+    | Never -> ()
+    | Node_ref { id = fn_id; remaining; _ } ->
+        extra_node_edges.(id) <- (fn_id, []) :: extra_node_edges.(id);
+        if n > remaining then
+          call_value id (n - remaining) (Hashtbl.find t.nodes fn_id).return_val
+    | Sym_ref { canonical; display; arity; captured } ->
+        let total = List.length captured + n in
         (match Hashtbl.find_opt t.by_symbol canonical with
-         | Some fn_id -> extra_node_edges.(id) <- (fn_id, []) :: extra_node_edges.(id)
+         | Some fn_id ->
+             extra_node_edges.(id) <- (fn_id, []) :: extra_node_edges.(id);
+             call_result id fn_id total
          | None ->
+             if total > arity then record_unknown id "unresolved over-applied return" [display];
              match Hashtbl.find_opt t.imports canonical with
              | Some (imp_display, imp_summary) -> apply_import id display imp_display imp_summary
              | None ->
@@ -928,22 +1001,35 @@ let solve t =
                  | Cap cap -> record_cap id cap [display]
                  | Pure -> ()
                  | Unknown reason -> record_unknown id reason [display])
-    | Prim_ref { display; prim; _ } ->
+    | Prim_ref { display; prim; remaining; _ } ->
+        if n > remaining then record_unknown id "unresolved over-applied return" [display];
         if String.length prim > 0 && prim.[0] <> '%' then
           prims.(id) <- StrSet.add prim prims.(id);
         (match Seed.classify_primitive prim with
          | Cap cap -> record_cap id cap [display]
          | Pure -> ()
          | Unknown reason -> record_unknown id reason [display])
-    | Param { name; _ } ->
-        record_unknown id ("opaque callback " ^ name) [name]
-    | Multi xs -> List.iter (apply_supplied_callback id) xs
-    | Non_fun | Unknown_callable _ ->
+    | Param { id = pid; name } ->
+        record_unknown id (callback_reason pid name) [name]
+    | Multi xs -> List.iter (call_value id n) xs
+    | Non_fun | Unknown_callable _ | Suspended _ ->
         record_unknown id "unresolved callback" []
+  (* [total] arguments may run more than the callee's own body. *)
+  and call_result id callee_id total =
+    let callee = Hashtbl.find t.nodes callee_id in
+    if callee.arity = 0 then
+      call_value id total (Option.value callee.alias ~default:Non_fun)
+    else if total > callee.arity then
+      call_value id (total - callee.arity) callee.return_val
   in
   let resolved_edges =
     Array.init count (fun id ->
       let node = Hashtbl.find t.nodes id in
+      List.iter (fun edge ->
+        match edge, resolve_edge node edge with
+        | Sym_edge { args = Some args; _ }, `Node (callee_id, _, _) ->
+            call_result id callee_id (List.length args)
+        | _ -> ()) node.edges;
       List.filter_map (fun edge ->
         match resolve_edge node edge with
         | `Ext _ | `Imported _ -> None
@@ -953,10 +1039,10 @@ let solve t =
               | None -> []
               | Some actuals ->
                   List.mapi (fun idx (cal_pid_opt, cal_pname) ->
-                    match cal_pid_opt with
-                    | Some cal_pid when has_invoked callee_id cal_pid && idx < List.length actuals ->
-                        apply_supplied_callback id (List.nth actuals idx);
-                        Some ("opaque callback " ^ cal_pname)
+                    match Option.bind cal_pid_opt (invoked_args callee_id) with
+                    | Some n when idx < List.length actuals ->
+                        call_value id n (List.nth actuals idx);
+                        Some (callback_reason cal_pid_opt cal_pname)
                     | _ -> None) callee.param_ids
                   |> List.filter_map Fun.id
             in
@@ -1022,6 +1108,13 @@ let solve t =
         | _ -> assert false) resolved_edges.(id)
     done
   done;
+  let public_unknowns id =
+    StrMap.fold (fun reason path merged ->
+      StrMap.update (public_reason reason) (function
+        | None -> Some path
+        | Some prev -> Some (best_path prev path)) merged) unknowns.(id) StrMap.empty
+    |> unknown_list
+  in
   let build_summary id =
     let node = Hashtbl.find t.nodes id in
     let strip_self path =
@@ -1034,9 +1127,8 @@ let solve t =
       |> List.map (fun (c, p) -> c, strip_self p)
     in
     let unk =
-      unknown_list unknowns.(id)
+      public_unknowns id
       |> List.map (fun u -> { u with path = strip_self u.path })
-      |> List.sort (fun a b -> String.compare a.reason b.reason)
     in
     { capabilities; unknowns = unk; assumptions = StrSet.elements assumptions.(id) }
   in
@@ -1069,11 +1161,10 @@ let solve t =
       Printf.bprintf buf "N%d:%s:arity=%d:params=[%s]\n"
         idx label n.arity (String.concat "," (List.map snd n.param_ids));
       CapMap.iter (fun c p ->
-        Printf.bprintf buf "C:%s=%s\n" (Contracts.capability_name c) (String.concat "->" p)) n.direct_caps;
+        Printf.bprintf buf "C:%s=%s\n" (Contracts.capability_name c) (String.concat "->" p)) caps.(u);
       List.iter (fun (uk : unknown_edge) ->
-        Printf.bprintf buf "U:%s=%s\n" uk.reason (String.concat "->" uk.path))
-        (List.sort (fun a b -> String.compare a.reason b.reason) n.direct_unknowns);
-      List.iter (fun p -> Printf.bprintf buf "P:%s\n" p) (StrSet.elements n.direct_prims);
+        Printf.bprintf buf "U:%s=%s\n" uk.reason (String.concat "->" uk.path)) (public_unknowns u);
+      List.iter (fun p -> Printf.bprintf buf "P:%s\n" p) (StrSet.elements prims.(u));
       List.iter (fun a -> Printf.bprintf buf "A:%s\n" a) (StrSet.elements assumptions.(u));
       List.iter (fun edge ->
         match resolve_edge n edge with
@@ -1092,7 +1183,7 @@ let solve t =
             Printf.bprintf buf "E:%s=%s\n" display tag) (n.edges @ alias_edges n);
       let outs =
         List.map (fun (v, masked) ->
-          Hashtbl.find assigned v, String.concat "," (List.sort String.compare masked))
+          Hashtbl.find assigned v, String.concat "," (List.sort String.compare (List.map public_reason masked)))
           resolved_edges.(u)
         |> List.sort compare
       in
@@ -1105,7 +1196,7 @@ let solve t =
   Hashtbl.iter (fun symbol id ->
     Hashtbl.replace summaries symbol (build_summary id);
     Hashtbl.replace prim_tbl symbol (StrSet.elements prims.(id));
-    Hashtbl.replace fp_tbl symbol (compute_fingerprint id)) t.by_symbol;
+    if fingerprints then Hashtbl.replace fp_tbl symbol (compute_fingerprint id)) t.by_symbol;
   let inits = Hashtbl.create 16 in
   Hashtbl.iter (fun modname id ->
     Hashtbl.replace inits modname (build_summary id)) t.module_inits;

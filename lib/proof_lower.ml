@@ -100,6 +100,17 @@ and match_cases t env guard subject = function
         let selected = evaluate t bindings (IR.branch t guard test true) case.c_rhs in
         IR.merge t loc test selected (match_cases t env (IR.branch t guard test false) subject rest)
 
+let stores_array e =
+  let found = ref false in
+  let expr sub e =
+    (match e.exp_desc with
+     | Texp_ident (_, _, {val_kind=Val_prim {prim_name="%array_safe_set"; _}; _}) -> found := true
+     | _ -> ());
+    Tast_iterator.default_iterator.expr sub e in
+  let iterator = {Tast_iterator.default_iterator with expr} in
+  iterator.expr iterator e;
+  !found
+
 let loop t outer binding initial =
   let id = match binding.vb_pat.pat_desc with
     | Tpat_var (id, _, _) -> id
@@ -129,6 +140,9 @@ let loop t outer binding initial =
   let start = call outer entry initial in
   IR.prove t invariant.exp_loc "invariant initial" entry
     (evaluate t (bind_all start) entry invariant);
+  (* The loop head stands for every iteration, so only the invariant may
+     describe an array that a step writes. *)
+  if stores_array binding.vb_expr then IR.forget_writes t;
   let arbitrary = List.mapi (fun i (_, name) ->
     IR.arbitrary_int t (Printf.sprintf "loop.%d.%s" i name)) variables in
   let env = bind_all arbitrary in

@@ -209,4 +209,147 @@ let () =
      | _ -> failwith "expected fs_use to inherit filesystem cleanly");
     (match Capability_analysis.find res "Use_iter.opaque_use" with
      | Some s -> assert (s.unknowns <> [])
-     | None -> failwith "missing Use_iter.opaque_use"))
+     | None -> failwith "missing Use_iter.opaque_use"));
+
+  (* 5. A call whose target the analysis cannot see must leave the summary
+     open. Reporting it as closed turns [needs {}] into a false proof. *)
+  let modules = [
+    "Hooks", {|
+      let hook = ref (fun () -> "")
+      let latest = !hook
+      let get () = !hook
+      let call_twice f = f () ()
+      let traverse f = function [] -> () | x :: _ -> f x
+    |};
+    "Escape", {|
+      let hook = ref (fun () -> "")
+      let hooks : (unit -> string) list ref = ref []
+      let pure () = ""
+      type box = { run : unit -> string }
+      let box = { run = Sys.getcwd }
+
+      let join_ref c = (if c then !hook else pure) ()
+      let join_ref_flipped c = (if c then pure else !hook) ()
+      let join_field c = (if c then box.run else pure) ()
+      let join_match c = (match c with 0 -> pure | 1 -> !hook | _ -> pure) ()
+      let join_try () = (try !hook with Not_found -> pure) ()
+
+      let through_id () = Fun.id Sys.getcwd ()
+      let through_default o = Option.value o ~default:pure ()
+      let through_default_bound o =
+        let f = Option.value o ~default:pure in f ()
+      let through_flip () = Fun.flip (fun () p -> Sys.file_exists p) "/" ()
+      let through_negate () = Fun.negate Sys.file_exists "/"
+      let through_equal a b =
+        Option.equal (fun p q -> Sys.file_exists p && q = "") a b
+      let through_apply () = let app = ( @@ ) in app Sys.getcwd ()
+
+      let cwd = lazy (Sys.getcwd ())
+      let forced () = Lazy.force cwd
+      let forced_param l = Lazy.force l
+      let forced_pattern (lazy (v : string)) = v
+
+      let call_all f =
+        (match !hooks with f :: _ -> ignore (f ()) | [] -> ());
+        ignore (f ())
+      let same_name () = call_all pure
+
+      let labelled ~a ~b = ignore b; a ()
+      let reordered () = let p = labelled ~b:pure in p ~a:Sys.getcwd
+
+      let rec even_hook n = if n = 0 then pure else odd_hook (n - 1)
+      and odd_hook n = if n = 0 then !hook else even_hook (n - 1)
+      let mutual () = even_hook 1 ()
+    |};
+    "Cross", {|
+      let alias () = Hooks.latest ()
+      let returned () = Hooks.get () ()
+      let callback_result () = Hooks.call_twice (fun () -> Sys.getcwd)
+      let callback_hook () = Hooks.call_twice (fun () -> !Hooks.hook)
+      let nested () = Hooks.traverse (fun f -> ignore (f ())) !Escape.hooks
+    |} ] in
+  let res = Sys_util.with_temp_dir "cap-escape" (fun dir ->
+    let t = Capability_analysis.create () in
+    List.iter (fun (modname, src) ->
+      let base = Filename.concat dir (String.uncapitalize_ascii modname) in
+      let ml = base ^ ".ml" in
+      Sys_util.write_file ml src;
+      match Frontend.with_implementation ~ast:(Frontend.parse_file Parse.implementation ~filename:ml ml)
+          ~include_dirs:[dir] ~hidden_include_dirs:[] ~output_prefix:base ~emit_cmi:true
+          ~nostdlib:false ~no_alias_deps:false ~open_modules:[] ~filename:ml ~modname ""
+          (fun _ impl -> impl.structure, impl.signature)
+      with
+      | Ok (structure, signature) ->
+          Capability_analysis.add_implementation t ~modname structure signature
+      | Error e -> failwith e.Frontend.msg) modules;
+    Capability_analysis.solve t) in
+  let false_proofs = List.filter (fun sym ->
+    match Capability_analysis.find res sym with
+    | Some { capabilities = []; unknowns = []; _ } -> true
+    | Some _ -> false
+    | None -> failwith ("missing summary for " ^ sym))
+    [ "Escape.join_ref"; "Escape.join_ref_flipped"; "Escape.join_field";
+      "Escape.join_match"; "Escape.join_try";
+      "Escape.through_id"; "Escape.through_default"; "Escape.through_default_bound";
+      "Escape.through_flip"; "Escape.through_negate"; "Escape.through_equal";
+      "Escape.through_apply"; "Escape.forced"; "Escape.forced_param";
+      "Escape.forced_pattern"; "Escape.same_name"; "Escape.reordered"; "Escape.mutual";
+      "Cross.alias"; "Cross.returned"; "Cross.callback_result"; "Cross.callback_hook";
+      "Cross.nested" ] in
+  if false_proofs <> [] then
+    failwith ("closed summaries for unresolved calls: " ^ String.concat ", " false_proofs);
+
+  (* 6. Resolved targets must stay provable. *)
+  let res = run_multi [ "Closed", {|
+      let one () = 1
+      let two () = 2
+      let choose c = (if c then one else two) ()
+      let diverging c = (if c then one else raise Exit) ()
+      let failing c = (match c with 0 -> one | 1 -> failwith "no" | _ -> assert false) ()
+      let number c = if c then one () else 0
+      let curried a = fun b -> a + b
+      let over a = curried a 1
+      let identity x = Fun.id x
+      let default o = Option.value o ~default:0
+      let piped x = x |> succ |> curried 1
+      let local_lazy x = let l = lazy (x + 1) in Lazy.force l
+      let fs_lazy () = let l = lazy (Sys.getcwd ()) in Lazy.force l
+    |} ] in
+  let check sym caps =
+    match Capability_analysis.find res sym with
+    | Some s when List.map fst s.capabilities = caps && s.unknowns = [] -> ()
+    | Some s -> failwith (sym ^ " lost precision: " ^ Capability_analysis.format_summary s
+        ^ String.concat "; " (List.map (fun (u : Capability_analysis.unknown_edge) -> u.reason) s.unknowns))
+    | None -> failwith ("missing summary for " ^ sym)
+  in
+  List.iter (fun name -> check ("Closed." ^ name) [])
+    [ "choose"; "diverging"; "failing"; "number"; "over"; "identity"; "default";
+      "piped"; "local_lazy" ];
+  check "Closed.fs_lazy" [Contracts.Filesystem];
+
+  (* 7. Higher-order channel helpers must not hide callback effects. *)
+  let res = run_multi [ "ChannelCb", {|
+      let hidden_clock p =
+        In_channel.with_open_text p (fun _ -> ignore (Sys.time ()))
+      let hidden_out p =
+        Out_channel.with_open_text p (fun _ -> ignore (Sys.time ()))
+    |} ] in
+  List.iter (fun sym ->
+    match Capability_analysis.find res sym with
+    | Some s when s.unknowns = [] ->
+        failwith (sym ^ " produced a closed summary despite unanalyzed callback")
+    | Some _ -> ()
+    | None -> failwith ("missing summary for " ^ sym))
+    [ "ChannelCb.hidden_clock"; "ChannelCb.hidden_out" ];
+
+  (* 8. Fingerprint must change when a callback passes a different external function. *)
+  let fp_of body =
+    let res = run_multi [ "Fp", "let apply g = g ()\nlet f () = " ^ body ] in
+    match Capability_analysis.definition_fingerprint res "Fp.f" with
+    | Some fp -> fp
+    | None -> failwith "missing fingerprint for Fp.f"
+  in
+  let fp_pure = fp_of "apply ignore" in
+  let fp_fs = fp_of "ignore (apply Sys.getcwd)" in
+  if fp_pure = fp_fs then
+    failwith "capability fingerprint collided for pure vs filesystem external callback"

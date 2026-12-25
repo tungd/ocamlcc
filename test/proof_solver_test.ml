@@ -81,9 +81,15 @@ let () =
   Sys_util.with_temp_dir "solver-cache-" (fun root ->
     Unix.putenv "OCC_CACHE" (Filename.concat root "cache");
     let solver = require (create ~root ~timeout_ms:4000 ~export:None) in
+    let feasible smt = require (solve ~feasibility:true solver
+        ~name:"Range.safe" ~inputs:["x","v0"] ~smt) in
     let solve smt = require (solve solver ~name:"Range.safe" ~inputs:["x","v0"] ~smt) in
     assert (solve safe = (Proved,false));
     assert (solve safe = (Proved,true));
+    assert (feasible safe = (Inconsistent,false));
+    assert (feasible safe = (Inconsistent,false));
+    assert (feasible unsafe = (Proved,false));
+    assert (feasible unsafe = (Proved,true));
     assert (solve ("; changed assumption\n" ^ safe) = (Proved,false));
     assert (solve unsafe = (Counterexample ["x","-1073741824"],false));
     assert (solve unsafe = (Counterexample ["x","-1073741824"],false)))

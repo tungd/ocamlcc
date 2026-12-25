@@ -57,13 +57,10 @@ type t = {
 
 open Parsetree
 
-exception Invalid of string
+exception Invalid of Location.t * string
 
-let error (loc : Location.t) fmt =
-  let p = loc.loc_start in
-  Printf.ksprintf (fun why ->
-    raise (Invalid (Printf.sprintf "%s:%d:%d: contract: %s"
-      p.pos_fname p.pos_lnum (p.pos_cnum - p.pos_bol + 1) why))) fmt
+let error loc fmt =
+  Printf.ksprintf (fun why -> raise (Invalid (loc, why))) fmt
 
 let rec strict_sort typ =
   match typ.ptyp_desc with
@@ -357,7 +354,7 @@ module Formula = struct
     in clauses None None None None None [] []
 end
 
-let parse ~filename source =
+let collect ~filename source =
   let buf = Lexing.from_string source in
   Location.init buf filename;
   try
@@ -380,11 +377,26 @@ let parse ~filename source =
             error loc "duplicate contract for %s" c.name;
           c :: acc
       | _ -> error loc "expected a preceding top-level val declaration"
-    in Ok (List.rev (List.fold_left attach [] comments))
+    in
+    let add (specs, invalid) ((_, loc) as comment) =
+      try attach specs comment, invalid with
+      | Invalid (loc, reason) -> specs, (loc, reason) :: invalid
+      | (Syntaxerr.Error _ | Lexer.Error _ | Parser.Error) as exn ->
+          specs, (loc, Format.asprintf "%a" Location.report_exception exn) :: invalid
+    in
+    let specs, invalid = List.fold_left add ([], []) comments in
+    List.rev specs, List.rev invalid
   with
-  | Invalid message -> Error message
   | (Syntaxerr.Error _ | Lexer.Error _ | Parser.Error) as exn ->
-      Error (Format.asprintf "%a" Location.report_exception exn)
+      [], [Location.curr buf, Format.asprintf "%a" Location.report_exception exn]
+
+let parse ~filename source =
+  match collect ~filename source with
+  | specs, [] -> Ok specs
+  | _, (loc, reason) :: _ ->
+      let p = loc.loc_start in
+      Error (Printf.sprintf "%s:%d:%d: contract: %s" p.pos_fname p.pos_lnum
+        (p.pos_cnum - p.pos_bol + 1) reason)
 
 let operator = function
   | Add -> "+" | Sub -> "-" | Mul -> "*" | Div -> "/" | Mod -> "mod"
