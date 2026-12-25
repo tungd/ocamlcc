@@ -47,12 +47,15 @@ module Format_spec = struct
   let alternate = 8
   let zero = 16
 
+  (* Not local to [read]: each evaluation of a local exception takes a new id
+     from a counter that all threads share. *)
+  exception Invalid_format
+
   let has spec flag = spec.flags land flag <> 0
 
   let read fmt =
     let len = string_length fmt in
     let at i = if i < len then string_unsafe_get fmt i else '\000' in
-    let exception Invalid_format in
     let rec flags i set =
       let bit = match at i with
         | '-' -> left | '+' -> plus | ' ' -> space | '#' -> alternate | '0' -> zero
