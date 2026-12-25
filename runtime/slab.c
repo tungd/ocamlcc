@@ -70,21 +70,30 @@ static inline int slab_has_space(const SlabPage *s, uint32_t step)
     return s->free_list != NULL || s->bump_off + step <= SLAB_SIZE;
 }
 
-static inline ArcHeader *slab_take_slot(SlabPage *s, uint32_t step)
+/* The magazine is empty on refill. Take returned slots first, then
+ * reserve a contiguous run with one bump and one occupancy update. */
+static uint32_t slab_refill(SlabPage *s, uint32_t step, ArcHeader **slots, uint32_t cap)
 {
-    ArcHeader *hdr;
-    if (s->free_list != NULL) {
-        FreeSlot *slot = s->free_list;
-        s->free_list = slot->next;
-        hdr = (ArcHeader *)slot;
-    } else {
-        hdr = (ArcHeader *)((uint8_t *)s + s->bump_off);
-        s->bump_off += step;
+    uint32_t n = 0;
+    FreeSlot *free = s->free_list;
+    while (free != NULL && n < cap) {
+        slots[n++] = (ArcHeader *)free;
+        free = free->next;
     }
-    s->used_slots++;
-    return hdr;
+    s->free_list = free;
+    if (n < cap) {
+        uint32_t available = (SLAB_SIZE - s->bump_off) / step;
+        uint32_t take = available < cap - n ? available : cap - n;
+        uint8_t *base = (uint8_t *)s + s->bump_off;
+        s->bump_off += take * step;
+        n += take;
+        /* Pop fresh slots in ascending address order. */
+        for (uint32_t i = 0; i < take; i++)
+            slots[n - 1u - i] = (ArcHeader *)(base + i * step);
+    }
+    s->used_slots += n;
+    return n;
 }
-
 
 static inline void slab_reset_page(SlabPage *s, uint32_t arena, int cls)
 {
@@ -96,15 +105,34 @@ static inline void slab_reset_page(SlabPage *s, uint32_t arena, int cls)
     s->bump_off = (uint32_t)sizeof(SlabPage);
     s->is_full = 0u;
     s->arena = arena;
-    s->_pad = 0u;
+    atomic_init(&s->queued, 0u);
+    for (size_t i = 0; i < SLAB_ROOT_WORDS; i++)
+        atomic_init(&s->roots[i], 0);
 }
 
-static ArcHeader *slab_alloc_shared(uint32_t arena, int cls,
-                                    ArcHeader **extra, uint32_t *count)
+/* Keep counts and capacities together, and reserve each magazine only
+ * its actual number of slots. No per-class allocations on the fast path. */
+static void slab_init_magazines(SlabMagazine *magazines, ArcHeader **storage)
+{
+    size_t offset = 0;
+    for (unsigned cls = 0; cls < NUM_SIZE_CLASSES; cls++) {
+        uint32_t capacity = 512u >> (cls / 2u);
+        if (offset + capacity > SLAB_MAGAZINE_SLOTS)
+            pal_abort();
+        magazines[cls] = (SlabMagazine){ storage + offset, 0u, capacity };
+        offset += capacity;
+    }
+}
+
+static ArcHeader *slab_alloc_shared(uint32_t arena, int cls, SlabMagazine *mag)
 {
     SlabClass *sc = &g_classes[arena][cls];
     uint32_t step = k_class_sizes[cls];
-    uint32_t mag_cap = k_class_mag_cap[cls];
+#ifdef OCAMLCC_FREESTANDING
+    static ArcHeader *single_slots[SLAB_MAGAZINE_SLOTS];
+    if (!mag->slots)
+        slab_init_magazines(single_magazines, single_slots);
+#endif
     slab_lock(sc);
     while (sc->partial == NULL) {
         if (sc->empty != NULL) {
@@ -134,31 +162,28 @@ static ArcHeader *slab_alloc_shared(uint32_t arena, int cls,
         }
     }
     SlabPage *s = sc->partial;
-    ArcHeader *hdr = slab_take_slot(s, step);
-    if (extra != NULL) {
-        while (*count < mag_cap - 1u && slab_has_space(s, step)) {
-            extra[*count] = slab_take_slot(s, step);
-            (*count)++;
-        }
-    }
+    ArcHeader *single;
+    ArcHeader **slots = mag ? mag->slots : &single;
+    uint32_t n = slab_refill(s, step, slots, mag ? mag->capacity : 1u);
+    if (mag)
+        mag->count = n - 1u;
     if (!slab_has_space(s, step)) {
         slab_list_remove(&sc->partial, s);
         slab_list_push(&sc->full, s);
         s->is_full = 1u;
     }
     slab_unlock(sc);
-    return hdr;
+    return slots[n - 1u];
 }
 
 /* Cached slots count as used until returned here. A cached or live slot
  * therefore pins its slab even if another thread frees its last live block. */
-static SlabPage *slab_return_slot_locked(SlabClass *sc, ArcHeader *hdr)
+static SlabPage *slab_return_run(SlabClass *sc, SlabPage *s,
+                                 ArcHeader *const *slots, uint32_t count)
 {
-    SlabPage *s = slab_owner(hdr);
-    FreeSlot *slot = (FreeSlot *)hdr;
-    slot->next = s->free_list;
-    s->free_list = slot;
-    s->used_slots--;
+    s->used_slots -= count;
+    if (s->used_slots == 0u && atomic_load_explicit(&s->queued, memory_order_acquire))
+        cc_unqueue_slab(s);
     if (s->used_slots == 0u && sc->slab_count > 1u) {
         if (s->is_full)
             slab_list_remove(&sc->full, s);
@@ -172,6 +197,19 @@ static SlabPage *slab_return_slot_locked(SlabClass *sc, ArcHeader *hdr)
             return NULL;
         }
         return s;
+    }
+    /* Avoid writing the free list of a page that is about to be reset. */
+    if (s->used_slots == 0u) {
+        s->free_list = NULL;
+        s->bump_off = sizeof(SlabPage);
+    } else {
+        FreeSlot *head = s->free_list;
+        for (uint32_t i = 0; i < count; i++) {
+            FreeSlot *slot = (FreeSlot *)slots[i];
+            slot->next = head;
+            head = slot;
+        }
+        s->free_list = head;
     }
     if (s->is_full) {
         slab_list_remove(&sc->full, s);
@@ -189,15 +227,18 @@ static void slab_return_slots(int cls, ArcHeader *const *slots, uint32_t count)
     SlabClass *sc = &g_classes[cur_arena][cls];
     SlabPage *retired = NULL;
     slab_lock(sc);
-    for (uint32_t i = 0; i < count; i++) {
-        SlabPage *owner = slab_owner(slots[i]);
+    for (uint32_t i = 0; i < count; ) {
+        uint32_t first = i++;
+        SlabPage *owner = slab_owner(slots[first]);
+        while (i < count && slab_owner(slots[i]) == owner)
+            i++;
         if (SLAB_ARENAS > 1u && owner->arena != cur_arena) {
             slab_unlock(sc);
             cur_arena = owner->arena;
             sc = &g_classes[cur_arena][cls];
             slab_lock(sc);
         }
-        SlabPage *s = slab_return_slot_locked(sc, slots[i]);
+        SlabPage *s = slab_return_run(sc, owner, slots + first, i - first);
         if (s != NULL) {
             s->next = retired;
             retired = s;
@@ -320,6 +361,7 @@ static SlabThreadCache *slab_cache_init(void)
         return NULL;
     cache->arena = atomic_fetch_add_explicit(&g_next_arena, 1u, memory_order_relaxed) &
                    (SLAB_ARENAS - 1u);
+    slab_init_magazines(cache->magazines, cache->slots);
     atomic_init(&cache->live_objects, 0);
     atomic_init(&cache->live_bytes, 0);
     atomic_init(&cache->alloc_words, 0);
@@ -404,7 +446,7 @@ void slab_spill_single(SlabMagazine *m, int cls)
 {
     /* No thread teardown will drain these slots. Age them out as
      * newer slots move through the process-owned magazine. */
-    uint32_t half = k_class_mag_cap[cls] / 2u;
+    uint32_t half = m->capacity / 2u;
     m->count -= half;
     slab_return_slots(cls, m->slots, half);
     pal_memmove(m->slots, m->slots + half, m->count * sizeof(*m->slots));
@@ -412,7 +454,7 @@ void slab_spill_single(SlabMagazine *m, int cls)
 #else
 static inline void slab_cache_slot(SlabMagazine *m, int cls, ArcHeader *hdr)
 {
-    uint32_t cap = k_class_mag_cap[cls];
+    uint32_t cap = m->capacity;
     if (m->count == cap) {
         uint32_t half = cap / 2u;
         m->count = cap - half;
@@ -431,15 +473,15 @@ static ArcHeader *slab_alloc_with_cache(SlabThreadCache *cache, uint32_t total_b
         SlabMagazine *m = &single_magazines[cls];
         if (m->count != 0)
             return m->slots[--m->count];
-        return slab_alloc_shared(0u, cls, m->slots, &m->count);
+        return slab_alloc_shared(0u, cls, m);
 #else
         if (cache != NULL) {
             SlabMagazine *m = &cache->magazines[cls];
             if (m->count != 0)
                 return m->slots[--m->count];
-            return slab_alloc_shared(cache->arena, cls, m->slots, &m->count);
+            return slab_alloc_shared(cache->arena, cls, m);
         }
-        return slab_alloc_shared(0u, cls, NULL, NULL);
+        return slab_alloc_shared(0u, cls, NULL);
 #endif
     }
 
@@ -474,7 +516,7 @@ void slab_free(ArcHeader *hdr)
 }
 #endif
 
-void *alloc_object(uint16_t tag, uint16_t scan_fields, uint32_t byte_size)
+static inline void *allocate_payload(uint16_t tag, uint16_t scan_fields, uint32_t byte_size)
 {
     if ((uint64_t)sizeof(ArcHeader) + (uint64_t)byte_size > (uint64_t)UINT32_MAX)
         pal_abort();
@@ -487,6 +529,41 @@ void *alloc_object(uint16_t tag, uint16_t scan_fields, uint32_t byte_size)
     init_live_header_with_cache(cache, hdr, tag, scan_fields, byte_size);
     account_words_with_cache(cache, (uint64_t)(byte_size / 8u) + 2u);
     return hdr + 1;
+}
+
+void *alloc_object(uint16_t tag, uint16_t scan_fields, uint32_t byte_size)
+{
+    return allocate_payload(tag, scan_fields, byte_size);
+}
+
+int64_t *arc_alloc_pair(int64_t first, int64_t second)
+{
+    int64_t *p = allocate_payload(0u, 2u, 2u * sizeof(*p));
+    p[0] = first;
+    p[1] = second;
+    return p;
+}
+
+/* Keep single-word boxes next to the allocator so their size class,
+ * header constants and accounting deltas fold at compile time. */
+int64_t ocamlcc_alloc_float(double value)
+{
+    double *p = allocate_payload(ARC_TAG_FLOAT, 0u, sizeof(*p));
+    *p = value;
+    return (int64_t)(uintptr_t)p;
+}
+
+int64_t ocamlcc_alloc_custom(uint32_t kind, uint64_t bits)
+{
+    uint64_t *p = allocate_payload(ARC_TAG_CUSTOM, 0u, sizeof(*p));
+    ArcHeader *hdr = (ArcHeader *)p - 1;
+    atomic_store_explicit(&hdr->reserved, kind, memory_order_relaxed);
+    *p = bits;
+#ifdef ARC_LSAN
+    if (arc_pthread_handle(kind))
+        __lsan_register_root_region(p, sizeof(*p));
+#endif
+    return (int64_t)(uintptr_t)p;
 }
 
 void *arc_alloc(uint16_t tag, uint16_t scan_fields, uint32_t byte_size)

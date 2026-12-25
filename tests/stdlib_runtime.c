@@ -33,6 +33,7 @@ extern int64_t ocamlcc_poller_watch(int64_t, int64_t, int64_t);
 extern int64_t caml_lazy_make_forward(int64_t);
 extern int64_t caml_compare(int64_t, int64_t);
 extern int64_t caml_ml_mutex_new(int64_t);
+extern int64_t caml_ml_condition_new(int64_t);
 extern int64_t caml_gc_full_major(int64_t);
 extern int64_t caml_gc_compaction(int64_t);
 extern int64_t caml_final_register_called_without_value(int64_t, int64_t);
@@ -107,6 +108,27 @@ static void test_buffered_dummy_update(void)
     assert(arc_live_objects() == before);
 }
 
+static void test_rebuffer_after_retag(void)
+{
+    int64_t live = arc_live_objects();
+    int64_t roots = arc_memory_stats().cycle_roots;
+    int64_t dummy = caml_alloc_dummy(tagged(1));
+    void *bytes = arc_alloc_bytes(4);
+    caml_update_dummy(dummy, (int64_t)(uintptr_t)bytes);
+    arc_release(bytes);
+    /* A length of four aliases the root flag when the tag changes. */
+    int64_t *record = arc_alloc(0, 1, sizeof(*record));
+    *record = tagged(7);
+    caml_update_dummy(dummy, (int64_t)(uintptr_t)record);
+    arc_release(record);
+    arc_retain_val(dummy);
+    arc_release_val(dummy);
+    assert(arc_memory_stats().cycle_roots == roots + 1);
+    arc_release_val(dummy);
+    assert(arc_memory_stats().cycle_roots == roots);
+    assert(arc_live_objects() == live);
+}
+
 static void clear_exception(void)
 {
     int64_t ex = ocamlcc_get_exn(); assert(ex);
@@ -132,6 +154,74 @@ static void test_cycle_loses_external_owner_at_immutable_member(void)
     assert(ocamlcc_arc_collect(1) == tagged(2));
     assert(arc_live_objects() == before);
 }
+
+/* Retiring a small object must not rewrite the header of another live
+ * candidate. The latter may be in use on a different domain. */
+static void test_independent_cycle_roots(void)
+{
+    int64_t objects = arc_live_objects();
+    int64_t roots = arc_memory_stats().cycle_roots;
+    int64_t *left = arc_alloc(0, 1, sizeof(*left));
+    int64_t *right = arc_alloc(0, 1, sizeof(*right));
+    *left = *right = tagged(1);
+    arc_retain(left);
+    arc_release(left);
+    arc_retain(right);
+    arc_release(right);
+    assert(arc_memory_stats().cycle_roots == roots + 2);
+    ArcHeader *other = (ArcHeader *)right - 1;
+    uint32_t state = other->reserved;
+    arc_release(left);
+    assert(other->reserved == state);
+    assert(arc_memory_stats().cycle_roots == roots + 1);
+    arc_retain(right);
+    arc_release(right);
+    assert(arc_memory_stats().cycle_roots == roots + 1);
+    arc_release(right);
+    assert(arc_memory_stats().cycle_roots == roots);
+    assert(arc_live_objects() == objects);
+}
+
+static void test_mixed_slab_roots(void)
+{
+    /* Include 48-byte slots, pages that fill completely, and individually
+     * mapped objects. Keep some cycles live for a second trial. */
+    enum { count = 4096 };
+    int64_t *objects[count];
+    assert(ocamlcc_arc_collect(1) == tagged(0));
+    int64_t live = arc_live_objects();
+    for (int i = 0; i < count; i++) {
+        uint32_t size = i % 41 == 0 ? 2040u : i % 11 == 0 ? 2032u : 24u;
+        int64_t *p = arc_alloc(0, 1, size);
+        objects[i] = p;
+        *p = (int64_t)(uintptr_t)p;
+        arc_retain(p);
+        arc_retain(p);
+        arc_release(p);
+        arc_retain(p);
+        arc_release(p);
+    }
+    assert(arc_memory_stats().cycle_roots == count);
+    for (int i = 0; i < count; i += 4) {
+        *objects[i] = tagged(0);
+        arc_release(objects[i]);
+        arc_release(objects[i]);
+        arc_release(objects[i + 1]);
+    }
+    assert(arc_memory_stats().cycle_roots == 3 * count / 4);
+    assert(ocamlcc_arc_collect(1) == tagged(count / 4));
+    assert(arc_memory_stats().cycle_roots == 0);
+    assert(arc_live_objects() == live + count / 2);
+    for (int i = 0; i < count; i += 4) {
+        arc_release(objects[i + 2]);
+        arc_release(objects[i + 3]);
+    }
+    assert(arc_memory_stats().cycle_roots == count / 2);
+    assert(ocamlcc_arc_collect(1) == tagged(count / 2));
+    assert(arc_memory_stats().cycle_roots == 0);
+    assert(arc_live_objects() == live);
+}
+
 static void test_view_lifetime(void)
 {
     int64_t before = arc_live_objects();
@@ -308,6 +398,106 @@ static void test_import_contract(void)
     assert(arc_live_objects() == before);
 }
 
+static void test_take_fields(void)
+{
+    int64_t live = arc_live_objects();
+    int64_t roots = arc_memory_stats().cycle_roots;
+    int64_t *field = arc_alloc(0, 0, 8);
+    *field = tagged(19);
+    int64_t *box = arc_alloc(0, 1, 8);
+    *box = (int64_t)(uintptr_t)field;
+    arc_retain(box);
+    assert(arc_take_fields(box, 1, 0) == NULL);
+    assert(((ArcHeader *)field - 1)->refcount == 2);
+    assert(arc_take_fields(box, 1, 0) == NULL);
+    assert(((ArcHeader *)field - 1)->refcount == 2 && *field == tagged(19));
+    arc_release(field);
+    arc_release(field);
+    assert(arc_memory_stats().cycle_roots == roots);
+
+    int64_t *leaf = arc_alloc(0, 1, 8);
+    *leaf = tagged(42);
+    int64_t v = (int64_t)(uintptr_t)leaf;
+    arc_retain(leaf);
+    int64_t *pair = arc_alloc_pair(v, v);
+    arc_retain(pair);
+    arc_release(pair);
+    assert(arc_memory_stats().cycle_roots == roots + 1);
+    void *tok = arc_take_fields(pair, 2, 1);
+    assert(tok == (ArcHeader *)pair - 1);
+    assert(arc_memory_stats().cycle_roots == roots);
+    assert(((ArcHeader *)leaf - 1)->refcount == 2);
+    pair = arc_alloc_reuse(tok, 0, 2, 16);
+    pair[0] = pair[1] = v;
+    arc_retain(pair);
+    assert(arc_take_fields(pair, 2, 1) == NULL);
+    assert(((ArcHeader *)leaf - 1)->refcount == 4);
+    arc_release(leaf);
+    arc_release(leaf);
+
+    /* A weak target must be cleared before freeing storage. */
+    int64_t weak = ocamlcc_weak_create(tagged(1));
+    int64_t *some = arc_alloc(0, 1, 8);
+    arc_retain(pair);
+    *some = (int64_t)(uintptr_t)pair;
+    ocamlcc_weak_set(weak, tagged(0), (int64_t)(uintptr_t)some);
+    arc_release(some);
+    assert(arc_take_fields(pair, 2, 0) == NULL);
+    assert(ocamlcc_weak_check(weak, tagged(0)) == tagged(0));
+    arc_release_val(weak);
+
+    /* A projection of the first two fields from a larger record still
+     * drops the unselected field. */
+    int64_t *record = arc_alloc(0, 3, 24);
+    record[0] = record[1] = v;
+    record[2] = (int64_t)(uintptr_t)arc_alloc(0, 0, 8);
+    assert(arc_take_fields(record, 2, 0) == NULL);
+    assert(*leaf == tagged(42) && ((ArcHeader *)leaf - 1)->refcount == 2);
+    arc_release(leaf);
+    arc_release(leaf);
+    assert(arc_memory_stats().cycle_roots == roots);
+    assert(arc_live_objects() == live);
+}
+
+static void test_mixed_subtree_retirement(void)
+{
+    /* More pending siblings than the local worklist and two overflow pages.
+     * Each pair owns a child plus a shared edge or a second copy of the child. */
+    int64_t objects = arc_live_objects();
+    ArcMemoryStats before = arc_memory_stats();
+    enum { count = 4608 };
+    int64_t *tree = arc_alloc(1, count, count * sizeof(*tree));
+    int64_t *shared = arc_alloc(0, 1, 8);
+    *shared = tagged(7);
+    int64_t weak = ocamlcc_weak_create(tagged(1));
+    for (int i = 0; i < count; i++) {
+        int64_t *leaf = arc_alloc(0, 1, 8);
+        *leaf = tagged(i);
+        int64_t second = (int64_t)(uintptr_t)(i % 2 ? shared : leaf);
+        arc_retain_val(second);
+        int64_t *pair = arc_alloc_pair((int64_t)(uintptr_t)leaf, second);
+        assert(pair[0] == (int64_t)(uintptr_t)leaf && pair[1] == second);
+        tree[i] = (int64_t)(uintptr_t)pair;
+    }
+    int64_t *some = arc_alloc(0, 1, 8);
+    *some = tree[0];
+    arc_retain_val(*some);
+    ocamlcc_weak_set(weak, tagged(0), (int64_t)(uintptr_t)some);
+    arc_release(some);
+    int64_t initial = arc_live_objects();
+    void *token = arc_drop_reuse((int64_t)(uintptr_t)tree);
+    assert(token == (ArcHeader *)tree - 1);
+    assert(arc_live_objects() == initial - (2 * count + 1));
+    assert(ocamlcc_weak_check(weak, tagged(0)) == tagged(0));
+    assert(*shared == tagged(7) && ((ArcHeader *)shared - 1)->refcount == 1);
+    arc_free_reuse(token);
+    arc_release(shared);
+    arc_release_val(weak);
+    ArcMemoryStats after = arc_memory_stats();
+    assert(arc_live_objects() == objects && after.live_bytes == before.live_bytes);
+    assert(after.cycle_roots == before.cycle_roots);
+}
+
 static void test_subtree_foreign_releases(void)
 {
     int64_t before = arc_live_objects();
@@ -342,6 +532,11 @@ static void test_boxed_float_update(void)
     int64_t before = arc_live_objects();
     int64_t slot = ocamlcc_alloc_float(1.0);
     int64_t original = slot;
+    /* With threads, another one may have loaded the box but not retained it. */
+    ocamlcc_store_boxed_float(&slot, 1.5);
+    assert(slot != original && *(double *)(uintptr_t)slot == 1.5);
+    original = slot;
+    arc_single_thread();
     ocamlcc_store_boxed_float(&slot, 2.0);
     assert(slot == original && *(double *)(uintptr_t)slot == 2.0);
 
@@ -359,6 +554,7 @@ static void test_boxed_float_update(void)
     ocamlcc_store_boxed_float(&slot, 4.0);
     assert(ocamlcc_weak_get(weak, tagged(0)) == tagged(0));
     assert(*(double *)(uintptr_t)slot == 4.0);
+    arc_threads_begin();
     arc_release_val(slot);
     arc_release_val(weak);
     assert(arc_live_objects() == before);
@@ -823,6 +1019,20 @@ static void test_runtime_3_3(void)
     arc_release_val(m1);
     arc_release_val(m2);
 
+    /* Duplicating a handle shares one native owner. Its final drop can
+     * return the slot directly to a non-handle allocation. */
+    int64_t before_handles = arc_live_objects();
+    int64_t cond = caml_ml_condition_new(1);
+    int64_t alias = caml_obj_dup(cond);
+    assert(alias == cond);
+    arc_release_val(cond);
+    void *slot = arc_drop_reuse(alias);
+    assert(slot != NULL);
+    int64_t *value = arc_alloc_reuse(slot, 0, 0, sizeof(*value));
+    *value = tagged(7);
+    arc_release(value);
+    assert(arc_live_objects() == before_handles);
+
     /* 2. ocamlcc_bigarray_view_info(NULL) must not dereference NULL. */
     OcamlccBigarrayInfo null_info = ocamlcc_bigarray_view_info(NULL);
     assert(null_info.data == NULL && null_info.byte_length == 0);
@@ -1011,6 +1221,15 @@ static void *tls_queued_exit_worker(void *arg)
     some_sched[0] = (int64_t)(uintptr_t)queued;
     ocamlcc_fiber_sched_set((int64_t)(uintptr_t)some_sched);
     arc_release(some_sched);
+    assert(ocamlcc_dls_get(1) == 1);
+    int64_t *local = arc_alloc(0, 1, 8);
+    local[0] = 17;
+    ocamlcc_dls_set((int64_t)(uintptr_t)local);
+    arc_release(local);
+    int64_t held = ocamlcc_dls_get(1);
+    assert(held == (int64_t)(uintptr_t)local && local[0] == 17);
+    ocamlcc_dls_set(held); /* alias the previous root */
+    arc_release_val(held);
     if (g_probe_key_ok)
         pthread_setspecific(g_probe_key, (void *)(uintptr_t)1);
     return NULL; /* thread exits with 3 fibers still held in TLS sched_val */
@@ -1029,8 +1248,8 @@ static void test_tls_cleanup_queued_fibers(void)
 
     /* The probe destructor ran alongside the fiber TLS cleanup. */
     assert(atomic_load(&g_probe_ran) == 1);
-    /* Every queued fiber must have been released with its scheduler pin:
-       nothing may leak past the thread's exit. */
+    /* Both the scheduler pin and the independent DLS root are released. */
+    assert(ocamlcc_dls_get(1) == 1);
     assert(arc_live_objects() == before);
 }
 
@@ -1234,6 +1453,29 @@ static void test_high_arity_closure(void)
     arc_release_val(pap);
     arc_release(c);
     assert(arc_live_objects() == before);
+}
+
+static void test_immediate_compare(void)
+{
+    /* Tagged order must survive opposite signs and both payload limits. */
+    const int64_t values[] = {INT64_MIN / 2, -1, 0, 1, INT64_MAX / 2};
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        for (size_t j = 0; j < sizeof(values) / sizeof(values[0]); j++) {
+            int64_t a = tagged(values[i]), b = tagged(values[j]);
+            assert(caml_compare(a, b) == tagged((i > j) - (i < j)));
+            assert(caml_equal(a, b) == tagged(i == j));
+            assert(caml_notequal(a, b) == tagged(i != j));
+            assert(caml_lessthan(a, b) == tagged(i < j));
+            assert(caml_lessequal(a, b) == tagged(i <= j));
+            assert(caml_greaterthan(a, b) == tagged(i > j));
+            assert(caml_greaterequal(a, b) == tagged(i >= j));
+        }
+    }
+    int64_t block = (int64_t)(uintptr_t)arc_alloc(0, 0, 8);
+    assert(caml_compare(block, tagged(INT64_MAX / 2)) == tagged(1));
+    assert(caml_compare(tagged(INT64_MIN / 2), block) == tagged(-1));
+    arc_release_val(block);
+    assert(!ocamlcc_get_exn());
 }
 
 static void test_string_bytes_rel_compare(void)
@@ -1496,6 +1738,36 @@ static void test_slab_class_boundaries(void)
     assert(arc_live_objects() == before);
 }
 
+static void test_interleaved_magazines(void)
+{
+    static const uint32_t sizes[] = {
+        16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 1024, 2048
+    };
+    enum { classes = sizeof(sizes) / sizeof(*sizes), rounds = 1031 };
+    int64_t *blocks[rounds][classes];
+    int64_t before = arc_live_objects();
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < rounds; i++) {
+            for (int k = 0; k < classes; k++) {
+                uint32_t bytes = sizes[k] - sizeof(ArcHeader);
+                blocks[i][k] = arc_alloc(0, 0, bytes);
+                if (bytes)
+                    blocks[i][k][bytes / 8 - 1] = tagged(i * classes + k);
+            }
+        }
+        for (int i = 0; i < rounds; i++) {
+            for (int k = classes - 1; k >= 0; k--) {
+                uint32_t bytes = sizes[k] - sizeof(ArcHeader);
+                assert(((ArcHeader *)blocks[i][k] - 1)->byte_size == bytes);
+                if (bytes)
+                    assert(blocks[i][k][bytes / 8 - 1] == tagged(i * classes + k));
+                arc_release(blocks[i][k]);
+            }
+        }
+    }
+    assert(arc_live_objects() == before);
+}
+
 static void test_leaf_weak_retirement(void)
 {
     int64_t before = arc_live_objects();
@@ -1598,6 +1870,7 @@ int main(void)
     test_exception_activity_hint();
     test_aligned_slab_reclamation();
     test_slab_class_boundaries();
+    test_interleaved_magazines();
     test_leaf_weak_retirement();
     test_small_immediate_retirement();
     test_unscanned_block_obj_store();
@@ -1609,7 +1882,10 @@ int main(void)
     test_float_format();
     test_boxed_float_update();
     test_buffered_dummy_update();
+    test_rebuffer_after_retag();
     test_cycle_loses_external_owner_at_immutable_member();
+    test_independent_cycle_roots();
+    test_mixed_slab_roots();
     test_weak_target_header_and_reuse();
     test_weak_get_copy_and_obj_dup();
     test_poller_multi_waiters_and_overflow();
@@ -1624,6 +1900,8 @@ int main(void)
     test_retained_c_subview();
     test_c_view_shapes();
     test_import_contract();
+    test_mixed_subtree_retirement();
+    test_take_fields();
     test_subtree_foreign_releases();
     test_bigarray_channel_io();
     test_finalizer_no_suspend();
@@ -1631,6 +1909,7 @@ int main(void)
     test_tls_cleanup_queued_fibers();
     test_high_arity_closure();
     test_consuming_application();
+    test_immediate_compare();
     test_string_bytes_rel_compare();
     puts("stdlib runtime: formats, malformed cleanup, cycles, truncation, views");
     return 0;

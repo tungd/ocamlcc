@@ -12,6 +12,7 @@ extern void ocamlcc_set_argv(int argc, char **argv);
 int main(int argc, char **argv)
 {
     ocamlcc_set_argv(argc, argv);
+    arc_single_thread();
     int entered = arc_mutator_enter();
     ocamlcc_module_init();
     ocamlcc_run_at_exit();

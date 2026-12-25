@@ -102,6 +102,8 @@ int64_t ocamlcc_fiber_is_main(int64_t unit);
 int64_t ocamlcc_fiber_can_yield(int64_t unit);
 int64_t ocamlcc_fiber_sched_get(int64_t unit);
 int64_t ocamlcc_fiber_sched_set(int64_t opt_val);
+int64_t ocamlcc_dls_get(int64_t unit);
+int64_t ocamlcc_dls_set(int64_t slots);
 int64_t ocamlcc_monotonic_ns(int64_t unit);
 int64_t ocamlcc_poller_watch(int64_t fd_val, int64_t events_val, int64_t tok_val);
 int64_t ocamlcc_poller_unwatch_waiter(int64_t fd_val, int64_t events_val, int64_t tok_val);

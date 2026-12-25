@@ -4,6 +4,9 @@
  */
 #include "arc_internal.h"
 #include <stdlib.h>
+#ifdef ARC_ASAN
+#include <sanitizer/asan_interface.h>
+#endif
 
 #define FIBER_GUARD_BYTES (16u * 1024u)
 #define FIBER_STACK_BYTES (256u * 1024u)
@@ -12,6 +15,7 @@
 typedef struct FiberThreadState {
     Fiber   main_fiber;
     int64_t sched_val;
+    int64_t dls;
     int     poller_fd;
 } FiberThreadState;
 
@@ -84,9 +88,10 @@ static void fiber_tls_cleanup(void *arg)
     if (s == NULL)
         return;
     int64_t sv = take_value(&s->sched_val);
+    int64_t dls = take_value(&s->dls);
     int entered = arc_mutator_enter();
     fiber_free_buffers(&s->main_fiber);
-    /* Detach TLS pointers and release OCaml scheduler state afterwards so any
+    /* Detach TLS pointers and release OCaml roots afterwards so any
      * finalizer touching arc_fiber_current() allocates fresh TLS safely. */
     current_state = NULL;
     current_fiber = NULL;
@@ -97,6 +102,8 @@ static void fiber_tls_cleanup(void *arg)
     free(s);
     if (sv != 0)
         arc_release_val(sv);
+    if (dls != 0)
+        arc_release_val(dls);
     arc_mutator_leave(entered);
 }
 
@@ -136,6 +143,20 @@ Fiber *arc_fiber_current(void)
     return current_fiber;
 }
 
+/* A valid stack's used slots already fit in its byte allocation. SIZE_MAX
+ * cannot be a valid slot count and signals an oversized push. */
+static inline size_t shadow_required(size_t used, size_t extra)
+{
+    return extra > SIZE_MAX / sizeof(uint64_t) - used ? SIZE_MAX : used + extra;
+}
+
+static inline size_t shadow_grow(size_t slots, size_t needed)
+{
+    if (slots == 0)
+        return SHADOW_INIT_BYTES / sizeof(uint64_t);
+    return slots <= SIZE_MAX / sizeof(uint64_t) / 2 ? slots * 2 : needed;
+}
+
 static void reserve_shadow_stack(FiberShadowStack *stack, size_t extra)
 {
     size_t used = 0, capacity = 0;
@@ -146,13 +167,12 @@ static void reserve_shadow_stack(FiberShadowStack *stack, size_t extra)
         capacity = (size_t)(stack->end - stack->base);
     }
     const size_t stride = sizeof(*stack->base);
-    const size_t max_slots = SIZE_MAX / stride;
-    if (extra > max_slots - used)
+    size_t needed = shadow_required(used, extra);
+    if (needed == SIZE_MAX)
         pal_abort();
-    size_t needed = used + extra;
-    size_t slots = capacity == 0 ? SHADOW_INIT_BYTES / stride : capacity;
+    size_t slots = shadow_grow(capacity, needed);
     while (slots < needed)
-        slots = slots <= max_slots / 2 ? slots * 2 : needed;
+        slots = shadow_grow(slots, needed);
     uint64_t *buffer = pal_page_alloc(slots * stride);
     if (buffer == NULL)
         pal_abort();
@@ -435,6 +455,12 @@ void fiber_visit_owned_values(Fiber *f, FiberValueVisitor visit, void *ctx)
 static void fiber_finish_destroy(Fiber *f)
 {
     if (f->c_stack != NULL) {
+#ifdef ARC_ASAN
+        /* Abandoning a suspended fiber skips its C epilogues. Retire the
+         * stack redzones before the OS reuses these addresses for data. */
+        __asan_unpoison_memory_region(f->c_stack + FIBER_GUARD_BYTES,
+                                     f->c_stack_bytes - FIBER_GUARD_BYTES);
+#endif
         pal_page_free(f->c_stack, f->c_stack_bytes);
         f->c_stack = NULL;
         f->c_stack_bytes = 0;
@@ -861,27 +887,47 @@ int64_t ocamlcc_effect_reperform(int64_t effect, int64_t cont, int64_t last)
     return result;
 }
 
+/* One root per OS thread, shared by all its fibers. Zero is the C
+ * representation of an uninitialized slot, returned to OCaml as None. */
+static int64_t local_root_get(int64_t root)
+{
+    if (root == 0)
+        return 1;
+    arc_retain_val(root);
+    return root;
+}
+
+static int64_t local_root_set(int64_t *slot, int64_t opt_val)
+{
+    int64_t old = *slot;
+    if (opt_val != 1)
+        arc_retain_val(opt_val);
+    *slot = opt_val == 1 ? 0 : opt_val;
+    if (old != 0)
+        arc_release_val(old);
+    return 1;
+}
+
 int64_t ocamlcc_fiber_sched_get(int64_t unit)
 {
     (void)unit;
-    FiberThreadState *s = fiber_thread_state();
-    if (s->sched_val == 0)
-        return 1; /* None */
-    arc_retain_val(s->sched_val);
-    return s->sched_val;
+    return local_root_get(fiber_thread_state()->sched_val);
 }
 
 int64_t ocamlcc_fiber_sched_set(int64_t opt_val)
 {
-    FiberThreadState *s = fiber_thread_state();
-    int64_t old = s->sched_val;
-    arc_retain_val(opt_val);
-    s->sched_val = (opt_val == 1) ? 0 : opt_val;
-    if (opt_val == 1)
-        arc_release_val(opt_val);
-    if (old != 0)
-        arc_release_val(old);
-    return 1;
+    return local_root_set(&fiber_thread_state()->sched_val, opt_val);
+}
+
+int64_t ocamlcc_dls_get(int64_t unit)
+{
+    (void)unit;
+    return local_root_get(fiber_thread_state()->dls);
+}
+
+int64_t ocamlcc_dls_set(int64_t slots)
+{
+    return local_root_set(&fiber_thread_state()->dls, slots);
 }
 
 int64_t ocamlcc_monotonic_ns(int64_t unit)

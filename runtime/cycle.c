@@ -5,13 +5,13 @@
  * per-collection mmap/munmap/memset overhead. Protected by g_cc_collect_lock. */
 #define CC_SCRATCH_MAX_BYTES (4u * 1024u * 1024u)
 
+/* Shards hold a list of slabs marked since the last trial. Individually
+ * mapped objects use indexed vectors. Under the mutator gate we append
+ * the marked slots to those vectors for the duration of the trial. */
+#define CC_SHARDS SLAB_ARENAS
 #ifdef OCAMLCC_FREESTANDING
-#define CC_SHARDS 1u
 #define CC_SHARD_RETAIN_MAX_BYTES CC_SCRATCH_MAX_BYTES
 #else
-/* Shards 0..SLAB_ARENAS-1 align 1:1 with slab arenas (thread-affine);
- * shards SLAB_ARENAS..CC_SHARDS-1 hold large non-slab allocations. */
-#define CC_SHARDS (SLAB_ARENAS * 2u)
 #define CC_SHARD_RETAIN_MAX_BYTES (128u * 1024u)
 #endif
 
@@ -20,11 +20,11 @@ typedef struct __attribute__((aligned(64))) CCShard {
     ArcSpinLock lock;
 #endif
     CCVec roots;
+    SlabPage *pages;
 } CCShard;
 
 ArcSpinLock g_cc_lock = { 0u }; /* protects finalizers; ordered before g_cc_shards[] */
 static ArcSpinLock g_cc_collect_lock = { 0u };
-_Atomic int g_cc_active = 0;
 static CCShard g_cc_shards[CC_SHARDS];
 
 static inline CCShard *cc_shard_for(const ArcHeader *hdr)
@@ -33,11 +33,7 @@ static inline CCShard *cc_shard_for(const ArcHeader *hdr)
     (void)hdr;
     return &g_cc_shards[0];
 #else
-    if ((uint64_t)sizeof(ArcHeader) + (uint64_t)hdr->byte_size <=
-        (uint64_t)k_class_sizes[NUM_SIZE_CLASSES - 1])
-        return &g_cc_shards[slab_owner(hdr)->arena];
-    return &g_cc_shards[SLAB_ARENAS +
-                        (arc_pointer_hash((uintptr_t)hdr >> 12) & (SLAB_ARENAS - 1u))];
+    return &g_cc_shards[arc_pointer_hash((uintptr_t)hdr >> 12) & (CC_SHARDS - 1u)];
 #endif
 }
 
@@ -71,13 +67,77 @@ static void cc_unlock_all_shards(void)
         cc_shard_unlock(&g_cc_shards[s - 1u]);
 }
 
+/* Only the first registration on a slab since the last trial takes the
+ * lock. Empty slabs unlink before reset or unmap. Lock order is always
+ * slab class -> shard, never the reverse (trials use PAL scratch storage). */
+void cc_queue_slab(SlabPage *s)
+{
+    CCShard *sh = &g_cc_shards[s->arena];
+    cc_shard_lock(sh);
+    if (!atomic_load_explicit(&s->queued, memory_order_relaxed)) {
+        s->cc_prev = NULL;
+        s->cc_next = sh->pages;
+        if (sh->pages)
+            sh->pages->cc_prev = s;
+        sh->pages = s;
+        atomic_store_explicit(&s->queued, 1u, memory_order_release);
+    }
+    cc_shard_unlock(sh);
+}
+
+static void cc_unlink_slab(CCShard *sh, SlabPage *s)
+{
+    if (s->cc_prev)
+        s->cc_prev->cc_next = s->cc_next;
+    else
+        sh->pages = s->cc_next;
+    if (s->cc_next)
+        s->cc_next->cc_prev = s->cc_prev;
+    atomic_store_explicit(&s->queued, 0u, memory_order_release);
+}
+
+void cc_unqueue_slab(SlabPage *s)
+{
+    CCShard *sh = &g_cc_shards[s->arena];
+    cc_shard_lock(sh);
+    if (atomic_load_explicit(&s->queued, memory_order_relaxed))
+        cc_unlink_slab(sh, s);
+    cc_shard_unlock(sh);
+}
+
+static void cc_take_slab_roots(CCShard *sh)
+{
+    while (sh->pages) {
+        SlabPage *s = sh->pages;
+        for (size_t i = 0; i < SLAB_ROOT_WORDS; i++) {
+            uint64_t bits = atomic_load_explicit(&s->roots[i], memory_order_relaxed);
+            if (!bits)
+                continue;
+            atomic_store_explicit(&s->roots[i], 0, memory_order_relaxed);
+            do {
+                size_t slot = i * 64u + __builtin_ctzll(bits);
+                ccvec_push(&sh->roots, (ArcHeader *)((char *)s + slot * sizeof(ArcHeader)));
+                bits &= bits - 1;
+            } while (bits);
+        }
+        cc_unlink_slab(sh, s);
+    }
+}
+
 int64_t cc_root_count(void)
 {
     int64_t count = 0;
-    for (size_t s = 0; s < CC_SHARDS; s++) {
-        cc_shard_lock(&g_cc_shards[s]);
-        count += (int64_t)g_cc_shards[s].roots.len;
-        cc_shard_unlock(&g_cc_shards[s]);
+    for (size_t i = 0; i < CC_SHARDS; i++) {
+        CCShard *sh = &g_cc_shards[i];
+        cc_shard_lock(sh);
+        count += (int64_t)sh->roots.len;
+        for (SlabPage *s = sh->pages; s; s = s->cc_next)
+            for (size_t j = 0; j < SLAB_ROOT_WORDS; j++) {
+                uint64_t bits = atomic_load_explicit(&s->roots[j], memory_order_relaxed);
+                for (; bits; bits &= bits - 1)
+                    count++;
+            }
+        cc_shard_unlock(sh);
     }
     return count;
 }
@@ -108,7 +168,7 @@ void ccvec_free(CCVec *v)
     *v = (CCVec){0};
 }
 
-__attribute__((noinline)) void cc_roots_add_slow(ArcHeader *hdr)
+void cc_large_root_add(ArcHeader *hdr)
 {
     CCShard *sh = cc_shard_for(hdr);
     cc_shard_lock(sh);
@@ -130,7 +190,7 @@ __attribute__((noinline)) void cc_roots_add_slow(ArcHeader *hdr)
     cc_shard_unlock(sh);
 }
 
-void cc_roots_remove(ArcHeader *hdr)
+void cc_large_root_remove(ArcHeader *hdr)
 {
     CCShard *sh = cc_shard_for(hdr);
     cc_shard_lock(sh);
@@ -457,8 +517,10 @@ int64_t collect_cycles(int discover_finalizers)
     arc_lock(&g_cc_lock);
     cc_lock_all_shards();
     size_t total_roots = 0;
-    for (size_t s = 0; s < CC_SHARDS; s++)
+    for (size_t s = 0; s < CC_SHARDS; s++) {
+        cc_take_slab_roots(&g_cc_shards[s]);
         total_roots += g_cc_shards[s].roots.len;
+    }
     CCVec drop_roots[CC_SHARDS] = {0};
     if (total_roots == 0u && !(discover_finalizers && finalizers != NULL)) {
         for (size_t s = 0; s < CC_SHARDS; s++)
@@ -471,8 +533,6 @@ int64_t collect_cycles(int discover_finalizers)
             ccvec_free(&drop_roots[s]);
         return 0;
     }
-
-    atomic_store_explicit(&g_cc_active, 1, memory_order_release);
 
     trial_reset(&g_cc_tm);
     if (total_roots != 0u)
@@ -528,7 +588,6 @@ int64_t collect_cycles(int discover_finalizers)
             cc_visit_children(w, cc_collect_outgoing_cb, &outgoing);
     }
 
-    atomic_store_explicit(&g_cc_active, 0, memory_order_release);
     cc_unlock_all_shards();
     arc_unlock(&g_cc_lock);
 
