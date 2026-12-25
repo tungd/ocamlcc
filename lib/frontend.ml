@@ -183,6 +183,7 @@ let compile_unit ?ast ?include_dirs ?hidden_include_dirs ?output_prefix ?interfa
             Translmod.transl_implementation modname
               (impl.Typedtree.structure, impl.Typedtree.coercion)
           in
+          let program = { program with Lambda.code = Tmc.rewrite program.Lambda.code } in
           program, nonsuspending_externals impl.structure
         in
         Compile_profile.mark modname "lambda";

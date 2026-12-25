@@ -57,6 +57,12 @@ let rec size expr =
   iter_head_constructor (fun child -> count := !count + size child) expr;
   !count
 
+(* A literal callback is moved to its one call, a named one is repeated. *)
+let named_callback_limit = 64
+let literal_callback_limit = 192
+let is_callback ~limit def = inline_allowed def && size def.body <= limit
+let is_literal_callback = is_callback ~limit:literal_callback_limit
+
 let is_var id = function Lvar v -> Ident.same v id | _ -> false
 
 module Reachable = Digraph.Reachability (Ident.Set)
@@ -112,11 +118,29 @@ module Procedure = struct
   type t = {
     entry : rec_binding;
     group : Group.t;
+    reachable : Group.t option Lazy.t;
+      (* with the functions of its [let rec] that only the entry calls *)
+    siblings : Ident.Set.t Lazy.t;
+      (* the functions of its [let rec], if they need no closure *)
     scope : Scope.t;
-    mutable cloned : int;
+    callback : bool Lazy.t;  (* small enough to replace a call to it *)
+    cloned : int ref;
   }
 
-  let create entry group scope = { entry; group; scope; cloned = 0 }
+  let create ~literal ~definitions entry (group : Group.t) scope =
+    let limit = if literal then literal_callback_limit else named_callback_limit in
+    let reachable = lazy (
+      if List.compare_lengths group.members definitions >= 0 then None
+      else
+        let members = Group.drop_unused definitions (Lvar entry.id) in
+        if List.compare_lengths members group.members > 0
+        then Some (Group.create ~recursive:true members) else None) in
+    let siblings = lazy (
+      let ids = Ident.Set.of_list (List.map (fun rb -> rb.id) definitions) in
+      if List.for_all (fun rb -> Ident.Set.subset (free_variables (Lfunction rb.def)) ids) definitions
+      then ids else Ident.Set.empty) in
+    { entry; group; reachable; siblings; scope; cloned = ref 0;
+      callback = lazy (not group.recursive && is_callback ~limit entry.def) }
 end
 
 module Context = struct
@@ -124,9 +148,11 @@ module Context = struct
     scope_depth : int;
     definitions : Procedure.t Ident.Map.t;
     references : Ident.Set.t;
+    templates : int;  (* how many template copies enclose this point *)
   }
 
-  let empty = { scope_depth = 0; definitions = Ident.Map.empty; references = Ident.Set.empty }
+  let empty =
+    { scope_depth = 0; definitions = Ident.Map.empty; references = Ident.Set.empty; templates = 0 }
   let enter context = Scope.create (context.scope_depth + 1)
 
   let add context (fn : Procedure.t) =
@@ -143,6 +169,11 @@ module Context = struct
     else context
 
   let find context id = Ident.Map.find_opt id context.definitions
+
+  let is_callback context = function
+    | Lvar id -> Option.fold ~none:false ~some:(fun fn -> Lazy.force fn.Procedure.callback)
+        (find context id)
+    | _ -> false
 end
 
 module Uses = struct
@@ -228,8 +259,7 @@ module Plan = struct
         | Lconst (Const_int n) -> Some (Static.Integer n, proc.scope)
         | Lvar id ->
             (match Context.find context id with
-             | Some fn when not fn.group.recursive && inline_allowed fn.entry.def
-                            && size fn.entry.def.body <= 64 ->
+             | Some fn when Lazy.force fn.callback ->
                  Some (Static.Callback (id, fn.entry.def), fn.scope)
              | _ -> None)
         | _ -> None
@@ -267,6 +297,46 @@ module Plan = struct
     List.filter_map Fun.id (List.map2 (fun param arg ->
       if keeps plan param then Some arg else None) params args)
 end
+
+module Template = struct
+  type t = { def : lfunction; link : lambda -> lambda }
+
+  let max_depth = 4
+end
+
+(* Uses of a variable other than calling it. *)
+let rec escapes id = function
+  | Lapply { ap_func = Lvar fn; ap_args; _ } when Ident.same fn id -> List.exists (escapes id) ap_args
+  | Lvar other -> Ident.same other id
+  | expr ->
+      let found = ref false in
+      iter_head_constructor (fun child -> if not !found then found := escapes id child) expr;
+      !found
+
+(* Calls to a variable that [let rec] does not define. In a closed body these
+   are the places where a callback can be copied. *)
+let parameter_calls expr =
+  let rec count local expr =
+    let local = match expr with
+      | Lletrec (group, _) -> List.fold_left (fun ids rb -> Ident.Set.add rb.id ids) local group
+      | _ -> local in
+    let calls = ref (match expr with
+      | Lapply { ap_func = Lvar id; _ } when not (Ident.Set.mem id local) -> 1
+      | _ -> 0) in
+    iter_head_constructor (fun child -> calls := !calls + count local child) expr;
+    !calls
+  in
+  count Ident.Set.empty expr
+
+(* Apply the result of [body] to more arguments, which must be variables or
+   constants because they move past its bindings. *)
+let rec apply_result args call = function
+  | expr when args = [] -> expr
+  | Llet (mode, kind, id, rhs, body) -> Llet (mode, kind, id, rhs, apply_result args call body)
+  | Lletrec (group, body) -> Lletrec (group, apply_result args call body)
+  | Lsequence (first, body) -> Lsequence (first, apply_result args call body)
+  | Lapply inner -> Lapply { inner with ap_args = inner.ap_args @ args }
+  | expr -> Lapply { call with ap_func = expr; ap_args = args }
 
 let bind_args params args body =
   List.fold_right2 (fun (param, kind) arg body -> Llet (Strict, kind, param, arg, body))
@@ -306,6 +376,8 @@ let build ~copy (proc : Procedure.t) (plan : Plan.t) =
         (free_variables body) params in
     Ident.Set.union all free) Ident.Set.empty bodies in
   let captures = Ident.Map.fold (fun _ fresh free -> Ident.Set.remove fresh free) fresh captures in
+  (* The clone is bound inside the [let rec], where these are visible. *)
+  let captures = Ident.Set.diff captures (Lazy.force proc.siblings) in
   (* Lift immutable values. A free mutable slot would need to be shared
      with the original lexical scope instead of copied. *)
   if List.exists (fun (_, _, _, body) ->
@@ -396,7 +468,7 @@ module Tail_loop = struct
       bind_args initial args loop
 end
 
-let specialize ~copy ~budget ~inline_limit code =
+let specialize ~copy ~template ~template_budget ~budget ~inline_limit code =
   let rec count_calls counts expr =
     (match expr with
      | Lapply { ap_func = Lvar id; ap_inlined; _ } when ap_inlined <> Never_inline ->
@@ -414,30 +486,43 @@ let specialize ~copy ~budget ~inline_limit code =
   in
   let loop_budget = ref (2 * budget) in
   let budget = ref budget in
+  let template_budget = ref template_budget in
   let find_clone (proc : Procedure.t) (plan : Plan.t) =
     let key = proc.entry.id, plan.key in
     match Scope.find plan.scope key with
     | Some _ as cached -> cached
-    | None when proc.cloned < 4 && !budget > 0 ->
+    | None when !(proc.cloned) < 4 && !budget > 0 ->
         (match build ~copy proc plan with
          | Some clone ->
              let cost = List.fold_left (fun n rb -> n + size rb.def.body) 0 clone.definitions in
              if cost > !budget then None
              else begin
                budget := !budget - cost;
-               proc.cloned <- proc.cloned + 1;
+               incr proc.cloned;
                Scope.add plan.scope key clone;
                Some clone
              end
          | None -> None)
     | None -> None
   in
-  let register scope context groups =
+  let register ?(literal = false) ?(definitions = []) scope context groups =
     List.fold_left (fun (context, procedures) group ->
       List.fold_left (fun (context, procedures) entry ->
-        let fn = Procedure.create entry group scope in
+        let fn = Procedure.create ~literal ~definitions entry group scope in
         Context.add context fn, fn :: procedures)
         (context, procedures) group.Group.members) (context, []) groups
+  in
+  (* Give each literal callback a name in a new scope, so that a clone for it
+     can be bound next to it. *)
+  let name_callback scope context def =
+    let id = Ident.create_local "callback" in
+    let group = Group.create ~recursive:false [{ id; def }] in
+    let context, _ = register ~literal:true scope context [group] in
+    id, context
+  in
+  let bind_callbacks callbacks body =
+    List.fold_left (fun body (id, def) -> Llet (Alias, Pgenval, id, Lfunction def, body))
+      body callbacks
   in
   let rec visit context = function
     | Llet (mode, kind, id, Lfunction def, body) ->
@@ -450,10 +535,10 @@ let specialize ~copy ~budget ~inline_limit code =
     | Lletrec (defs, body) ->
         let defs = List.map (fun rb -> { rb with def = map_lfunction (visit context) rb.def }) defs in
         let scope = Context.enter context in
-        let context, procedures = register scope context (Group.components defs) in
+        let context, procedures = register ~definitions:defs scope context (Group.components defs) in
         let body = visit context body |> Scope.bind scope in
         let defs =
-          if List.exists (fun p -> p.Procedure.cloned > 0) procedures then Group.drop_unused defs body
+          if List.exists (fun p -> !(p.Procedure.cloned) > 0) procedures then Group.drop_unused defs body
           else defs in
         if defs = [] then body else Lletrec (defs, body)
     | Llet (mode, kind, id, rhs, body) ->
@@ -461,15 +546,30 @@ let specialize ~copy ~budget ~inline_limit code =
         Llet (mode, kind, id, rhs, visit (Context.bind_value context id rhs) body)
     | Lapply ({ ap_func = Lvar id; ap_args; ap_inlined; _ } as call) when ap_inlined <> Never_inline ->
         let args = List.map (visit context) ap_args in
-        let specialize_call proc =
+        let specialize_call context args proc =
           let open Sys_util.Option_syntax in
           let params = proc.Procedure.entry.def.params in
           if not (worth_cloning proc)
-             || not (List.for_all (fun rb -> inline_allowed rb.def) proc.group.members)
              || List.length args <> List.length params
           then None
           else
-            let* plan = Plan.choose context proc args in
+            let plan_group (group : Group.t) =
+              if not (List.for_all (fun rb -> inline_allowed rb.def) group.members) then None
+              else
+                let proc = { proc with group } in
+                let+ plan = Plan.choose context proc args in
+                proc, plan
+            in
+            let complete = function
+              | Some (_, plan) -> List.for_all2 (fun param arg ->
+                  not (Plan.keeps plan param && Context.is_callback context arg)) params args
+              | None -> false in
+            let* proc, plan =
+              let small = plan_group proc.group in
+              if complete small then small
+              else
+                let large = Option.bind (Lazy.force proc.reachable) plan_group in
+                if complete large || Option.is_none small then large else small in
             let* clone = find_clone proc plan in
             let args = Plan.arguments plan params args in
             let loop = match clone.definitions with
@@ -489,8 +589,80 @@ let specialize ~copy ~budget ~inline_limit code =
                 clone.used <- true;
                 Some (apply_clone clone.entry args clone.captures call)
         in
+        let specialize_literals proc =
+          let scope = Context.enter context in
+          let context, callbacks, named =
+            List.fold_left (fun (context, callbacks, named) arg ->
+              match arg with
+              | Lfunction def when is_literal_callback def ->
+                  let id, context = name_callback scope context def in
+                  context, (id, def) :: callbacks, Lvar id :: named
+              | arg -> context, callbacks, arg :: named)
+              (context, [], []) args in
+          Option.map (fun body -> bind_callbacks callbacks (Scope.bind scope body))
+            (specialize_call context (List.rev named) proc)
+        in
         Option.value ~default:(Lapply { call with ap_args = args })
-          (Option.bind (Context.find context id) specialize_call)
+          (Option.bind (Context.find context id) specialize_literals)
+    | Lapply ({ ap_func; ap_args; ap_inlined; _ } as call) when ap_inlined <> Never_inline ->
+        let args = List.map (visit context) ap_args in
+        let default = Lapply { call with ap_func = visit context ap_func; ap_args = args } in
+        Option.value ~default (expand_template context call args)
     | expr -> shallow_map (visit context) expr
+  and expand_template context call args =
+    let open Sys_util.Option_syntax in
+    let known = function
+      | Lfunction def -> is_literal_callback def
+      | arg -> Context.is_callback context arg
+    in
+    if context.templates >= Template.max_depth || not (List.exists known args) then None
+    else
+      let* { Template.def; link } = template call.ap_func in
+      let cost = size def.body in
+      let arity = List.length def.params in
+      let sites = max 1 (parameter_calls def.body) in
+      let moved, growth = List.fold_left (fun (moved, growth) -> function
+        | Lfunction callback when is_literal_callback callback ->
+            let copy = size callback.body + List.length callback.params in
+            moved + sites * copy, growth + (sites - 1) * copy
+        | _ -> moved, growth) (cost, cost) args in
+      if growth > !template_budget || List.compare_length_with args arity < 0 then None
+      else
+        let def = copy def in
+        let direct, rest = List.take arity args, List.drop arity args in
+        let scope = Context.enter context in
+        let context = { context with templates = context.templates + 1 } in
+        (* Arguments are evaluated from left to right, as [Anf] does. *)
+        let bind (context, renamed, callbacks, values) (id, kind) arg =
+          match arg with
+          | Lfunction def when is_literal_callback def ->
+              let callback, context = name_callback scope context def in
+              context, Ident.Map.add id callback renamed, (callback, def) :: callbacks, values
+          | Lvar source when kind = Pgenval ->
+              context, Ident.Map.add id source renamed, callbacks, values
+          | arg -> context, renamed, callbacks, (id, kind, arg) :: values
+        in
+        let rest_params = List.map (fun _ -> Ident.create_local "rest", Pgenval) rest in
+        let state = context, Ident.Map.empty, [], [] in
+        let state = List.fold_left2 bind state def.params direct in
+        let context, renamed, callbacks, values = List.fold_left2 bind state rest_params rest in
+        let rest = List.map (fun (id, _) ->
+          Lvar (Option.value ~default:id (Ident.Map.find_opt id renamed))) rest_params in
+        let body = apply_result rest call (rename renamed def.body) in
+        let supplied = List.map fst callbacks @ List.filter_map (function
+          | Lvar id as arg when known arg -> Some id
+          | _ -> None) direct in
+        (* The body and the callbacks move into the clone, which then costs
+           nothing from the budget of the surrounding code. *)
+        budget := !budget + moved;
+        let body = Scope.bind scope (visit context body) in
+        budget := max 0 (!budget - moved);
+        if List.exists (fun id -> escapes id body) supplied then None
+        else begin
+          template_budget := !template_budget - growth;
+          let body = List.fold_left (fun body (id, kind, arg) ->
+            Llet (Strict, kind, id, arg, body)) body values in
+          Some (link (bind_callbacks callbacks body))
+        end
   in
   visit Context.empty code

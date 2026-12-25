@@ -29,7 +29,7 @@ class FetchCompilerLibsTests(unittest.TestCase):
             self.assertIn("sha-256", (res.stderr + res.stdout).lower())
             self.assertFalse((out_dir / "MANIFEST.json").exists())
 
-    def test_extracts_all_104_modules_and_4_mli_only(self) -> None:
+    def test_extracts_all_105_modules_and_4_mli_only(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ocamlcc_fetch_ok_") as tmp:
             out_dir = Path(tmp) / "src"
             res = subprocess.run(
@@ -44,9 +44,9 @@ class FetchCompilerLibsTests(unittest.TestCase):
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(manifest["version"], "5.5.0")
             self.assertEqual(manifest["sha256"], EXPECTED_SHA256)
-            self.assertEqual(len(manifest["modules"]), 104)
+            self.assertEqual(len(manifest["modules"]), 105)
             self.assertEqual(len(manifest["mli_only"]), 4)
-            self.assertEqual(len(manifest["mli_order"]), 108)
+            self.assertEqual(len(manifest["mli_order"]), 109)
 
             comp_dir = out_dir / "compiler-libs"
             for mod in manifest["modules"]:

@@ -16,7 +16,7 @@ type t = {
 }
 
 (* Bump when a verdict can change for the same definition. *)
-let analysis_version = "v2"
+let analysis_version = "v3"
 
 let create ~root =
   io_result (fun () ->

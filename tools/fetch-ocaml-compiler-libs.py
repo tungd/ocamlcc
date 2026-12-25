@@ -4,7 +4,7 @@ On-demand pinned OCaml 5.5.0 compiler-libs.common source fetcher.
 
 Fetches (or reuses from local cache / --tarball) the official OCaml 5.5.0
 source tarball, verifies its SHA-256 checksum (fail-closed), and extracts only
-the 104-module transitive closure + 4 .mli-only interfaces required by ocamlcc
+the 105-module transitive closure + 4 .mli-only interfaces required by ocamlcc
 into build/bootstrap/src/compiler-libs/.
 """
 
@@ -32,8 +32,8 @@ TARBALL_PREFIX = f"ocaml-{OCAML_VERSION}"
 
 # Derive the compiler closure from the pinned release's Makefile and .depend.
 # This fingerprint also validates the cached module order without reopening the tarball.
-COMPILER_ROOTS = ("Compmisc", "Depend", "Translmod")
-INVENTORY_SHA256 = "777d4638c13b3517081ffe9b51f0448186f27039352e9f654a14d7c90f89fb97"
+COMPILER_ROOTS = ("Compmisc", "Depend", "Translmod", "Tmc")
+INVENTORY_SHA256 = "3fef355c69cbf6817fe9e2616fb95693e9d4dbf6fd3474b57417ee25e585e681"
 
 SEARCH_DIRS: list[str] = [
     "utils",

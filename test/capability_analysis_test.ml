@@ -17,6 +17,13 @@ let () =
     "Demo", {|
       external mk_sock : int -> int -> int -> bool -> int = "arc_unix_socket"
 
+      external log2 : float -> float = "caml_log2_float"
+      external string_ne : string -> string -> bool = "caml_string_notequal"
+      external raw_access : string -> int -> int = "arc_unix_access"
+      let pure_log2 x = log2 x
+      let pure_string_ne a b = string_ne a b
+      let direct_access p = raw_access p 0
+
       let init_check = Sys.file_exists "/etc/hosts"
 
       let direct_fs p = Sys.file_exists p
@@ -95,6 +102,9 @@ let () =
   let _ = check "Demo.odd" [] true in
   let s_ping = check "Demo.ping" [Contracts.Filesystem] true in
   assert (List.assoc Contracts.Filesystem s_ping.capabilities = ["Demo.pong"; "Demo.direct_fs"; "Sys.file_exists"]);
+  let _ = check "Demo.pure_log2" [] true in
+  let _ = check "Demo.pure_string_ne" [] true in
+  let _ = check "Demo.direct_access" [Contracts.Filesystem] true in
   let s_cb = check "Demo.opaque_cb" [] false in
   assert (Capability_analysis.format_summary s_cb = "{} (incomplete)");
   let s_mixed = check "Demo.mixed_fs_and_cb" [Contracts.Filesystem] false in

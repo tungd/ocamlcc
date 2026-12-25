@@ -506,6 +506,19 @@ The embedded emitter shares argument assignment between static raises and
 tail calls, evaluating all arguments before it updates any parameter.
 [Stateful embedded library](/concepts/roadmap.md#stateful-embedded-library)
 
+# Tail calls modulo constructors
+
+`Frontend.compile_unit` runs OCaml's own `Tmc.rewrite` on the translated unit. A
+`[@tail_mod_cons]` function gets a second version that receives the block and the
+index to fill, so `List.map` and similar functions run as loops. An ambiguous
+constructor is an error, as in stock OCaml. The initializing store lowers to an
+unchecked `ArraySet`, which consumes the value and borrows the block, so ARC and
+both backends need no new operation. An exception releases the partial result.
+
+Functions without the attribute still use the C stack. `List.concat` recurses
+once for each inner list and overflows where stock OCaml, with its 1 GiB stack
+limit, does not. `tests/tail_mod_cons` compares million-element lists with stock.
+
 # Self tail-calls
 
 A self tail-call lowers to an explicit loop. QBE forbids jumps to a
@@ -674,6 +687,32 @@ change from the inliner.
 With tterm's guarded `State_damage.mark_row_dirty` source, the provider
 publishes a leaf and the State unit keeps 18 direct calls, down from 40.
 `State.handle_codepoints` accounts for 16 of those calls, down from 19.
+
+## Callback templates
+
+`List.iter`, `fold_left` and similar functions cost most when each element goes
+through an indirect call. A sealed summary therefore also carries a `template=`
+body for a curried function that calls one of its parameters, or passes one to
+a function of its unit that does. The body is closed: private helpers are
+copied with it, and exported siblings are read from the provider's block.
+`Lambda_template` writes it with positions instead of names, up to 256 nodes and
+8 KiB. A function that uses any other value of its unit, or a C function outside
+`Ccalls`, has no template. `[@inline never]` and `[@inlined never]` are
+respected, and debug builds do not use templates.
+
+`Lambda_clone` copies a template when an argument is a known callback of at most
+64 nodes, or a literal one of at most 192. It keeps the copy only if every known
+callback ends up called directly, and otherwise emits the ordinary call. When a
+function passes its callback to another function of the same `let rec`, as a
+`[@tail_mod_cons]` entry does, everything it reaches there is copied together.
+Templates have their own allowance, which also pays for each extra copy of a
+callback. The copy refers to the provider's sealed
+initializer, so linking it with a different implementation fails.
+
+Folds and searches gain the most. `List.map` and `filter` still allocate and
+release their cells. `Map.Make` operations are bound by allocation, not by the
+comparison callback, and are not specialized. `test_callback_templates` compares
+the stdlib iterators with stock OCaml and checks for leaks.
 
 ## Inlining imported aggregate producers
 

@@ -1,7 +1,8 @@
 let archive_format = "ocamlcc-opt"
 let object_format = "ocamlcc-exports"
 let suspension_version = 7
-let current_version = suspension_version
+let template_version = 8
+let current_version = template_version
 let versions = List.init current_version (fun i -> current_version - i)
 
 let versioned format version = format ^ "-v" ^ string_of_int version
@@ -14,8 +15,14 @@ let header_version format ~digest header =
   let suffix = " " ^ digest in
   List.find_opt (fun version -> header = versioned format version ^ suffix) versions
 
+(* A leaf calls nothing, so its caller must not expect a suspension. A
+   template is compiled again with its callback and proves its own effects. *)
 let inline_payload (fn : Anf.imported_function) =
-  if fn.yields then None else Option.bind fn.inline_lambda Lambda_leaf.encode
+  match fn.inline_lambda with
+  | Some (Always leaf) when not fn.yields ->
+      Option.map (fun text -> `Leaf text) (Lambda_leaf.encode leaf)
+  | Some (With_callback def) -> Option.map (fun text -> `Template text) (Lambda_template.encode def)
+  | Some (Always _) | None -> None
 
 let init_name unit_name = "ocamlcc_init_" ^ unit_name
 
@@ -32,6 +39,7 @@ module Rows = struct
   type suspension = May_suspend | Proven_non_suspending | Legacy_non_suspending
 
   let leaf_prefix = "leaf="
+  let template_prefix = "template="
   let scalar_prefix = "scalar="
   let unicode_test = "unicode-test"
   let unicode_check = "unicode-check"
@@ -73,7 +81,9 @@ module Rows = struct
         Buffer.add_char buffer ':';
         Buffer.add_char buffer (encode_scalar_rep sig_.return_rep))
         fn.scalar_entry;
-      Option.iter (fun payload -> Printf.bprintf buffer " %s%s" leaf_prefix payload)
+      Option.iter (function
+        | `Leaf payload -> Printf.bprintf buffer " %s%s" leaf_prefix payload
+        | `Template payload -> Printf.bprintf buffer " %s%s" template_prefix payload)
         (inline_payload fn);
       Buffer.add_char buffer '\n')
       exports;
@@ -105,7 +115,11 @@ module Rows = struct
       let fields, leaf = match List.rev fields with
         | token :: rest when String.starts_with ~prefix:leaf_prefix token ->
             let len = String.length leaf_prefix in
-            List.rev rest, Some (String.sub token len (String.length token - len))
+            List.rev rest, Some (`Leaf (String.sub token len (String.length token - len)))
+        | token :: rest when version >= template_version
+                             && String.starts_with ~prefix:template_prefix token ->
+            let len = String.length template_prefix in
+            List.rev rest, Some (`Template (String.sub token len (String.length token - len)))
         | _ -> fields, None in
       let fields, scalar_spec = match List.rev fields with
         | token :: rest when String.starts_with ~prefix:scalar_prefix token ->
@@ -154,11 +168,14 @@ module Rows = struct
                 symbol, { Anf.param_reps; return_rep }
             | _ -> invalid_arg "invalid scalar entry") scalar_spec in
           let inline_lambda, inline_init =
-            match leaf, stamped_initializer unit_name entry with
-            | Some payload, Some init when include_leaves && suspension <> May_suspend ->
-                (match Lambda_leaf.decode ~arity payload with
-                 | Some body -> Some body, Some init
-                 | None -> None, None)
+            let body = match leaf with
+              | Some (`Leaf payload) when include_leaves && suspension <> May_suspend ->
+                  Option.map (fun def -> Anf.Always def) (Lambda_leaf.decode ~arity payload)
+              | Some (`Template payload) when include_leaves ->
+                  Option.map (fun def -> Anf.With_callback def) (Lambda_template.decode ~arity payload)
+              | _ -> None in
+            match body, stamped_initializer unit_name entry with
+            | Some _, (Some _ as init) -> body, init
             | _ -> None, None in
           let fn : Anf.imported_function =
             { unit_name; symbol = entry; arity; yields; borrowed_entry; scalar_entry;

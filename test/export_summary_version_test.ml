@@ -43,7 +43,7 @@ let () =
           Export_summary.Loader.lookup loader ~unit_name ~cmi
         in
         assert (with_version "7" Fun.id = Some [[0], fn]);
-        assert (with_version "8" Fun.id = None);
+        assert (with_version "9" Fun.id = None);
         let old_suspension body =
           Str.global_replace (Str.regexp_string "suspend=no") "false" body
         in

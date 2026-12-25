@@ -4,7 +4,7 @@ module Optimized : sig
     scalars : Anf_ir.scalar_rep Ident.Map.t;
     slots : Lambda.value_kind Ident.Map.t;
     value_kinds : Lambda.value_kind Ident.Map.t;
-    inline_bodies : Lambda.lfunction Ident.Map.t;
+    inline_bodies : Anf_ir.inline_body Ident.Map.t;
     inline_initializers : (string * string) list;
     export_ids : (int list * Ident.t) list;
   }
@@ -14,6 +14,7 @@ val optimize :
   ?optimize:bool ->
   ?int_bits:int ->
   ?byte_access:(Lambda.lambda -> Builtins.Byte_access.t option) ->
+  module_ident:Ident.t ->
   imports:(string -> Anf_ir.exports option) ->
   selectors:Builtins.int_selection_table Lazy.t option ->
   is_array_initializer:(Lambda.lambda -> bool) ->

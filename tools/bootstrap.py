@@ -183,7 +183,7 @@ def build_stage(
         if stdlib_ok != len(mod_results):
             return fail()
 
-    # 2. compiler-libs.common (108 .mli + 104 .ml)
+    # 2. compiler-libs.common (109 .mli + 105 .ml)
     comp_src = src_dir / "compiler-libs"
     comp_out = stage_dir / "compiler-libs"
     comp_out.mkdir(parents=True, exist_ok=True)
