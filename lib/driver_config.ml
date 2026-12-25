@@ -52,6 +52,7 @@ type config = {
   debug_info : bool;
   cache_dir : string option;
   no_cache : bool;
+  verification : Proof_diagnostics.Mode.t;
   extra_cflags : string list;
   extra_ldflags : string list;
   verbose : bool;
@@ -82,6 +83,7 @@ let default_config () =
     debug_info = false;
     cache_dir = None;
     no_cache = false;
+    verification = Warn;
     extra_cflags = [];
     extra_ldflags = [];
     verbose = false }

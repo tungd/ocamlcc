@@ -1,6 +1,36 @@
 let require = function Ok v -> v | Error msg -> failwith msg
 
+(* Exhaust descriptors in a child with a small descriptor limit. Creating
+   the worker pipe fails after acquisition. Both slots must still be usable
+   before the scheduler waits for either of the next two workers. *)
+let pipe_failure () =
+  let pool = Pkg_parallel.Pool.create 2 in
+  Fun.protect ~finally:(fun () -> Pkg_parallel.Pool.close pool) (fun () ->
+    let task _ = Ok () in
+    let rec fill remaining opened =
+      if remaining = 0 then failwith "expected a limited descriptor table";
+      match Unix.openfile "/dev/null" [Unix.O_RDONLY] 0 with
+      | fd -> fill (remaining - 1) (fd :: opened)
+      | exception Unix.Unix_error (Unix.EMFILE, _, _) -> opened
+    in
+    let opened = fill 64 [] in
+    Fun.protect ~finally:(fun () -> List.iter Unix.close opened) (fun () ->
+      match Pkg_parallel.map ~pool [task] with
+      | exception Unix.Unix_error (Unix.EMFILE, _, _) -> ()
+      | _ -> failwith "worker pipe unexpectedly succeeded");
+    let started = ref 0 in
+    Pkg_parallel.map ~pool ~on_start:(fun _ -> incr started)
+      ~on_done:(fun _ () -> assert (!started = 2)) [task; task]
+    |> require |> ignore)
+
 let () =
+  if Array.length Sys.argv = 2 && Sys.argv.(1) = "--pipe-failure" then begin
+    pipe_failure ();
+    exit 0
+  end;
+  let cmd = "ulimit -n 64 && exec " ^ Filename.quote Sys.executable_name ^ " --pipe-failure" in
+  if Sys.command cmd <> 0 then failwith "worker slot recovery";
+  Printf.printf "PASS worker slot returned on pipe failure\n%!";
   let root = Filename.temp_dir "ocpkg-parallel-test-" "" in
   Fun.protect ~finally:(fun () -> Sys_util.rm_rf root) (fun () ->
     (* 1. Independent tasks run concurrently, proven via mutual rendezvous. *)
@@ -39,6 +69,21 @@ let () =
       assert (List.mem (0, "start-0") !events);
       assert (List.mem (1, "end-1") !events);
       Printf.printf "PASS parallel DAG concurrency (%.3fs)\n%!" dt);
+
+    (* Exercise both incomplete frames and multiple frames in a single read. *)
+    let framed = Pkg_parallel.Pool.create 2 in
+    Fun.protect ~finally:(fun () -> Pkg_parallel.Pool.close framed) (fun () ->
+      let events = ref [] in
+      let messages = ["first"; String.make 32769 'x'; ""; "last"] in
+      let result =
+        Pkg_parallel.map ~pool:framed
+          ~on_event:(fun _ chunk -> events := chunk :: !events)
+          [fun report -> List.iter report messages; Ok (String.make 16385 'y')]
+        |> require
+      in
+      assert (List.rev !events = messages);
+      assert (result = [String.make 16385 'y']);
+      Printf.printf "PASS fragmented worker events and result\n%!");
 
     (* 2. Pool limits concurrent execution when jobs = 1. *)
     let seq_pool = Pkg_parallel.Pool.create 1 in

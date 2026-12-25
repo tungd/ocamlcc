@@ -7,7 +7,7 @@ include Pkg_build_types.Workspace
 let defaults = {
   product = Native {target = "host"; kind = None}; output = None; sysroot = None; depfile = None;
   test_name = None; extra_ldflags = []; verbose = false;
-  verify_cache = false; contracts = false; emit_header = None; jobs = Pkg_parallel.default_jobs ();
+  verify_cache = false; contracts = false; verification = Warn; emit_header = None; jobs = Pkg_parallel.default_jobs ();
   progress = true; mode = Build_mode.Release; debug_info = None;
 }
 
@@ -781,6 +781,65 @@ let with_verified_toolchain ?pool ?progress ~held
       ?sysroot:options.sysroot ~mode:options.mode ?debug_info:options.debug_info ~pool ~held ~progress () in
   run tools lock))
 
+let load_workspace_contracts tools ~vendor ~rewriters packs =
+  let sources_by_name =
+    List.fold_left (fun found pack ->
+      Packages.add (dep_name pack.source) pack.source found)
+      Packages.empty packs
+  in
+  let dependencies = dep_dependencies sources_by_name in
+  let step acc pack =
+    let* acc = acc in
+    let name = dep_name pack.source in
+    let package = Package_name.to_string name in
+    let needed = select_packs ~dependencies packs (dependencies pack.source) in
+    let dep_scope = package_scope needed in
+    let wrapping = dep_wrapping pack.source in
+    let exports = dep_exports pack.source in
+    let rewriter = Packages.find_opt name rewriters in
+    match pack.source with
+    | Path_pkg pkg ->
+        let* pairs, _ = collect_manifest_inputs ~root:pkg.path_root pkg.path_manifest in
+        let sources = module_sources (List.map snd pairs) in
+        let+ store = Library_contracts.load_package ~tools ~scope:dep_scope
+          ~wrapping ~exports ?rewriter ~imports:acc ~package ~version:"path"
+          ~cmi_dir:pack.directory ~sources ()
+        in
+        Library_contracts.merge acc store
+    | Vendored recipe ->
+        let src_root = Pkg_vendor.path_for vendor recipe in
+        let pack_dir, pack_digest = match recipe.contract_pack with
+          | Some cp -> Some (Pkg_vendor.contract_pack_path vendor recipe), Some (Sha256.to_hex cp.digest)
+          | None -> None, None
+        in
+        with_temp_dir "ocpkg-dep-src-" (fun staging ->
+          let staged_files =
+            List.filter_map (fun item ->
+              let unit_name = Comp_input.name item in
+              if has_ocaml_suffix unit_name then
+                let src = Rel_path.resolve ~root:src_root (Comp_input.source item) in
+                let dst = Filename.concat staging unit_name in
+                clone_file ~src ~dst;
+                Some dst
+              else None) recipe.files
+          in
+          let+ store = Library_contracts.load_package ~tools ~scope:dep_scope
+            ~wrapping ~exports ?rewriter ~imports:acc ~package ~version:recipe.package.version
+            ?pack_digest ?pack_dir ~cmi_dir:pack.directory ~sources:staged_files ()
+          in
+          Library_contracts.merge acc store)
+  in
+  List.fold_left step (Ok Library_contracts.empty) packs
+
+let verification_config tools (workspace : Pkg_project.t) ~rewriters packs mode =
+  let imports check =
+    let+ store = load_workspace_contracts tools ~vendor:(Pkg_project.vendor_dir workspace)
+        ~rewriters packs in
+    Library_contracts.import store check
+  in
+  let solver () = Proof_solver.create ~root:workspace.root ~timeout_ms:Proof_solver.default_timeout_ms ~export:None in
+  Proof_diagnostics.create ~imports ~mode ~bits:63 ~solver ()
+
 let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (options : options) ~target ~kind selected_test =
   if (kind = Ppx || workspace.manifest.kind = Ppx) && Option.is_none selected_test then
     Error "build a PPX package through a consumer's ppx directive"
@@ -791,7 +850,7 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
   let port = workspace.manifest.c_port in
   let* native = Pkg_c_port.resolve ?sysroot:tools.sysroot ~target:tools.target
       ~package:(Package_name.to_string workspace.manifest.project) port in
-  let* { packs; rewriter; driver_paths; path_packages } =
+  let* { packs; rewriter; rewriters; driver_paths; path_packages } =
     prepare_workspace_dependencies tools ~held ~leases ~apply_root:true workspace lock in
   let catalog_exe =
     if workspace.manifest.source_dirs = [] && workspace.manifest.source_files = [] &&
@@ -886,6 +945,7 @@ let build_target ?pool ?(held = false) ?progress (workspace : Pkg_project.t) (op
         let res =
           Pkg_compile.compile ~tools:{tools with cflags = native.cflags} ~scope ~wrapping ~exports
             ~cache ~cflags ~source_path ~unit_renames ~contracts:options.contracts
+            ~verification:(verification_config tools workspace ~rewriters packs options.verification)
             ?rewriter ~held ~leases ~on_event ~sources ~c_sources ~directory:compiled_dir ()
         in
         Option.iter (fun s ->
@@ -1250,57 +1310,7 @@ let inspection_sources (workspace : Pkg_project.t) = function
         Ok {Pkg_project.root; manifest = {manifest with c_sources = []; link_objects = [];
           c_port = C_port.empty}}
 
-let load_workspace_contracts tools ~vendor ~rewriters packs =
-  let sources_by_name =
-    List.fold_left (fun found pack ->
-      Packages.add (dep_name pack.source) pack.source found)
-      Packages.empty packs
-  in
-  let dependencies = dep_dependencies sources_by_name in
-  let step acc pack =
-    let* acc = acc in
-    let name = dep_name pack.source in
-    let package = Package_name.to_string name in
-    let needed = select_packs ~dependencies packs (dependencies pack.source) in
-    let dep_scope = package_scope needed in
-    let wrapping = dep_wrapping pack.source in
-    let exports = dep_exports pack.source in
-    let rewriter = Packages.find_opt name rewriters in
-    match pack.source with
-    | Path_pkg pkg ->
-        let* pairs, _ = collect_manifest_inputs ~root:pkg.path_root pkg.path_manifest in
-        let sources = module_sources (List.map snd pairs) in
-        let+ store = Library_contracts.load_package ~tools ~scope:dep_scope
-          ~wrapping ~exports ?rewriter ~imports:acc ~package ~version:"path"
-          ~cmi_dir:pack.directory ~sources ()
-        in
-        Library_contracts.merge acc store
-    | Vendored recipe ->
-        let src_root = Pkg_vendor.path_for vendor recipe in
-        let pack_dir, pack_digest = match recipe.contract_pack with
-          | Some cp -> Some (Pkg_vendor.contract_pack_path vendor recipe), Some (Sha256.to_hex cp.digest)
-          | None -> None, None
-        in
-        with_temp_dir "ocpkg-dep-src-" (fun staging ->
-          let staged_files =
-            List.filter_map (fun item ->
-              let unit_name = Comp_input.name item in
-              if has_ocaml_suffix unit_name then
-                let src = Rel_path.resolve ~root:src_root (Comp_input.source item) in
-                let dst = Filename.concat staging unit_name in
-                clone_file ~src ~dst;
-                Some dst
-              else None) recipe.files
-          in
-          let+ store = Library_contracts.load_package ~tools ~scope:dep_scope
-            ~wrapping ~exports ?rewriter ~imports:acc ~package ~version:recipe.package.version
-            ?pack_digest ?pack_dir ~cmi_dir:pack.directory ~sources:staged_files ()
-          in
-          Library_contracts.merge acc store)
-  in
-  List.fold_left step (Ok Library_contracts.empty) packs
-
-let inspect workspace ?source_root ?on_contracts ?on_test ?(rewrite = Fun.id) ?(interface = fun ~modname:_ _ -> ())
+let inspect workspace ?verification ?source_root ?on_contracts ?on_test ?(rewrite = Fun.id) ?(interface = fun ~modname:_ _ -> ())
     ?(implementation = fun ~modname:_ _ -> ()) () =
   protect (fun () ->
     Pkg_project.with_dependencies workspace (fun workspace ->
@@ -1321,7 +1331,9 @@ let inspect workspace ?source_root ?on_contracts ?on_test ?(rewrite = Fun.id) ?(
         let wrapping = if manifest.kind = Exe then Flat else manifest.wrapping in
         let scope = package_scope packs in
         with_temp_dir "ocpkg-check-" (fun directory ->
-          let* () = Pkg_compile.inspect ~tools ~scope ~wrapping ~exports:manifest.exports
+          let verification = Option.map
+            (verification_config tools workspace ~rewriters packs) verification in
+          let* () = Pkg_compile.inspect ?verification ~tools ~scope ~wrapping ~exports:manifest.exports
             ?rewriter ~sources ~directory ~rewrite ~interface ~implementation () in
           match on_test with
           | None -> Ok ()

@@ -82,7 +82,6 @@ let env_with ~cache_var ~cache_dir =
 let () =
   let occ = Sys.argv.(1) in
   let qbe = Sys.argv.(2) in
-  let _stdlib_sources = Sys.argv.(3) in
   let tmp = Filename.temp_dir "occ-cache-mode-" "" in
   Fun.protect ~finally:(fun () -> rm_rf tmp) (fun () ->
     let src_dir = Filename.concat tmp "src" in
@@ -159,7 +158,7 @@ let get () = c_val () + 5
 
     (* Cold Release build: 3 OCaml steps + 1 entry = 4 compiled, 0 cached *)
     let rc, _, err1 = run_capture ~env occ (base_args @ [ "-o"; exe_rel1 ]) in
-    assert (rc = 0);
+    if rc <> 0 then failwith ("cold release build failed\n" ^ err1);
     assert (has_substr ~sub:"occ: 4 compiled, 0 cached" err1);
     let rc_run, out_run, _ = run_capture exe_rel1 [] in
     assert (rc_run = 0 && out_run = "res=15\n");

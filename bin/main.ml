@@ -13,13 +13,13 @@ open Sys_util.Result_syntax
 let usage =
   "usage: occ build [--target t] [--shared|--static|--exe|-c|-S] \
    [--debug|--release] [-g] [-I dir] [--nostdlib] [--nopervasives] [--no-main] \
-   [--emit-header h] [--cache-dir dir] [--no-cache] [--qbe path] [--cc path] \
+   [--verification warn|error|off] [--emit-header h] [--cache-dir dir] [--no-cache] [--qbe path] [--cc path] \
    [--sysroot path] [--ppx cmd] [--dsource] [-v] <files...> -o <out>\n\
    \       occ compile [--target t] [-I dir] [--nostdlib] [--nopervasives] [--emit-cmi] \
    [--cmi-prefix p] [--mod] [--emit-opt] [--stdlib-dir dir] \
-   [--debug|--release] [-g] <file.ml> [-o <out.ssa>]\n\
-   \       occ compile-embedded [-I dir] [--emit-cmi] [--cmi-prefix p] [--emit-header h] <file.ml> [-o <out.c>]\n\
-   \       occ compile-mli [-I dir] [--nostdlib] [--nopervasives] \
+   [--debug|--release] [-g] [--verification warn|error|off] <file.ml> [-o <out.ssa>]\n\
+   \       occ compile-embedded [--verification warn|error|off] [-I dir] [--emit-cmi] [--cmi-prefix p] [--emit-header h] <file.ml> [-o <out.c>]\n\
+   \       occ compile-mli [--verification warn|error|off] [-I dir] [--nostdlib] [--nopervasives] \
    <file.mli> [-o <out.cmi>]\n\
    \       occ bindgen [--embedded] [--generated-header <gen.h>] [-I dir] [--nostdlib] [--nopervasives] \
    [--shim <out.c>] <file.mli> [-o <out.h>]\n\
@@ -93,6 +93,9 @@ let parse_opts args =
     | "--embedded" :: rest -> go { opts with embedded = true } rest
     | "--generated-header" :: path :: rest ->
         go { opts with generated_header = Some path } rest
+    | "--verification" :: value :: rest ->
+        let* verification = Proof_diagnostics.Mode.parse value in
+        go_driver {driver with verification} rest
     | "--target" :: t :: rest -> go_driver { driver with target = Some t } rest
     | "--shared" :: rest ->
         go_driver { driver with kind = Some Driver.Kind_shared } rest
@@ -181,6 +184,22 @@ let compile_request opts ~filename ~modname =
 let prepare_impl opts = Ppx.prepare_implementation ~specs:opts.driver.ppx ~dump_source:opts.driver.dump_source
 let prepare_intf opts = Ppx.prepare_interface ~specs:opts.driver.ppx ~dump_source:opts.driver.dump_source
 
+let verify_source opts ~bits (request : Pipeline.Request.t) ast =
+  let filename = request.filename in
+  let interface = Filename.remove_extension filename ^ ".mli" in
+  if opts.driver.verification = Off || not (Sys.file_exists interface) then Ok ()
+  else
+    let solver () =
+      let cache = if opts.driver.no_cache then None
+        else Result.to_option (Target.cache_dir ?override:opts.driver.cache_dir ()) in
+      Proof_solver.for_compiler ~cache
+    in
+    let config = Proof_diagnostics.create ~mode:opts.driver.verification ~bits ~solver () in
+    let step kind path = { Dep_graph.Step.modname = request.modname; kind; path } in
+    Proof_diagnostics.verify_units (Some config) ~source_path:Fun.id
+      ~implementation:(fun _ -> Ok ast) ~request:(fun _ -> request)
+      [step `Mli interface; step `Ml filename]
+
 let compile opts =
   let target = Target.resolve (Option.value opts.driver.target ~default:"host") in
   with_input opts (fun file ->
@@ -206,6 +225,7 @@ let compile opts =
         emit_entry = not opts.is_mod }
     in
     let* ast = prepare_impl opts file in
+    let* () = verify_source opts ~bits:63 request ast in
     let output : Pipeline.Destination.t = match opts.driver.output with
       | Some path -> File path
       | None -> Stdout
@@ -225,10 +245,10 @@ let compile_embedded opts =
     else
       let modname = Pipeline.module_name_of_file filename in
       let output_prefix = cmi_prefix opts (Option.value ~default:filename opts.driver.output) in
-      let request = { (Pipeline.Request.create ~filename ~modname) with
-        include_dirs = opts.driver.include_dirs; open_modules = opts.open_modules;
+      let request = { (compile_request opts ~filename ~modname) with
         emit_cmi = opts.emit_cmi; output_prefix } in
       let* ast = prepare_impl opts filename in
+      let* () = verify_source opts ~bits:31 request ast in
       let+ { Embedded_c.source; header } = Pipeline.compile_embedded_file ?ast request in
       Option.iter (fun path -> Sys_util.write_if_changed path header) opts.driver.emit_header;
       match opts.driver.output with
@@ -258,6 +278,7 @@ let compile_mli opts =
     let modname = Pipeline.module_name_of_file (prefix ^ ".mli") in
     let request = { (compile_request opts ~filename:file ~modname) with output_prefix = Some prefix } in
     let* ast = prepare_intf opts file in
+    let* () = Proof_diagnostics.check_interface opts.driver.verification file in
     Pipeline.compile_interface_file ?ast request)
 
 let dump_lambda opts =

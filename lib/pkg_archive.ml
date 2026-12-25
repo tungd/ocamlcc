@@ -39,9 +39,9 @@ module Reader = struct
   type t = { channel : in_channel; mutable byte_count : int }
 
   let reserve reader size =
-    if size > maximum_size - reader.byte_count then
-      invalid "archive exceeds the 256 MiB extraction limit";
-    reader.byte_count <- reader.byte_count + size
+    match Pkg_bounds.advance reader.byte_count size maximum_size with
+    | None -> invalid "archive exceeds the 256 MiB extraction limit"
+    | Some next -> reader.byte_count <- next
 
   let read reader size =
     reserve reader size;
@@ -75,7 +75,6 @@ module Reader = struct
     scan ()
 end
 
-let padding size = (512 - size mod 512) mod 512
 let zero_block = String.make 512 '\000'
 
 let field block offset length =
@@ -89,9 +88,9 @@ let octal block offset length =
   let read current ch =
     if ch < '0' || ch > '7' then invalid "invalid octal field in tar header";
     let digit = Char.code ch - Char.code '0' in
-    if current > (maximum_size - digit) / 8 then
-      invalid "archive exceeds the 256 MiB extraction limit";
-    current * 8 + digit
+    match Pkg_bounds.octal_digit current digit maximum_size with
+    | None -> invalid "archive exceeds the 256 MiB extraction limit"
+    | Some next -> next
   in
   String.fold_left read 0 raw
 
@@ -128,9 +127,10 @@ module Pax = struct
           | None -> invalid "invalid PAX header"
         in
         let record_length = parse_num (String.sub data at (after_num - at)) in
-        if record_length <= after_num - at + 2 || record_length > size - at then
-          invalid "invalid PAX record length";
-        let stop = at + record_length in
+        let stop = match Pkg_bounds.pax_end at after_num record_length size with
+          | None -> invalid "invalid PAX record length"
+          | Some stop -> stop
+        in
         if data.[stop - 1] <> '\n' then invalid "unterminated PAX record";
         let start = after_num + 1 in
         let raw = String.sub data start (stop - start - 1) in
@@ -206,7 +206,7 @@ let inspect ~root ~receive channel =
       | 'x' | 'g' | 'L' ->
           if pending <> None then invalid "multiple tar extensions for one entry";
           let data = Reader.read reader header_size in
-          Reader.discard reader (padding header_size);
+          Reader.discard reader (Pkg_bounds.padding header_size);
           let attrs = match kind with
             | 'L' -> Some {Pax.empty with path = Some (field data 0 (String.length data))}
             | 'x' -> Some (Pax.parse ~global:false data)
@@ -230,7 +230,7 @@ let inspect ~root ~receive channel =
           in
           validate path kind;
           receive reader {path; kind; size};
-          Reader.discard reader (padding size);
+          Reader.discard reader (Pkg_bounds.padding size);
           members None
       | _ -> invalid ("unsupported archive entry: " ^ header_path block)
     end

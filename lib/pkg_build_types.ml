@@ -32,6 +32,7 @@ module Workspace = struct
     verbose : bool;
     verify_cache : bool;
     contracts : bool;
+    verification : Proof_diagnostics.Mode.t;
     emit_header : string option;
     jobs : int;
     progress : bool;

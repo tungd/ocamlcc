@@ -173,13 +173,16 @@ let prepare ~directory ~wrapping ~exports ~sources ~unit_renames ~source_path ~r
   Ok { Plan.layout; effective_name; parsed; dag_groups; prelude_steps; ending_steps;
        all_ocaml_steps; implementation_interfaces; include_dirs; output_dir }
 
-let inspect ~tools ~scope ~wrapping ~exports ?rewriter ~sources ~directory
+let inspect ?verification ~tools ~scope ~wrapping ~exports ?rewriter ~sources ~directory
     ~rewrite ~interface ~implementation () =
   let* { Plan.layout; effective_name; parsed; all_ocaml_steps; implementation_interfaces;
          include_dirs; output_dir; _ } =
     prepare ~scope ~directory ~wrapping ~exports ~sources ~unit_renames:[] ~source_path:Fun.id
       ~rewriter ~tools in
   let hidden_include_dirs = scope.hidden in
+  let interfaces = List.filter_map (fun (step : Dep_graph.Step.t) ->
+    if step.kind = `Mli then Some (effective_name step, step.path) else None) all_ocaml_steps in
+  Proof_diagnostics.run verification ~source_path:Fun.id ~interfaces (fun check ->
   Result_list.iter (fun (step : Dep_graph.Step.t) ->
     let modname = effective_name step and filename = step.path in
     let output_prefix = Filename.concat (output_dir step) (String.uncapitalize_ascii modname) in
@@ -199,11 +202,15 @@ let inspect ~tools ~scope ~wrapping ~exports ?rewriter ~sources ~directory
         let ast = match ast with
           | Some ast -> ast
           | None -> Frontend.parse_file Parse.implementation ~filename filename in
+        let interface_cmi = if Name_set.mem step.modname implementation_interfaces then
+            Some (output_prefix ^ ".cmi") else None in
         Frontend.with_implementation ~ast:(rewrite ast) ~include_dirs ~hidden_include_dirs
-          ~output_prefix ~emit_cmi:(not (Name_set.mem step.modname implementation_interfaces))
+          ~output_prefix ?interface_cmi ~emit_cmi:(Option.is_none interface_cmi)
           ~nostdlib:true ~no_alias_deps ~open_modules ~filename ~modname ""
-          (fun _ impl -> implementation ~modname impl)
-        |> Result.map_error (fun e -> e.Frontend.msg)) all_ocaml_steps
+          (fun _ impl ->
+            Option.iter (fun t -> Proof_check.implementation t ~modname impl) check;
+            implementation ~modname impl)
+        |> Result.map_error (fun e -> e.Frontend.msg)) all_ocaml_steps)
 
 module Contract_plan = struct
   type entry = { specs : Contracts.t list; fields : (string * string) list }
@@ -243,7 +250,7 @@ module Contract_plan = struct
 end
 
 let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
-    ?rewriter ?(source_path = Fun.id) ?(contracts = false) ?(unit_renames = []) ?(held = false)
+    ?rewriter ?(source_path = Fun.id) ?verification ?(contracts = false) ?(unit_renames = []) ?(held = false)
     ?(stage_objects = false) ?leases ?on_event ~sources ~c_sources ~directory () =
   let* { Plan.layout; effective_name; parsed; dag_groups; prelude_steps; ending_steps;
          all_ocaml_steps; implementation_interfaces; include_dirs; output_dir } =
@@ -274,27 +281,32 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
       object_file = Filename.concat artifact_directory (file_prefix ^ ".o"); hit }
   in
   let local_summaries = Export_summary.Loader.create () in
+  let request (step : Dep_graph.Step.t) =
+    let modname = effective_name step in
+    let prefix = Filename.concat (output_dir step) (String.uncapitalize_ascii modname) in
+    let generated_alias = List.mem step.modname layout.closed_aliases in
+    let has_mli = step.kind = `Ml && Name_set.mem step.modname implementation_interfaces in
+    { (Pipeline.Request.create ~filename:(source_path step.path) ~modname) with
+      include_dirs; hidden_include_dirs = hide_dirs; stdlib_dir = Some tools.stdlib;
+      output_prefix = Some prefix; nostdlib = true;
+      interface_cmi = (if has_mli then Some (prefix ^ ".cmi") else None);
+      emit_cmi = not has_mli;
+      emit_entry = false; no_alias_deps = layout.open_modules <> [];
+      open_modules = if generated_alias then [] else layout.open_modules;
+      target = tools.target; mode = tools.mode; debug_info = tools.debug_info;
+      export_policy = Seal; summaries }
+  in
   let compile_unit available local_cmis ?precomputed_key (step : Dep_graph.Step.t) =
     let modname = effective_name step in
     let output_dir = output_dir step in
     let file_prefix = String.uncapitalize_ascii modname in
-    let has_interface = Name_set.mem step.modname implementation_interfaces in
     let imports unit_name =
       Option.bind (Names.find_opt unit_name local_cmis) (fun cmi ->
         Export_summary.Loader.lookup local_summaries ~unit_name ~cmi)
     in
     let write target_dir =
       let prefix = Filename.concat target_dir file_prefix in
-      let generated_alias = List.mem step.modname layout.closed_aliases in
-      let request =
-        { (Pipeline.Request.create ~filename:(source_path step.path) ~modname) with
-          include_dirs; hidden_include_dirs = hide_dirs; stdlib_dir = Some tools.stdlib;
-          output_prefix = Some prefix; nostdlib = true; emit_cmi = not has_interface;
-          emit_entry = false; no_alias_deps = layout.open_modules <> [];
-          open_modules = if generated_alias then [] else layout.open_modules;
-          target = tools.target; mode = tools.mode; debug_info = tools.debug_info;
-          export_policy = Seal; summaries; imports }
-      in
+      let request = { (request step) with output_prefix = Some prefix; imports } in
       if tools.verbose then Printf.eprintf "compile %s\n%!" request.filename;
       let ssa = prefix ^ ".ssa" in
       let* output = Contract_plan.emit contracts ~parsed ~output:(File ssa) step request in
@@ -408,10 +420,12 @@ let compile ~tools ~scope ~wrapping ~exports ?cache ?(cflags = [])
     | C_object _ ->
         emit (Finish (i, node_label nodes.(i), false))
   in
-  let+ outputs =
+  let* outputs =
     Pkg_parallel.run_dag ~pool:tools.pool ~held ~index:tools.index
       ~on_start ~on_done ~deps ~prepare (Array.length nodes)
   in
+  let+ () = Proof_diagnostics.verify_units verification ~source_path
+      ~implementation:(Ppx.Prepared.implementation parsed) ~request all_ocaml_steps in
   let objects = ref [] in
   let units = ref [] in
   let compiled = ref 0 in

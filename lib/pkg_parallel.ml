@@ -13,10 +13,16 @@ let rec retry_eintr f =
 
 let close_fd fd = try Unix.close fd with Unix.Unix_error _ -> ()
 
-let rec write_all fd bytes off len =
-  if len > 0 then
-    let wrote = retry_eintr (fun () -> Unix.write fd bytes off len) in
-    write_all fd bytes (off + wrote) (len - wrote)
+let write_all fd bytes =
+  let len = Bytes.length bytes in
+  let rec write off =
+    if off < len then
+      let wrote = retry_eintr (fun () -> Unix.write fd bytes off (len - off)) in
+      match Pkg_bounds.advance off wrote len with
+      | Some next when next > off -> write next
+      | _ -> raise (Unix.Unix_error (Unix.EIO, "write", "worker pipe"))
+  in
+  write 0
 
 module Pool = struct
   type t = {
@@ -27,12 +33,17 @@ module Pool = struct
   let create n =
     let jobs = max 1 n in
     if jobs <= 1 || Sys.win32 then { jobs = 1; pipe = None }
-    else
+    else begin
       let read_fd, write_fd = Unix.pipe ~cloexec:true () in
-      Unix.set_nonblock read_fd;
-      let tokens = Bytes.make jobs 't' in
-      write_all write_fd tokens 0 jobs;
-      { jobs; pipe = Some (read_fd, write_fd) }
+      try
+        Unix.set_nonblock read_fd;
+        write_all write_fd (Bytes.make jobs 't');
+        { jobs; pipe = Some (read_fd, write_fd) }
+      with exn ->
+        close_fd read_fd;
+        close_fd write_fd;
+        raise exn
+    end
 
   let jobs t = t.jobs
 
@@ -53,8 +64,7 @@ module Pool = struct
     match t.pipe with
     | None -> ()
     | Some (_, write_fd) ->
-        let buf = Bytes.make 1 't' in
-        write_all write_fd buf 0 1
+        write_all write_fd (Bytes.make 1 't')
 end
 
 type ('a, 'e) message =
@@ -64,10 +74,12 @@ type ('a, 'e) message =
 let send_frame fd v =
   let payload = Marshal.to_bytes v [] in
   let len = Bytes.length payload in
+  if Int64.of_int len > 0xffffffffL || len > Sys.max_string_length - 4 then
+    invalid_arg "worker frame too large";
   let header = Bytes.create 4 in
   Bytes.set_int32_be header 0 (Int32.of_int len);
-  write_all fd header 0 4;
-  write_all fd payload 0 len
+  write_all fd header;
+  write_all fd payload
 
 type ('a, 'e) worker = {
   id : int;
@@ -83,17 +95,21 @@ let drain_frames w ~on_event =
     let avail = Buffer.length w.buf in
     if avail >= 4 then
       let length = String.get_int32_be (Buffer.sub w.buf 0 4) 0 in
-      let len = Int64.to_int (Int64.logand (Int64.of_int32 length) 0xffffffffL) in
-      if avail >= 4 + len then begin
+      let unsigned = Int64.logand (Int64.of_int32 length) 0xffffffffL in
+      if unsigned > Int64.of_int (Sys.max_string_length - 4) then
+        invalid_arg "worker frame too large";
+      let len = Int64.to_int unsigned in
+      match Pkg_bounds.advance 4 len avail with
+      | None -> ()
+      | Some stop ->
         let payload = Buffer.sub w.buf 4 len in
-        let rest = Buffer.sub w.buf (4 + len) (avail - 4 - len) in
+        let rest = Buffer.sub w.buf stop (avail - stop) in
         Buffer.clear w.buf;
         Buffer.add_string w.buf rest;
         (match (Marshal.from_string payload 0 : ('a, 'e) message) with
          | Event ev -> on_event w.id ev
          | Done (res, delta) -> w.outcome <- Some (res, delta));
         loop ()
-      end
   in
   loop ()
 
@@ -154,11 +170,23 @@ let run_dag
         if owns_token then Pool.release pool
         else caller_token_in_use := false
       in
-      let spawn i fn owns_token =
+      let fork_worker () =
         flush_all ();
+        let buf = Buffer.create 4096 in
         let read_fd, write_fd = Unix.pipe ~cloexec:true () in
         match Unix.fork () with
-        | 0 ->
+        | pid -> pid, read_fd, write_fd, buf
+        | exception exn ->
+            close_fd read_fd;
+            close_fd write_fd;
+            raise exn
+      in
+      let spawn i fn owns_token =
+        match fork_worker () with
+        | exception exn ->
+            release_slot owns_token;
+            raise exn
+        | 0, read_fd, write_fd, _ ->
             List.iter (fun w -> close_fd w.fd) !active;
             close_fd read_fd;
             Option.iter Digest_index.reset_updates index;
@@ -170,19 +198,13 @@ let run_dag
             (try send_frame write_fd (Done (res, delta)) with _ -> ());
             close_fd write_fd;
             Unix._exit 0
-        | pid ->
+        | pid, read_fd, write_fd, buf ->
             close_fd write_fd;
             let w =
-              { id = i; pid; fd = read_fd; buf = Buffer.create 4096;
-                owns_token; outcome = None }
+              { id = i; pid; fd = read_fd; buf; owns_token; outcome = None }
             in
             active := w :: !active;
             on_start i
-        | exception exn ->
-            close_fd read_fd;
-            close_fd write_fd;
-            release_slot owns_token;
-            raise exn
       in
       let cleanup () =
         List.iter (fun w ->
