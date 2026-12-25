@@ -18,29 +18,37 @@ def run(root, tool, *args, cache, fails=False):
         timeout=180,
     )
     assert (result.returncode != 0) == fails, (args, result.stdout, result.stderr)
-    return result.stderr if fails else result.stdout
+    # Proof failures still carry their JSON report on stdout.
+    return result.stderr if fails and "--json" not in args else result.stdout
 
 
 def prove(root, tool, *args, cache, fails=False):
     out = run(root, tool, "prove", "--json", *args, cache=cache, fails=fails)
-    if fails:
-        # prove still writes JSON to stdout before exiting non-zero
-        result = subprocess.run(
-            [str(tool), "prove", "--json", *args],
-            cwd=root,
-            text=True,
-            capture_output=True,
-            env=dict(os.environ, OCPKG_CACHE=str(cache), OCPKG_JOBS="1"),
-            timeout=180,
-        )
-        assert result.returncode != 0
-        return json.loads(result.stdout)["obligations"]
     return json.loads(out)["obligations"]
 
 
 def check(tool, tmp_path):
     cache = tmp_path / "shared_cache"
     repo_root = Path.cwd().resolve()
+
+    # Proving an importing caller alone would miss a broken implementation
+    # that still advertises the same roles. Check the port as a root too.
+    port = tmp_path / "unix_port"
+    (port / "src").mkdir(parents=True)
+    (port / "ocpkg.mod").write_text("module unix-port\nkind static\nsource src\n")
+    for source in ("unix.ml", "unix.mli"):
+        shutil.copyfile(repo_root / "packages/ports/arc-unix" / source, port / "src" / source)
+    run(port, tool, "tidy", cache=cache)
+    run(port, tool, "check", "--verification", "error", cache=cache)
+    checked = prove(port, tool, cache=cache)
+    assert all(o["status"] == "proved" for o in checked), checked
+    assert {o["symbol"] for o in checked if o["kind"] == "resource"} == {
+        "Unix.openfile", "Unix.close", "Unix.read", "Unix.write", "Unix.single_write",
+        "Unix.single_write_substring",
+    }, checked
+    assert any(o["symbol"] == "Unix.gettimeofday" and o["kind"] == "needs"
+               for o in checked), checked
+    print("arc-unix: descriptor and clock contracts proved")
 
     # 1a. First-party inline contract in arc-unix (`Unix.gettimeofday` -> `needs {clock}`):
     ws_arc = tmp_path / "ws_arc"
@@ -55,11 +63,21 @@ def check(tool, tmp_path):
 
 val no_services : unit -> float
 (*@ r = no_services u needs {} *)
+
+val send : Unix.file_descr -> string -> int
+(*@ n = send fd s borrows {fd} *)
+
+val send_closed : Unix.file_descr -> string -> int
+(*@ n = send_closed fd s closes {fd} *)
 """
     )
     (ws_arc / "src" / "main.ml").write_text(
         """let read_clock () = Unix.gettimeofday ()
 let no_services () = Unix.gettimeofday ()
+let send fd s = Unix.single_write_substring fd s 0 (String.length s)
+let send_closed fd s =
+  Unix.close fd;
+  Unix.single_write_substring fd s 0 (String.length s)
 let () = ignore (read_clock ())
 """
     )
@@ -73,11 +91,21 @@ let () = ignore (read_clock ())
         "arc-unix" in a and "arc_unix_gettimeofday" in a
         for a in ok_obs[0]["assumptions"]
     ), ok_obs
+    messages = json.loads(run(ws_arc, tool, "check", "--json", cache=cache))["diagnostics"]
+    assert any("conditional" in d["message"] and "arc_unix_gettimeofday" in d["message"]
+               and d["severity"] == "warning" for d in messages), messages
 
     bad_obs = prove(ws_arc, tool, "Main.no_services", cache=cache, fails=True)
     assert bad_obs[0]["status"] == "conflict", bad_obs
     assert bad_obs[0]["forbidden"] == ["clock"], bad_obs
     assert "Unix.gettimeofday" in bad_obs[0]["via"][0], bad_obs
+
+    # single_write_substring has no built-in resource role. Its borrow comes
+    # from the selected arc-unix interface, including on the exceptional path.
+    borrowed = prove(ws_arc, tool, "Main.send", cache=cache)
+    assert [(o["kind"], o["status"]) for o in borrowed] == [("resource", "proved")], borrowed
+    closed = prove(ws_arc, tool, "Main.send_closed", cache=cache, fails=True)
+    assert closed[0]["status"] == "conflict" and "use after close" in closed[0]["reason"], closed
 
     # 1b. Control: crunch-unix exports the exact same type `Unix.gettimeofday : unit -> float`
     #     with NO contract; it must never inherit arc-unix's inline clause.
@@ -187,11 +215,14 @@ let gettimeofday () = match time_result () with Ok t -> t | Error m -> raise (Sy
 
     clean = prove(ws_cross, tool, "Main.run_check", cache=cache)
     assert clean[0]["status"] == "proved" and clean[0]["assumptions"] == [], clean
+    run(ws_cross, tool, "build", "--verification", "error", cache=cache)
 
     # Mutate ONLY mylib's .ml body (type signature stays identical!): caller immediately loses proof!
     (mylib / "mylib.ml").write_text("let check p = Sys.file_exists p\n")
     broken = prove(ws_cross, tool, "Main.run_check", cache=cache, fails=True)
     assert broken[0]["status"] == "conflict" and broken[0]["forbidden"] == ["filesystem"], broken
+    rejected = run(ws_cross, tool, "build", "--verification", "error", cache=cache, fails=True)
+    assert "Main.run_check" in rejected and "filesystem" in rejected, rejected
 
     # Restore pure body, then edit ONLY contract comment in mylib.mli -> warm cache updates!
     (mylib / "mylib.ml").write_text("let check p = String.length p > 0\n")
@@ -200,6 +231,8 @@ let gettimeofday () = match time_result () with Ok t -> t | Error m -> raise (Sy
     # Removing mylib's contract means Mylib.check is now an unmodeled external -> unresolved!
     uncontracted = prove(ws_cross, tool, "Main.run_check", cache=cache, fails=True)
     assert uncontracted[0]["status"] == "unknown", uncontracted
+    rejected = run(ws_cross, tool, "build", "--verification", "error", cache=cache, fails=True)
+    assert "Main.run_check" in rejected and "unknown" in rejected, rejected
 
 
 with tempfile.TemporaryDirectory(prefix="ocpkg-lib-contracts-") as tmp:

@@ -27,6 +27,57 @@
 (check-sat) ; witness transfer
 (pop 1)
 
+; Arc_pass and val_compare can compare two signed tagged words directly.
+; Entering this path skips the runtime's structural comparison and both
+; releases. An even, nonzero word may own a heap reference.
+(push 1)
+(declare-const a Int)
+(declare-const b Int)
+(define-fun word ((v Int)) Bool
+  (and (<= (- 9223372036854775808) v) (<= v 9223372036854775807) (not (= v 0))))
+(assert (and (word a) (word b)))
+(define-fun immediate ((v Int)) Bool (= (mod v 2) 1))
+(define-fun order ((x Int) (y Int)) Int (- (bit (> x y)) (bit (< x y))))
+(define-fun safe-compare ((fast Bool)) Bool
+  (=> fast
+    (and (= (+ (bit (not (immediate a))) (bit (not (immediate b)))) 0)
+         (= (order a b) (order (div a 2) (div b 2))))))
+(push 1)
+(assert (not (safe-compare (and (immediate a) (immediate b)))))
+(check-sat) ; proof immediate-comparison
+(pop 1)
+; Testing either tag instead of both can skip a required release.
+(assert (not (safe-compare (or (immediate a) (immediate b)))))
+(check-sat) ; witness immediate-comparison
+(pop 1)
+
+; Arc_pass.transform_view: the record is a backing owner for a projected
+; child. A branch may consume n copies and keep reading the view. Retain
+; those copies before the last record reference can release its fields.
+(push 1)
+(declare-const copies Int)
+(declare-const aliases Int)
+(declare-const other-records Int)
+(declare-const record-live Bool)
+(declare-const view-live Bool)
+(assert (and (>= copies 0) (> aliases 0) (>= other-records 0)))
+(define-fun survives ((keep Bool)) Bool (or keep (> other-records 0)))
+(define-fun safe-projection ((keep Bool)) Bool
+  (let ((before-drop (+ outside aliases copies)))
+    (let ((after-drop (- before-drop (ite (survives keep) 0 aliases))))
+      (and (=> view-live (survives keep))
+           (=> (or view-live (> copies 0)) (> after-drop 0))
+           (= after-drop (+ outside copies
+              (ite (survives (or record-live view-live)) aliases 0)))))))
+(push 1)
+(assert (not (safe-projection (or record-live view-live))))
+(check-sat) ; proof immutable-projection
+(pop 1)
+; Forget the view's owner at a branch or call.
+(assert (not (safe-projection record-live)))
+(check-sat) ; witness immutable-projection
+(pop 1)
+
 ; Codegen_expr.Field followed by SetField Pointer. The projected value is
 ; stored back in the same field. Final balance alone misses a transient
 ; loss of the last owner between release and retain.
@@ -61,6 +112,99 @@
 ; Give out the storage token despite one surviving alias.
 (assert (not (can-retire (<= owners 2))))
 (check-sat) ; witness drop-reuse
+(pop 1)
+
+; Codegen_expr.take_fields and arc_take_fields. An arbitrary child can
+; have aliases in both the selected prefix and the remaining fields.
+; A weak upgrade between the uniqueness check and drop is possible only
+; for a registered target. The slow path retains before dropping.
+(push 1)
+(declare-const prefix Int)
+(declare-const suffix Int)
+(declare-const parent-others Int)
+(declare-const weak-target Bool)
+(declare-const upgrade Bool)
+(assert (and (>= prefix 0) (>= suffix 0) (>= parent-others 0)
+             (=> upgrade weak-target)))
+(define-fun dying () Bool (and (= parent-others 0) (not upgrade)))
+(define-fun correct-transfer ((move Bool)) Bool
+  (let ((initial (+ outside prefix suffix))
+        (kept (ite dying 0 (+ prefix suffix)))
+        (retained (ite move 0 prefix))
+        (released (ite dying (+ suffix (ite move 0 prefix)) 0)))
+    (and (= (- (+ initial retained) released) (+ outside kept prefix))
+         (=> move dying))))
+(push 1)
+(assert (not (correct-transfer (and (= parent-others 0) (not weak-target)))))
+(check-sat) ; proof take-fields
+(pop 1)
+; Looking at just the reference count can race a weak upgrade.
+(assert (not (correct-transfer (= parent-others 0))))
+(check-sat) ; witness take-fields
+(pop 1)
+
+; Arc_analysis.Descent. One inductive step, assuming the
+; parent remains rooted by the owning frame. A mutable edge can be
+; overwritten while another frame runs. A returned child gets an owner.
+(push 1)
+(declare-const stable Bool)
+(declare-const overwritten Bool)
+(declare-const return-child Bool)
+(declare-const keep-parent Bool)
+(assert (=> stable (not overwritten)))
+(define-fun safe-link ((lend Bool)) Bool
+  (let ((during (+ outside (bit (not overwritten)) (bit (not lend)))))
+    (and (> during 0)
+         (= (- (+ during (bit return-child))
+               (bit (not lend)) (bit (and (not overwritten) (not keep-parent))))
+            (+ outside (bit return-child) (bit (and keep-parent (not overwritten))))))))
+(push 1)
+(assert (not (safe-link stable)))
+(check-sat) ; proof borrowed-descent
+(pop 1)
+; Borrow through a mutable field without retaining the old child.
+(assert (not (safe-link true)))
+(check-sat) ; witness borrowed-descent
+(pop 1)
+
+; Slab mark location. Distinct 16-byte-aligned header addresses in a
+; 64 KiB page must not select the same bit of the same 64-bit word.
+(push 1)
+(declare-const left Int)
+(declare-const right Int)
+(define-fun aligned-slot ((offset Int)) Bool
+  (and (>= offset 0) (< offset 65536) (= (mod offset 16) 0)))
+(assert (and (aligned-slot left) (aligned-slot right) (distinct left right)))
+(assert (= (div left 1024) (div right 1024)))
+(push 1)
+(assert (= (mod (div left 16) 64) (mod (div right 16) 64)))
+(check-sat) ; proof slab-root-index
+(pop 1)
+; Truncating the bit index to five bits aliases half the word.
+(assert (= (mod (div left 16) 32) (mod (div right 16) 32)))
+(check-sat) ; witness slab-root-index
+(pop 1)
+
+; arc_mutator_enter and collect_cycles. Consider one entrant that has
+; not left yet and one trial that has not reopened the gate. In the
+; sequentially consistent order the entrant can miss the closed gate
+; only before close, and the trial can miss this entrant only before
+; publish. Can both proceed while the other is in its critical section?
+(push 1)
+(declare-const publish Int)
+(declare-const check-gate Int)
+(declare-const close-gate Int)
+(declare-const count-mutators Int)
+(assert (< close-gate count-mutators))
+(assert (< check-gate close-gate))
+(assert (< count-mutators publish))
+(push 1)
+(assert (< publish check-gate))
+(check-sat) ; proof mutator-entry
+(pop 1)
+; Skip the gate recheck after publishing entry.
+(assert (< check-gate publish))
+(check-sat) ; witness mutator-entry
 (pop 1)
 
 ; arc_alloc_reuse_or. 0 means no token, -1 means a large allocation,
@@ -142,6 +286,39 @@
 ; Forget to pop token shadows on the exceptional return.
 (assert (not (finish 0)))
 (check-sat) ; witness shadow
+(pop 1)
+
+; Arc_pass.can_use_entry and emit_shadowed_call. A suspending borrowed
+; worker has no independent owner. The backing reference is either live
+; after the call or held by a surrounding loop/join in this frame.
+(push 1)
+(declare-const local-owner Bool)
+(declare-const same-frame Bool)
+(declare-const live-after Bool)
+(declare-const tail-result Bool)
+(declare-const abandoned Bool)
+(declare-const thrown Bool)
+(declare-const saved-by-handler Bool)
+(assert (not (and same-frame local-owner)))
+(assert (or same-frame (and local-owner live-after)))
+(assert (=> tail-result (not same-frame)))
+(define-fun remaining () Bool (and local-owner live-after))
+(define-fun pure-tail () Bool (and tail-result (not remaining)))
+(define-fun balanced-worker ((worker-yields Bool)) Bool
+  (let ((shadow (and worker-yields (not pure-tail)
+                     (or remaining same-frame))))
+    (let ((drain (bit (and abandoned shadow)))
+          (unwind (bit (and (not abandoned) thrown (not saved-by-handler)))))
+      (= (- (+ outside 1) drain unwind)
+         (+ outside (bit (and (not abandoned)
+                              (or (not thrown) saved-by-handler))))))))
+(push 1)
+(assert (not (balanced-worker true)))
+(check-sat) ; proof suspended-borrow
+(pop 1)
+; Lose the original function's suspension effect when adding its worker.
+(assert (not (balanced-worker false)))
+(check-sat) ; witness suspended-borrow
 (pop 1)
 
 ; Anf.NativeCcall and Arc_analysis.call_can_suspend. A live argument owner
