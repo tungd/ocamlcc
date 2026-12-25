@@ -76,14 +76,22 @@ let signature_of_contract (spec : Contracts.t) =
     in
     Some { opens_result; param_roles }
 
+let opens = { opens_result = true; param_roles = [] }
+let borrows = { opens_result = false; param_roles = [0, Borrows] }
+let closes = { opens_result = false; param_roles = [0, Closes] }
+
+let primitive_signature name =
+  Option.map (function
+    | Ccalls.Opens -> opens
+    | Borrows -> borrows
+    | Closes -> closes) (Ccalls.handle name)
+
 let seed_builtins sigs =
   let add names s = List.iter (fun n -> Hashtbl.replace sigs n s) names in
   add [
     "Stdlib.open_in"; "Stdlib.open_in_bin"; "Stdlib.open_out"; "Stdlib.open_out_bin";
     "Unix.openfile"; "Unix.socket";
-    "caml_ml_open_descriptor_in"; "caml_ml_open_descriptor_out";
-    "arc_unix_open"; "arc_unix_socket"; "unix_open"; "unix_socket";
-  ] { opens_result = true; param_roles = [] };
+  ] opens;
   add [
     "Stdlib.input_char"; "Stdlib.input_byte"; "Stdlib.input_line"; "Stdlib.input";
     "Stdlib.really_input"; "Stdlib.output_string"; "Stdlib.output_char";
@@ -91,13 +99,11 @@ let seed_builtins sigs =
     "Stdlib.seek_in"; "Stdlib.seek_out"; "Stdlib.pos_in"; "Stdlib.pos_out";
     "Stdlib.in_channel_length"; "Stdlib.out_channel_length";
     "Unix.read"; "Unix.write"; "Unix.single_write"; "Unix.lseek";
-    "arc_unix_read"; "arc_unix_write"; "unix_read"; "unix_write";
-    "caml_ml_input_char"; "caml_ml_input"; "caml_ml_output"; "caml_ml_output_char"; "caml_ml_flush";
-  ] { opens_result = false; param_roles = [0, Borrows] };
+  ] borrows;
   add [
     "Stdlib.close_in"; "Stdlib.close_in_noerr"; "Stdlib.close_out"; "Stdlib.close_out_noerr";
-    "Unix.close"; "arc_unix_close"; "unix_close"; "caml_ml_close_channel";
-  ] { opens_result = false; param_roles = [0, Closes] }
+    "Unix.close";
+  ] closes
 
 let create () =
   let sigs = Hashtbl.create 64 in
@@ -282,7 +288,7 @@ let analyze_fn t (fn : unit_fn) =
           | None ->
               match try_find alt_display with
               | Some _ as s -> s
-              | None -> try_find prim
+              | None -> Option.bind prim primitive_signature
     in
     display, prim, sig_opt
   in

@@ -37,7 +37,7 @@ let stdlib_abis =
     ("ocamlcc_exit_val", 1, false, false);
     ("ocamlcc_sys_is_win32", 1, false, false);
     ("ocamlcc_set_at_exit_fn", 1, false, false);
-    ("ocamlcc_pipe", 0, true, false);
+    ("ocamlcc_pipe", 1, true, false);
     ("ocamlcc_fd_read", 4, true, false);
     ("ocamlcc_fd_write", 4, true, false);
     ("ocamlcc_fd_close", 1, false, false);

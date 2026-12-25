@@ -93,7 +93,18 @@ let inline_local_calls ~imports code =
     let def = duplicate_function def in
     map_lfunction (fresh_exits Labels.empty) def
   in
-  let code = Lambda_clone.specialize ~copy ~budget:nodes ~inline_limit:repeated_call_limit code in
+  let template callee =
+    match imported_callee_and_unit imports callee with
+    | Some ({ inline_lambda = Some (With_callback def); inline_init; _ }, unit_id) ->
+        let link body =
+          Option.iter (Hashtbl.replace inline_initializers (Ident.name unit_id)) inline_init;
+          Lsequence (Lprim (Pgetglobal unit_id, [], Loc_unknown), body)
+        in
+        Some { Lambda_clone.Template.def; link }
+    | _ -> None
+  in
+  let code = Lambda_clone.specialize ~copy ~template ~template_budget:(max !import_budget (nodes + Lambda_template.node_limit))
+      ~budget:nodes ~inline_limit:repeated_call_limit code in
   record_uses Ident.Set.empty code;
   let known defs = function
     | Lfunction def -> Some (def, size def.body)
@@ -159,7 +170,9 @@ let inline_local_calls ~imports code =
     | None when call.ap_inlined = Never_inline -> None
     | None ->
         Option.bind (find_import aliases call.ap_func) (fun (target, unit_id) ->
-          Option.map (fun def -> def, size def.body, Some (unit_id, target.inline_init)) target.inline_lambda)
+          match target.inline_lambda with
+          | Some (Always def) -> Some (def, size def.body, Some (unit_id, target.inline_init))
+          | Some (With_callback _) | None -> None)
   in
   (* Preserve the small explicit-hint fallback after the unit's budget is
      spent. A hinted helper can participate when its expanded body fits the
@@ -200,7 +213,8 @@ let inline_local_calls ~imports code =
     | Lapply call ->
         List.for_all projection call.ap_args
         && Option.exists (fun (target, _) ->
-          target.arity = List.length call.ap_args && Option.is_none target.inline_lambda)
+          target.arity = List.length call.ap_args
+          && (match target.inline_lambda with Some (Always _) -> false | _ -> true))
           (imported_callee_and_unit imports call.ap_func)
     | _ -> false
   in
@@ -803,7 +817,7 @@ let exported_functions ~imports ~inline_initializers code =
     let* exports = imports name in
     let* fn = List.assoc_opt [slot] exports in
     let* init = fn.inline_init in
-    let* leaf = fn.inline_lambda in
+    let* leaf = match fn.inline_lambda with Some (Always leaf) -> Some leaf | _ -> None in
     let* _ = Lambda_leaf.encode leaf in
     let id = Ident.create_local "reexport" in
     entries := (id, duplicate_function leaf) :: !entries;
@@ -1044,7 +1058,7 @@ let module_captures defs exported =
 (* Publish allocation-producing small bodies before ANF consumes their field
    shapes. An acyclic helper can travel with the body, provided it has no
    module-local value captures and the complete copy still fits the budget. *)
-let inline_export_bodies defs exported =
+let inline_export_bodies ~template defs exported =
   let open Lambda in
   let exception Ineligible in
   let rec returns_product = function
@@ -1116,8 +1130,11 @@ let inline_export_bodies defs exported =
   List.fold_left (fun bodies (_, id) ->
     if Ident.Map.mem id bodies then bodies
     else match copy id with
-      | def -> Ident.Map.add id def bodies
-      | exception Ineligible -> bodies) Ident.Map.empty exported
+      | def -> Ident.Map.add id (Always def) bodies
+      | exception Ineligible ->
+          match template id with
+          | Some def -> Ident.Map.add id (With_callback def) bodies
+          | None -> bodies) Ident.Map.empty exported
 
 (* Only private numeric values can lose their boxes. The slot initializer and
    writes must produce their own values, and a read that needs an OCaml value
@@ -1138,7 +1155,7 @@ let specialize_mutable_slots ~optimize ~byte_access code =
     | Parrayrefu Pfloatarray | Parrayrefs Pfloatarray -> Some Double_scalar
     | Pccall pd
       when Option.is_some
-             (Anf_ir.float_math_primitive pd.Primitive.prim_name pd.Primitive.prim_arity) ->
+             (Ccalls.libm pd.Primitive.prim_name pd.Primitive.prim_arity) ->
         Some Double_scalar
     | Pbintofint k | Pcvtbint (_, k) | Pnegbint k
     | Paddbint k | Psubbint k | Pmulbint k | Pandbint k | Porbint k | Pxorbint k
@@ -1178,7 +1195,7 @@ let specialize_mutable_slots ~optimize ~byte_access code =
       | Pnegfloat | Pabsfloat | Pintoffloat -> Some Double_scalar
       | Pccall pd
         when Option.is_some
-               (Anf_ir.float_math_primitive pd.Primitive.prim_name pd.Primitive.prim_arity) ->
+               (Ccalls.libm pd.Primitive.prim_name pd.Primitive.prim_arity) ->
           Some Double_scalar
       | Parraysets Pfloatarray | Parraysetu Pfloatarray when index = 2 -> Some Double_scalar
       | Paddbint k | Psubbint k | Pmulbint k | Pandbint k | Porbint k | Pxorbint k
@@ -1323,14 +1340,14 @@ module Optimized = struct
     scalars : scalar_rep Ident.Map.t;
     slots : Lambda.value_kind Ident.Map.t;
     value_kinds : Lambda.value_kind Ident.Map.t;
-    inline_bodies : Lambda.lfunction Ident.Map.t;
+    inline_bodies : inline_body Ident.Map.t;
     inline_initializers : (string * string) list;
     export_ids : (int list * Ident.t) list;
   }
 end
 
 let optimize ?(optimize = true) ?(int_bits = 63) ?(byte_access = fun _ -> None)
-    ~imports ~selectors ~is_array_initializer ~collect_exports code =
+    ~module_ident ~imports ~selectors ~is_array_initializer ~collect_exports code =
   let code =
     match selectors with
     | Some table when optimize -> specialize_int_selector_aliases table code
@@ -1346,7 +1363,10 @@ let optimize ?(optimize = true) ?(int_bits = 63) ?(byte_access = fun _ -> None)
     else code, []
   in
   let code =
-    let code = code |> flatten_let_rhs |> resolve_module_projections |> drop_unused_alias_lets in
+    code |> flatten_let_rhs |> resolve_module_projections |> drop_unused_alias_lets in
+  (* Later passes move values into slots and dispatchers of this unit. *)
+  let source = code in
+  let code =
     if optimize then
       code |> promote_local_refs |> Lambda_captures.project |> replace_local_aggregates
       |> Bounds.remove_redundant_checks ~int_bits ~is_array_initializer ~byte_access
@@ -1362,9 +1382,18 @@ let optimize ?(optimize = true) ?(int_bits = 63) ?(byte_access = fun _ -> None)
   let code = lift_recursive_calls ~separate_groups:optimize ~slots code in
   let code, scalars = specialize_mutable_slots ~optimize ~byte_access code in
   let bindings = module_bindings code in
+  let template =
+    let definitions = lazy (Ident.Map.filter_map (fun _ -> function
+      | _, Lambda.Lfunction def -> Some def
+      | _ -> None) (module_bindings source)) in
+    fun id ->
+      if int_bits <> 63 then None
+      else Lambda_template.create ~unit_id:module_ident ~exported
+        ~definitions:(Lazy.force definitions) id
+  in
   let inline_bodies, export_ids =
     if collect_exports then
-      (if optimize then inline_export_bodies bindings exported else Ident.Map.empty), exported
+      (if optimize then inline_export_bodies ~template bindings exported else Ident.Map.empty), exported
     else Ident.Map.empty, []
   in
   { Optimized.code; scalars; slots; value_kinds = binding_kinds code;

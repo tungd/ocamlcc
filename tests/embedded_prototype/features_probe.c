@@ -185,6 +185,16 @@ int main(void)
         return 1;
     }
 
+    if (!check_int("test_tail_mod_cons",
+                   ocamlcc_embedded_Features_test_5ftail_5fmod_5fcons(ocamlcc_embedded_int(0)),
+                   21))
+        return 1;
+    if (ocamlcc_embedded_measure().live != 0) {
+        fprintf(stderr, "FAIL live after tail_mod_cons=%u expected 0\n",
+                ocamlcc_embedded_measure().live);
+        return 1;
+    }
+
     printf("Features probe PASS live=0 peak=%u\n", ocamlcc_embedded_measure().peak);
     return 0;
 }

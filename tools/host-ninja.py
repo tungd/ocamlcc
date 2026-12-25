@@ -20,6 +20,8 @@ TEST_ARGS = {
     "occ_cache_mode_test": ["$builddir/bin/occ", "$builddir/qbe/qbe"],
     "mutrec_closure_tail_test": ["$builddir/qbe/qbe"],
     "phi_split_test": ["$builddir/qbe/qbe"],
+    "externals_test": ["$builddir/runtime.i", *map(str, sorted(Path("vendor/ocaml-stdlib/src").glob("*.ml"))),
+                       "packages/ports/arc-unix/unix.ml"],
     "ocpkg_format_test": ["packages/snapshots/default.snap"],
     "library_contracts_test": ["$builddir/bin/occ", "$builddir/qbe/qbe", "$builddir/stdlib/libocamlstdlib.a.opt"],
 }
@@ -133,6 +135,11 @@ def runtime_edges(edge):
             edge(prefix + unit + ".o", build_rule, [source + extension],
                  implicit=[f"runtime/{header}" for header in headers.get(unit, ())])
         edge(prefix + "libocamlrt.a", "ar", [prefix + name + ".o" for name in common])
+    # The compiler's own stubs need zstd headers, so they are read unexpanded.
+    stubs = "bootstrap/stubs/compiler_stubs.c"
+    edge("$builddir/runtime.i", "preprocess_rt", [f"runtime/{unit}.c" for unit in common if unit != "pal_ctx"],
+         implicit=[*(f"runtime/{header}" for header in sorted({*arc_headers, *primitives})), stubs],
+         raw=stubs)
 
 
 def example_edges(edge):

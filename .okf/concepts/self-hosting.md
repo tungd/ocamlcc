@@ -38,7 +38,7 @@ tracing GC):
    `ocamlopt` right-to-left evaluation order on tuple/cons arguments such as
    `Translprim.make_params`).
 2. **Stage 1** — `stage0` compiles the [canonical stdlib](stdlib-compatibility.md) (80 modules with the ARC
-   overlay), the 104-module transitive subset of OCaml
+   overlay), the 105-module transitive subset of OCaml
    5.5.0 `compiler-libs.common` (+ 4 `.mli`-only interfaces, fetched on demand
    from a SHA-256-pinned OCaml 5.5.0 release tarball), the ARC Unix port, and
    the compiler sources ordered by the host dependency scan, linking against

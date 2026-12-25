@@ -110,87 +110,16 @@ module Seed = struct
     List.iter (fun (k, v) -> Hashtbl.replace h k v) pairs;
     h
 
-  let prim_table =
-    let fs =
-      [ "caml_sys_file_exists"; "caml_sys_is_directory"; "caml_sys_is_regular_file";
-        "caml_sys_open"; "caml_sys_close"; "caml_sys_remove"; "caml_sys_rename";
-        "caml_sys_chdir"; "caml_sys_mkdir"; "caml_sys_rmdir"; "caml_sys_getcwd";
-        "caml_sys_read_directory";
-        "caml_ml_open_descriptor_in"; "caml_ml_open_descriptor_out";
-        "caml_ml_close_channel";
-        "arc_unix_openfile"; "arc_unix_stat"; "arc_unix_fstat"; "arc_unix_utimes";
-        "arc_unix_chmod"; "arc_unix_fchmod"; "arc_unix_mkdir"; "arc_unix_rmdir";
-        "arc_unix_unlink"; "arc_unix_rename"; "arc_unix_lseek"; "arc_unix_ftruncate";
-        "arc_unix_fsync"; "arc_unix_lockf"; "arc_unix_symlink"; "arc_unix_readlink";
-        "arc_unix_link"; "arc_unix_link_follow"; "arc_unix_chdir"; "arc_unix_getcwd";
-        "arc_unix_opendir"; "arc_unix_readdir"; "arc_unix_rewinddir";
-        "arc_unix_closedir";
-        "unix_openfile"; "unix_stat"; "unix_lstat"; "unix_fstat"; "unix_unlink";
-        "unix_rename"; "unix_mkdir"; "unix_rmdir"; "unix_chdir"; "unix_getcwd";
-        "unix_opendir"; "unix_readdir"; "unix_closedir"; "unix_chmod";
-        "unix_access"; "unix_symlink"; "unix_readlink" ]
-      |> List.map (fun p -> p, Cap Contracts.Filesystem)
-    in
-    let clock =
-      [ "caml_sys_time"; "caml_sys_time_include_children";
-        "arc_unix_gettimeofday"; "arc_unix_localtime"; "arc_unix_mktime";
-        "arc_unix_gmtime"; "arc_unix_time"; "arc_unix_sleep"; "arc_unix_sleepf";
-        "arc_unix_nanosleep";
-        "unix_gettimeofday"; "unix_time"; "unix_sleep"; "unix_sleepf";
-        "unix_localtime"; "unix_gmtime"; "unix_mktime" ]
-      |> List.map (fun p -> p, Cap Contracts.Clock)
-    in
-    let net =
-      [ "arc_unix_socket"; "arc_unix_socketpair"; "arc_unix_bind";
-        "arc_unix_connect"; "arc_unix_listen"; "arc_unix_accept";
-        "arc_unix_socket_name"; "arc_unix_shutdown";
-        "arc_unix_setsockopt_bool"; "arc_unix_setsockopt_int";
-        "arc_unix_setsockopt_timeout"; "arc_unix_gethostname";
-        "arc_unix_getaddrinfo"; "arc_unix_getnameinfo";
-        "arc_unix_send"; "arc_unix_recv"; "arc_unix_sendto"; "arc_unix_recvfrom";
-        "unix_socket"; "unix_socketpair"; "unix_bind"; "unix_connect";
-        "unix_listen"; "unix_accept"; "unix_shutdown"; "unix_gethostname";
-        "unix_getaddrinfo"; "unix_getnameinfo"; "unix_send"; "unix_recv";
-        "unix_sendto"; "unix_recvfrom" ]
-      |> List.map (fun p -> p, Cap Contracts.Network)
-    in
-    let pure =
-      [ "caml_equal"; "caml_notequal"; "caml_lessthan"; "caml_lessequal";
-        "caml_greaterthan"; "caml_greaterequal"; "caml_compare";
-        "caml_int_compare"; "caml_string_compare"; "caml_bytes_compare";
-        "caml_string_equal"; "caml_bytes_equal"; "caml_float_compare";
-        "caml_create_bytes"; "caml_create_string"; "caml_blit_bytes";
-        "caml_blit_string"; "caml_fill_bytes";
-        "caml_bytes_of_string"; "caml_string_of_bytes";
-        "caml_format_int"; "caml_format_float"; "caml_int_of_string";
-        "caml_float_of_string"; "caml_int64_of_string"; "caml_int32_of_string";
-        "caml_nativeint_of_string"; "caml_int64_format"; "caml_int32_format";
-        "caml_hash"; "caml_hash_exn";
-        "caml_array_concat"; "caml_array_sub"; "caml_array_blit";
-        "caml_make_vect"; "caml_obj_tag"; "caml_obj_size"; "caml_obj_dup";
-        "caml_obj_field"; "caml_obj_set_field";
-        "caml_int_of_float"; "caml_float_of_int";
-        "caml_add_float"; "caml_sub_float"; "caml_mul_float"; "caml_div_float";
-        "caml_neg_float"; "caml_abs_float"; "caml_sqrt_float"; "caml_power_float";
-        "caml_exp_float"; "caml_log_float"; "caml_sin_float"; "caml_cos_float";
-        "caml_tan_float"; "caml_floor_float"; "caml_ceil_float";
-        "caml_fmod_float"; "caml_copysign_float"; "caml_classify_float";
-        "caml_sys_const_word_size"; "caml_sys_const_int_size";
-        "caml_sys_const_big_endian"; "caml_sys_const_backend_type";
-        "caml_sys_const_ostype_unix"; "caml_sys_const_ostype_win32";
-        "caml_sys_const_ostype_cygwin"; "caml_sys_const_max_wosize";
-        "caml_fresh_oo_id" ]
-      |> List.map (fun p -> p, Pure)
-    in
-    table_of (fs @ clock @ net @ pure)
-
   (* These run code chosen by their arguments. *)
   let control_prims =
     [ "%perform"; "%reperform"; "%resume"; "%apply"; "%revapply"; "%lazy_force" ]
 
   let classify_primitive name =
-    match Hashtbl.find_opt prim_table name with
-    | Some outcome -> outcome
+    match Ccalls.access name with
+    | Some Pure -> Pure
+    | Some Clock -> Cap Contracts.Clock
+    | Some Filesystem -> Cap Contracts.Filesystem
+    | Some Network -> Cap Contracts.Network
     | None ->
         if String.length name > 0 && name.[0] = '%'
            && not (List.mem name control_prims)

@@ -1,3 +1,5 @@
 unknown_caml_prim: PASS
 wrong_arity_caml_prim: PASS
+wrong_arity_runtime_prim: PASS
+nullary_runtime_prim: PASS
 missing_file: PASS

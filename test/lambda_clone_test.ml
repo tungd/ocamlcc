@@ -94,3 +94,32 @@ let () =
   |} in
   assert (contains (function_body il "dynamic") "call extern $arc_alloc(");
   assert (contains (function_body il "keep") "call extern $arc_alloc(")
+
+(* A literal callback is as known as a named one. *)
+let () =
+  let il = compile {|
+    let rec fold f acc = function [] -> acc | x :: rest -> fold f (f acc x) rest
+    let sum base l = fold (fun a x -> a + x * base) 0 l
+    let keep l = fold (Sys.opaque_identity (fun a x -> a + x)) 0 l
+  |} in
+  if contains (function_body il "sum") "$ocamlcc_apply"
+     || contains (function_body il "sum") "$arc_alloc(" then
+    failwith "a literal callback is still passed as a closure";
+  let indirect = Str.split_delim (Str.regexp_string "call extern $ocamlcc_apply2_raw(") il in
+  if List.length indirect <> 2 then
+    failwith "only the original recursive function should call indirectly"
+
+(* The entry forwards its callback to a function that does not call it back. *)
+let () =
+  let il = compile {|
+    external observe : int -> unit = "probe_observe"
+    let run n l =
+      let rec first f i = function
+        | [] -> second f i
+        | _ :: l when i > 3 -> f i; first f (i + 1) l
+        | _ :: l -> first f (i + 1) l
+      and second f i = if i > 0 then (f i; second f (i - 1)) in
+      first (fun x -> observe (x + n)) 0 l
+  |} in
+  if contains il "call extern $ocamlcc_apply" then
+    failwith "a callback is still called indirectly after it is forwarded"

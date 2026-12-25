@@ -60,6 +60,11 @@ type binop =
   | Isout
   | Compare_floats
 
+(* A body published for callers in other units. *)
+type inline_body =
+  | Always of Lambda.lfunction
+  | With_callback of Lambda.lfunction  (* worth copying for a known callback *)
+
 type unop =
   | Neg
   | Not
@@ -78,45 +83,6 @@ type bigarray_access = {
 
 (* Unboxed scalars are compiler temporaries. Only scalar operations can consume them. *)
 type scalar_rep = Double_scalar | Integer_scalar of Lambda.boxed_integer
-
-(* Map stdlib OCaml float math primitives to raw C libm double symbols. *)
-let float_math_primitive sym argc =
-  match argc, sym with
-  | 1, "caml_sqrt_float" -> Some "sqrt"
-  | 1, "caml_floor_float" -> Some "floor"
-  | 1, "caml_ceil_float" -> Some "ceil"
-  | 1, "caml_exp_float" -> Some "exp"
-  | 1, "caml_exp2_float" -> Some "exp2"
-  | 1, "caml_expm1_float" -> Some "expm1"
-  | 1, "caml_log_float" -> Some "log"
-  | 1, "caml_log10_float" -> Some "log10"
-  | 1, "caml_log2_float" -> Some "log2"
-  | 1, "caml_log1p_float" -> Some "log1p"
-  | 1, "caml_sin_float" -> Some "sin"
-  | 1, "caml_cos_float" -> Some "cos"
-  | 1, "caml_tan_float" -> Some "tan"
-  | 1, "caml_asin_float" -> Some "asin"
-  | 1, "caml_acos_float" -> Some "acos"
-  | 1, "caml_atan_float" -> Some "atan"
-  | 1, "caml_sinh_float" -> Some "sinh"
-  | 1, "caml_cosh_float" -> Some "cosh"
-  | 1, "caml_tanh_float" -> Some "tanh"
-  | 1, "caml_asinh_float" -> Some "asinh"
-  | 1, "caml_acosh_float" -> Some "acosh"
-  | 1, "caml_atanh_float" -> Some "atanh"
-  | 1, "caml_cbrt_float" -> Some "cbrt"
-  | 1, "caml_erf_float" -> Some "erf"
-  | 1, "caml_erfc_float" -> Some "erfc"
-  | 1, "caml_trunc_float" -> Some "trunc"
-  | 1, "caml_round_float" -> Some "round"
-  | 2, "caml_fmod_float" -> Some "fmod"
-  | 2, "caml_copysign_float" -> Some "copysign"
-  | 2, "caml_power_float" -> Some "pow"
-  | 2, "caml_atan2_float" -> Some "atan2"
-  | 2, "caml_hypot_float" -> Some "hypot"
-  | 2, "caml_nextafter_float" -> Some "nextafter"
-  | 3, "caml_fma_float" -> Some "fma"
-  | _ -> None
 
 type integer_relation = Predicate of Lambda.integer_comparison | Three_way
 
@@ -245,7 +211,7 @@ and imported_function = {
   borrowed_entry : (string * bool list) option;
   scalar_entry : (string * scalar_signature) option;
   inline_leaf : lfunction option;
-  inline_lambda : Lambda.lfunction option;
+  inline_lambda : inline_body option;
   inline_init : string option;
   unicode_validation : unicode_validation option;
 }
@@ -307,7 +273,7 @@ type program = {
   module_ident : Ident.t;
   code : aexpr;
   value_kinds : Lambda.value_kind Ident.Map.t;
-  inline_bodies : Lambda.lfunction Ident.Map.t;
+  inline_bodies : inline_body Ident.Map.t;
   inline_initializers : (string * string) list;
   scalar_workers : (Ident.t * scalar_signature) Ident.Map.t;
   locs : Debuginfo.Scoped_location.t Ident.Map.t;

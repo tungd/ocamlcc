@@ -424,6 +424,12 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
   | Lprim (Psetfield (i, repr, _), [ arg; rhs ], _) ->
       conv_expr env arg (fun a ->
           conv_expr env rhs (fun v -> emit_cexpr (SetField (i, repr, a, v))))
+  (* [Tmc] fills the hole of a block that it has just made. *)
+  | Lprim (Psetfield_computed (Pointer, Heap_initialization), [ block; index; value ], _) ->
+      conv_expr env block (fun block ->
+          conv_expr env index (fun index ->
+              conv_expr env value (fun value ->
+                emit_cexpr (ArraySet (false, Addr_array, block, index, value)))))
   | Lprim (Psetfield_computed _, ([_; _; _] as args), _) -> ccall "caml_obj_set_field" args
   | Lprim (Pbigarrayset (unsafe, (1 | 2 | 3 as rank), kind, layout), arr :: rest, _)
     when scalar_layout layout && List.length rest = rank + 1 && Option.is_some (scalar_rep kind) ->
@@ -500,35 +506,24 @@ and conv_simple env ?(result_kind = Lambda.Pgenval) (id : Ident.t)
       | "caml_array_make", [ len; init ] ->
           conv_expr env len (fun la ->
               conv_expr env init (fun ia -> emit_cexpr (MakeArrayInit (la, ia))))
-      | "caml_fresh_oo_id", ([_] as args) -> ccall "caml_fresh_oo_id" args
-      | ( "caml_string_equal" | "caml_bytes_equal" ), args -> ccall "caml_equal" args
-      | ( "caml_string_notequal" | "caml_bytes_notequal" ), args -> ccall "caml_notequal" args
-      | ( "caml_string_compare" | "caml_bytes_compare" ), args -> ccall "caml_compare" args
-      | ( "caml_string_lessthan" | "caml_bytes_lessthan" ), args -> ccall "caml_lessthan" args
-      | ( "caml_string_lessequal" | "caml_bytes_lessequal" ), args -> ccall "caml_lessequal" args
-      | ( "caml_string_greaterthan" | "caml_bytes_greaterthan" ), args -> ccall "caml_greaterthan" args
-      | ( "caml_string_greaterequal" | "caml_bytes_greaterequal" ), args -> ccall "caml_greaterequal" args
       | sym, args when pd.Primitive.prim_arity = List.length args -> (
           (* C externals: [caml_*] primitives must be registered with their
              C ABI in [Ccalls] (unknown ones are rejected — they are
              compiler/runtime implementation details, not a user ABI);
              registered runtime entries use ocamlcc's boxed ABI.
              User externals use the native entry and its declared ABI. *)
-          match float_math_primitive sym (List.length args) with
-          | Some c_sym ->
-              conv_float_operands env args (fun vs -> box Double_scalar (FloatMath (c_sym, vs)))
-          | None ->
-              if String.starts_with ~prefix:"caml_" sym then
-                match Ccalls.find_opt sym with
-                | Some abi when abi.Ccalls.argc = List.length args -> ccall sym args
-                | Some _ ->
-                    raise
-                      (Unsupported
-                        (Printf.sprintf "C primitive %s with %d arguments" sym
-                           (List.length args)))
-                | None -> raise (Unsupported (describe lam))
-              else if Ccalls.is_known sym then ccall sym args
-              else conv_atoms env args (fun vs ->
+          let sym = Ccalls.canonical sym in
+          match Ccalls.find_opt sym, Ccalls.libm sym (List.length args) with
+          (* A C function without parameters ignores the unit OCaml passes. *)
+          | Some { argc; _ }, _ when max 1 argc <> List.length args ->
+              raise (Unsupported
+                (Printf.sprintf "C primitive %s with %d arguments" sym (List.length args)))
+          | Some _, Some libm ->
+              conv_float_operands env args (fun vs -> box Double_scalar (FloatMath (libm, vs)))
+          | Some _, None -> ccall sym args
+          | None, _ when String.starts_with ~prefix:"caml_" sym -> raise (Unsupported (describe lam))
+          | None, _ ->
+              conv_atoms env args (fun vs ->
                 let native_symbol = Primitive.native_name pd in
                 let may_suspend =
                   match Ccalls.find_opt native_symbol with
@@ -667,7 +662,7 @@ and conv_float_operand env lam k =
           conv_float_operand env rhs (fun r -> bind (FloatBinop (float_arithmetic prim, l, r))))
   | Lprim (Pccall pd, args, _)
     when pd.Primitive.prim_arity = List.length args -> (
-      match float_math_primitive pd.Primitive.prim_name (List.length args) with
+      match Ccalls.libm pd.Primitive.prim_name (List.length args) with
       | Some c_sym ->
           conv_float_operands env args (fun vs -> bind (FloatMath (c_sym, vs)))
       | None -> conv_expr env lam (fun a -> k (Boxed_scalar a)))
@@ -819,7 +814,7 @@ let lower ?(use_builtins = true) ?(include_dirs = []) ?stdlib_dir ?(imports = []
         stdlib_dir
     in
     let optimized =
-      Lambda_opt.optimize ~optimize ~int_bits ~byte_access ~imports ~selectors ~is_array_initializer
+      Lambda_opt.optimize ~module_ident:program.module_ident ~optimize ~int_bits ~byte_access ~imports ~selectors ~is_array_initializer
         ~collect_exports program.code
     in
     let locs_tbl = Hashtbl.create 64 in

@@ -131,3 +131,11 @@ let test_closures x =
   let f = make_pair_adder { a = 2; b = 3 } in
   let r4 = f 7 + f 8 in
   r1 + r2 + r3 + r4
+
+let[@tail_mod_cons] rec scale k = function
+  | Nil -> Nil
+  | Cons (x, rest) -> let y = k * x in Cons (y, scale k rest)
+
+let rec add_chain acc = function Nil -> acc | Cons (x, rest) -> add_chain (acc + x) rest
+
+let test_tail_mod_cons () = add_chain 0 (scale 3 (Cons (1, Cons (2, Cons (4, Nil)))))
