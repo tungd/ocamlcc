@@ -119,7 +119,7 @@ let table =
      "caml_get_minor_free"; "caml_final_release"; "caml_zstd_initialize"];
   add ~immediate:true 2
     ["ocamlcc_bulk_equal_bytes"; "ocamlcc_bulk_compare_bytes";
-     "ocamlcc_effect_register_exceptions"; "ocamlcc_poller_wait"; "ocamlcc_zstd_compress_bytes"];
+     "ocamlcc_effect_register_exceptions"; "ocamlcc_pin_path"; "ocamlcc_poller_wait"; "ocamlcc_zstd_compress_bytes"];
   add ~immediate:true 3 ["ocamlcc_poller_unwatch_waiter"];
   add ~immediate:true 4
     ["ocamlcc_bulk_fill_bytes"; "ocamlcc_bulk_array_fill"; "caml_hash";

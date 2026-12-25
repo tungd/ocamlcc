@@ -25,6 +25,8 @@ let cexpr_is_imm ~pure ~imm_funs imm (ce : Anf.cexpr) =
   | FloatSign _ | FloatCompare _ | KeepAlive _ -> true
   | MakeBlock (_, _, []) | ScalarLoad _ | ScalarValue _ | FloatBinop _ | FloatMath _ | IntegerBinop _ | IntegerCompare _ | IntegerNeg _ | IntegerShift _ | ScalarStore _ -> true
   | PollFinalizers | LoopPollDue _ -> true
+  (* [ocamlcc_init_finish] makes the block of a unit immortal. *)
+  | GetGlobal _ -> true
   | Ccall (name, _) -> Ccalls.returns_imm name
   | NativeCcall ({ primitive; _ }, _) ->
       not (Primitive.equal_native_repr primitive.prim_native_repr_res Same_as_ocaml_repr)
@@ -42,7 +44,7 @@ let cexpr_is_imm ~pure ~imm_funs imm (ce : Anf.cexpr) =
       | None -> false)
   | MakeBlock _ | AllocReuse _ | MakeArray _ | Field _ | BoxScalar _
   | BigarrayAccess _ | ArrayGet _ | CreateBytes _ | MakeArrayInit _ | App _
-  | GetGlobal _ | Fun _ | Recur _ ->
+  | Fun _ | Recur _ ->
       false
 
 let imm_params_of (lf : Anf.lfunction) : Ident.Set.t =
