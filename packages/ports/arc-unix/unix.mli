@@ -36,6 +36,7 @@ val stdout : file_descr
 val stderr : file_descr
 val pipe : ?cloexec:bool -> unit -> file_descr * file_descr
 val close : file_descr -> unit
+(*@ u = close fd closes {fd} *)
 val dup : ?cloexec:bool -> file_descr -> file_descr
 val dup2 : ?cloexec:bool -> file_descr -> file_descr -> unit
 val set_close_on_exec : file_descr -> unit
@@ -43,8 +44,11 @@ val clear_close_on_exec : file_descr -> unit
 val set_nonblock : file_descr -> unit
 val clear_nonblock : file_descr -> unit
 val read : file_descr -> bytes -> int -> int -> int
+(*@ n = read fd buffer pos len borrows {fd} *)
 val write : file_descr -> bytes -> int -> int -> int
+(*@ n = write fd buffer pos len borrows {fd} *)
 val single_write : file_descr -> bytes -> int -> int -> int
+(*@ n = single_write fd buffer pos len borrows {fd} *)
 val gettimeofday : unit -> float
 (*@ r = gettimeofday u
     needs {clock} *)
@@ -77,6 +81,7 @@ type open_flag = Open_flag.t =
   | O_TRUNC | O_EXCL | O_NOCTTY | O_CLOEXEC | O_KEEPEXEC | O_SHARE_DELETE
 
 val openfile : string -> Open_flag.t list -> int -> File_descr.t
+(*@ fd = openfile path flags perm opens {fd} *)
 
 module File_kind : sig
   type t = S_REG | S_DIR | S_CHR | S_BLK | S_LNK | S_FIFO | S_SOCK
@@ -362,6 +367,7 @@ val select :
     of [read], [write] and [except]. *)
 
 val single_write_substring : file_descr -> string -> int -> int -> int
+(*@ n = single_write_substring fd contents offset length borrows {fd} *)
 (** [single_write_substring fd contents offset length] writes at most
     [length] bytes of [contents] starting at [offset] in a single
     write. Returns the number of bytes written. *)

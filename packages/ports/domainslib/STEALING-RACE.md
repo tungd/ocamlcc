@@ -9,12 +9,21 @@ Status: resolved.
    notification pipes driving per-worker `Fiber` schedulers — see
    [README.md](README.md)).
 2. **Saturn work-stealing deque (`packages/ports/saturn/ws_deque.ml`)**: fixed
-   the cross-domain `tab` lifetime race by storing `tab : 'a ref array
-   Stdlib.Atomic.t` instead of a plain `mutable` record field. Under ARC,
-   `Stdlib.Atomic.get` (`caml_atomic_load_field`) retains the array under
-   `atomic_field_lock` before `Stdlib.Atomic.set` (`caml_atomic_exchange_field`)
-   can detach and release an old `realloc` array. Verified with
-   `ninja ocpkg_saturn_ws_deque` (`tests/ocpkg/saturn_stealing_stress.ml`).
+   the cross-domain `tab` and slot lifetime races by storing both `tab` and
+   its slots in `Stdlib.Atomic.t` (`'a ref Stdlib.Atomic.t array Stdlib.Atomic.t`).
+   Under ARC, `Stdlib.Atomic.get` (`caml_atomic_load_field`) retains the array
+   or slot cell under the slot's lock before `Stdlib.Atomic.set`
+   (`caml_atomic_exchange_field`) can detach and release an old `realloc` array
+   or a displaced `'a ref` on wrap-around `push` while a thief speculatively
+   reads `a.(t land (cap - 1))` before winning the CAS on `top`. `realloc`
+   allocates fresh atomic cells so old and new arrays never alias slots.
+   Verified with `ninja ocpkg_saturn_ws_deque`
+   (`tests/ocpkg/saturn_stealing_stress.ml`).
+
+3. **Runtime**: plain mutable fields and arrays now have the same protection
+   once a second thread exists, so the unmodified upstream pattern no longer
+   reads freed memory. `tests/shared_memory` covers it. The two port changes
+   above remain.
 
 The investigation notes below document the original crash and diagnosis.
 

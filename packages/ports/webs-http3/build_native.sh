@@ -1,6 +1,8 @@
 #!/bin/sh
 # Keep liblsquic's BoringSSL private. The application may also link OpenSSL.
 set -eu
+source_only=false
+if [ "$1" = --lsquic-source ]; then source_only=true; shift; fi
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 compiler=$(CDPATH= cd -- "${2:-$here/../../..}" && pwd)
 mkdir -p "$1"
@@ -20,8 +22,9 @@ checkout() {
   git -C "$path" diff --quiet HEAD --
 }
 
-checkout google/boringssl e20e8486554098772673b55ea76bb003d0b330e5
 checkout litespeedtech/lsquic 9bb324434ca2a1c3d48501ee9549404b2dfbcf37
+if "$source_only"; then exit 0; fi
+checkout google/boringssl e20e8486554098772673b55ea76bb003d0b330e5
 git -C lsquic submodule update --init --depth=1
 cmake -S boringssl -B sslout -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DGO_EXECUTABLE=OFF
 ninja -C sslout -j1 ssl crypto

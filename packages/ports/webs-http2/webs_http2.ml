@@ -59,7 +59,7 @@ module Stream = struct
     | Reading buffer ->
         let size = String.length chunk in
         let previous = match buffer with Single text -> String.length text | Fragmented b -> Buffer.length b in
-        if size > limit - previous then t.input <- Too_large
+        if not (CamlinternalSlice.valid previous size limit) then t.input <- Too_large
         else begin
           (match buffer with
            | Single "" -> t.input <- Reading (Single chunk)
@@ -291,6 +291,7 @@ let serve ?max_headers ?stream_window ?connection_window ?max_frame
     ?(body_timeout_ms=8000) ?send_timeout_ms ?(preface_consumed=false)
     ?drain ?write ?(fixed=Body.of_string) ?(stream=fun _ -> None)
     ?(write_body=Output.body) ~cancel ~max_body_bytes fd handler =
+  if max_body_bytes < 0 then invalid_arg "Negative HTTP/2 body limit";
   let descriptor = Unix.File_descr.to_int fd in
   let direct = match write with None -> Some descriptor | Some _ -> None in
   let native = Native.create ?fd:direct ?max_headers ?stream_window ?connection_window ?max_frame Server in

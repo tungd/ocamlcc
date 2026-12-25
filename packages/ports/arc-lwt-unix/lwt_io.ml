@@ -90,15 +90,21 @@ let read_line ch =
 
 let read_some ch buf pos len cancel =
   fill ch cancel;
-  let n = min len (ch.length - ch.pos) in
+  let n = CamlinternalSlice.take ch.pos ch.length len in
   Bytes.blit ch.buf ch.pos buf pos n;
   ch.pos <- ch.pos + n;
   n
 
-let read_into ch buf pos len = Lwt_unix.task (read_some ch buf pos len)
+let read_into ch buf pos len =
+  Lwt_unix.task (fun cancel ->
+      if not (CamlinternalSlice.valid pos len (Bytes.length buf)) then
+        invalid_arg "Lwt_io.read_into";
+      if len = 0 then 0 else read_some ch buf pos len cancel)
 
 let read_into_exactly ch buf pos len =
   Lwt_unix.task (fun cancel ->
+      if not (CamlinternalSlice.valid pos len (Bytes.length buf)) then
+        invalid_arg "Lwt_io.read_into_exactly";
       let rec loop pos len =
         if len > 0 then (
           let n = read_some ch buf pos len cancel in

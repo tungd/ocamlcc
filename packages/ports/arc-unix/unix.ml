@@ -314,7 +314,8 @@ let clear_close_on_exec fd = ignore (check "clear_close_on_exec" (Native.set_clo
 
 let openfile path flags permissions =
   check_path "open" path;
-  check ~argument:path "open" (Native.openfile path (Open_flag.encode flags) permissions)
+  let fd = Native.openfile path (Open_flag.encode flags) permissions in
+  if fd < 0 then raise (Unix_error (Error.of_number (-fd), "open", path)) else fd
 
 let path_stat operation follow path =
   check_path operation path;
@@ -394,14 +395,20 @@ let setsockopt_float fd opt seconds =
 let set_nonblock fd = ignore (check "set_nonblock" (Native.set_nonblock fd true))
 let clear_nonblock fd = ignore (check "clear_nonblock" (Native.set_nonblock fd false))
 
-let transfer name call fd buffer pos len =
-  if pos < 0 || len < 0 || pos > Bytes.length buffer - len then
-    invalid_arg ("Unix." ^ name);
-  check name (call fd buffer pos len)
+let check_transfer name buffer pos len =
+  if not (CamlinternalSlice.valid pos len (Bytes.length buffer)) then
+    invalid_arg ("Unix." ^ name)
 
-let read = transfer "read" Native.read
-let write = transfer "write" Native.write
-let single_write = write
+let read fd buffer pos len =
+  check_transfer "read" buffer pos len;
+  check "read" (Native.read fd buffer pos len)
+
+let write fd buffer pos len =
+  check_transfer "write" buffer pos len;
+  check "write" (Native.write fd buffer pos len)
+
+let single_write fd buffer pos len = write fd buffer pos len
+
 let gettimeofday () = get "gettimeofday" (Native.gettimeofday ())
 let time () = floor (gettimeofday ())
 
