@@ -108,6 +108,7 @@ let compile_source_with_input ?ast ?input sink (request : Request.t) source =
     in
     interface, anf, exported, inline_leaf, (fun id -> Ident.Map.find_opt id unicode_validations)
   in
+  let anf = Module_pins.run anf in
   let anf, effects, borrowed, borrowed_params = Arc_pass.run_with_effects ~exported anf in
   let* () = validate_arc ~borrowed_params request anf in
   Compile_profile.mark modname "arc";

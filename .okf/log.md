@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-25 (claude/opus-5.6) — Made [module-level values](/concepts/perceus-arc.md#module-level-values) immortal when published, so threads no longer contend for their counts, and dropped the count on every access to another unit's block. `string_of_int` and the other integer formatters no longer take an id from a global counter on each call. Added `test_module_values`.
+
 - 2026-12-25 (claude/opus-5.6) — Fixed a use-after-free when two domains share a mutable field, array, lazy value or marshalled graph without a lock. See [mutable memory shared by threads](/concepts/perceus-arc.md#mutable-memory-shared-by-threads). `Obj.tag` reported a lazy value being forced as 249 where stock uses 244, so recursive forcing under `match Lazy.force` returned the lazy block as its own result. Fused reads of a mutable field now load it once. `Arc_check` covers the new loans, CI sets `OCC_VALIDATE_ARC=1`, and `test_shared_memory` joins the `test` target.
 
 - 2026-12-25 (claude/opus-5.6) — Added `Arc_check`, an independent path-by-path check of `Arc_pass` output for both backends, enabled by `OCC_VALIDATE_ARC=1` and described in `docs/arc-validation.md`. Its first stdlib run showed that a `for` or `while` body with a non-`unit` result leaked that result on each iteration. Lowering now discards the result where it is produced. `test/arc_check_test.ml` mutates each ARC instruction in a source corpus, and `examples/loops.ml` checks the live count.

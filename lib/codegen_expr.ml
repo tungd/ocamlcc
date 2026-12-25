@@ -680,9 +680,7 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
   | ImportDependency _ -> unit_const
   | GetGlobal mod_name ->
       let gsym = "ocamlcc_global_" ^ sanitize mod_name in
-      let gv = emit_load b "glob" Loadl Long (Global gsym) in
-      call_value b "arc_retain_val" gv;
-      gv
+      emit_load b "glob" Loadl Long (Global gsym)
   | StoreModuleSlot (id, atom) ->
       let name = module_slot b id in
       add_data b { name; export = false; align = Some 8; items = [D_long 0L] };

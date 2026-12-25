@@ -423,6 +423,30 @@ embedded C backend has one thread and no lock.
 ASan and TSan. The TSan build replaces inline `atdecw` with an instrumented
 call, since TSan otherwise reports races that those decrements order.
 
+## Module-level values
+
+A value that a module holds lives until exit, so counting its uses only
+makes threads contend for its header. `Module_pins` runs before ARC and
+calls `ocamlcc_pin_path` when a slot is published. The value becomes
+immortal, as do the immutable fields that the unit reads from it, such as
+`find` in a `Map.Make` instance, and whatever a pinned closure captures.
+`ocamlcc_init_finish` does the same for a unit's block and its fields. ARC
+therefore treats `GetGlobal` as immediate and never counts it.
+
+A count can become immortal only while no other thread can change it: a
+concurrent increment would wrap it to zero. With threads, only a value with
+one reference qualifies. C hosts start that way, so a value with a second
+reference stays counted there. A unit's block must be immortal, so one that
+does not qualify is copied.
+
+Contents of mutable fields and arrays are never pinned. If a unit reads a
+path under a tag test and the value has another shape, one field of that
+value can be kept for good. It cannot be freed early.
+
+`tests/module_values` checks which values are counted. Eight domains that
+looked up one shared `Map` went from 2,534 to 263 ms, against 249 for stock
+OCaml 5.5.0 (median of 3, macOS arm64, 2 million lookups each).
+
 ## Borrowed mutable-slot snapshots
 
 A local mutable slot can lend its value to consumers such as byte operations

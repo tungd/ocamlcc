@@ -275,6 +275,10 @@ build test_shared_memory: run_script tests/shared_memory/run.sh | tests/shared_m
   args = $builddir/bin/occ
   label = shared mutable memory
 
+build test_module_values: run_script tests/module_values/run.sh | tests/module_values/main.ml tests/module_values/shared.ml tests/module_values/probe.c $builddir/bin/occ $builddir/qbe/qbe $builddir/rt/libocamlrt.a $stdlibdir/libocamlstdlib.a.opt
+  args = $builddir/bin/occ $cc
+  label = module-level values
+
 build test_freestanding_linux: run_script tests/freestanding_linux.sh | tests/freestanding_linux/kernel.ml tests/freestanding_linux/linux_start.S tests/freestanding_linux/linux_freestanding.c $builddir/bin/occ $builddir/qbe/qbe
   args = $builddir/bin/occ $builddir/qbe/qbe $cc
   label = libc-free runtime on Linux
@@ -301,7 +305,7 @@ build test_exception_backtrace: run_script tests/exception_backtrace.sh | $build
   args = $builddir/bin/occ
   label = native exception backtraces
 
-build test: phony test_transport_bounds test_exception_backtrace test_host test_integer_division test_qbe_signed_division test_qbe_cold_layout test_qbe_call_sinks test_qbe_rematerialize ocpkg_test test_qbe_arm64_long_branch test_qbe_arm64_immediates test_qbe_atomic_rc test_qbe_tailcall test_ocaml_tailcall test_shared_memory test_freestanding_linux test_embedded_library test_default_stdlib test_stdlib_opt test_separate_exports test_native_ffi test_stdlib_runtime test_raw_write test_hello test_fib test_tail test_bools test_strings test_match test_mutual test_adt test_closures test_objects test_loops test_arrays_bytes test_arc_test test_exn test_weak_cycle test_cycle_collect test_mod_main test_stdlib_test test_fiber_test test_fiber_io test_fiber_wait test_qbe_pic test_pic_so test_mt_ffi test_tupled_letrec test_primitives_test test_bindgen
+build test: phony test_transport_bounds test_exception_backtrace test_host test_integer_division test_qbe_signed_division test_qbe_cold_layout test_qbe_call_sinks test_qbe_rematerialize ocpkg_test test_qbe_arm64_long_branch test_qbe_arm64_immediates test_qbe_atomic_rc test_qbe_tailcall test_ocaml_tailcall test_shared_memory test_module_values test_freestanding_linux test_embedded_library test_default_stdlib test_stdlib_opt test_separate_exports test_native_ffi test_stdlib_runtime test_raw_write test_hello test_fib test_tail test_bools test_strings test_match test_mutual test_adt test_closures test_objects test_loops test_arrays_bytes test_arc_test test_exn test_weak_cycle test_cycle_collect test_mod_main test_stdlib_test test_fiber_test test_fiber_io test_fiber_wait test_qbe_pic test_pic_so test_mt_ffi test_tupled_letrec test_primitives_test test_bindgen
 
 rule cc_rt_asan
   command = $cc $rt_cflags -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Iruntime -c $in -o $out
