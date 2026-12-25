@@ -560,6 +560,62 @@ static void test_boxed_float_update(void)
     assert(arc_live_objects() == before);
 }
 
+int64_t ocamlcc_init_try_enter(_Atomic int64_t *slot);
+void ocamlcc_init_finish(_Atomic int64_t *slot, int64_t val);
+
+static int is_immortal(int64_t value)
+{
+    return ((ArcHeader *)(uintptr_t)value - 1)->refcount == ARC_IMMORTAL;
+}
+
+static int64_t boxed_pair(int64_t first, int64_t second)
+{
+    return (int64_t)(uintptr_t)arc_alloc_pair(first, second);
+}
+
+/* These leave a few blocks alive for good, so no live count here. */
+static void test_module_pins(void)
+{
+    /* A new value has one reference and no other user, even in a C host. */
+    int64_t leaf = ocamlcc_alloc_float(1.0), sibling = ocamlcc_alloc_float(2.0);
+    int64_t inner = boxed_pair(leaf, tagged(3)), root = boxed_pair(sibling, inner);
+    ocamlcc_pin_path(root, tagged(2 | (1 << 16)));
+    assert(is_immortal(root) && is_immortal(inner) && is_immortal(leaf));
+    assert(!is_immortal(sibling));
+
+    /* Another thread may be counting a value with more references. */
+    int64_t shared = ocamlcc_alloc_float(3.0);
+    arc_retain_val(shared);
+    int64_t owner = boxed_pair(shared, tagged(0));
+    ocamlcc_pin_path(owner, tagged(1));
+    assert(is_immortal(owner) && !is_immortal(shared));
+    arc_single_thread();
+    ocamlcc_pin_path(owner, tagged(1));
+    arc_threads_begin();
+    assert(is_immortal(shared));
+
+    /* The value need not have the shape that the path was written for. */
+    ocamlcc_pin_path(tagged(5), tagged(1));
+    ocamlcc_pin_path(owner, tagged(9));
+    ocamlcc_pin_path(owner, tagged(2 | (1 << 16)));
+    ocamlcc_pin_path(shared, tagged(1));
+
+    /* A unit's block is always immortal, if need be as a copy. */
+    int64_t block = boxed_pair(ocamlcc_alloc_float(4.0), tagged(6));
+    _Atomic int64_t slot = 0;
+    assert(ocamlcc_init_try_enter(&slot));
+    ocamlcc_init_finish(&slot, block);
+    assert(slot == block && is_immortal(block) && is_immortal(((int64_t *)(uintptr_t)block)[0]));
+    int64_t used = boxed_pair(ocamlcc_alloc_float(5.0), tagged(7));
+    arc_retain_val(used);
+    slot = 0;
+    assert(ocamlcc_init_try_enter(&slot));
+    ocamlcc_init_finish(&slot, used);
+    assert(slot != used && is_immortal(slot) && !is_immortal(used));
+    assert(((int64_t *)(uintptr_t)slot)[1] == tagged(7));
+    arc_release_val(used);
+}
+
 static void test_weak_target_header_and_reuse(void)
 {
     int64_t live_before = arc_live_objects();
@@ -1867,6 +1923,7 @@ static void test_exception_activity_hint(void)
 
 int main(void)
 {
+    test_module_pins();
     test_exception_activity_hint();
     test_aligned_slab_reclamation();
     test_slab_class_boundaries();

@@ -140,9 +140,88 @@ int64_t ocamlcc_init_try_enter(_Atomic int64_t *slot)
     }
 }
 
+#define PIN_DEPTH 32
+
+/* A count can become immortal only while no other thread can change it: an
+ * increment that began before the store would wrap to zero. [unique] says
+ * that only this thread can reach the parent. Returns the same for [val]. */
+static bool pin(int64_t val, bool unique, int depth)
+{
+    if (!is_heap_ptr(val))
+        return false;
+    ArcHeader *hdr = (ArcHeader *)(uintptr_t)val - 1;
+    uint32_t rc = atomic_load_explicit(&hdr->refcount, memory_order_acquire);
+    if (rc == ARC_IMMORTAL)
+        return false;
+    unique = unique && rc == 1u && !might_be_weak_target(hdr);
+    if (arc_has_threads() && !unique)
+        return false;
+    atomic_store_explicit(&hdr->refcount, ARC_IMMORTAL, memory_order_relaxed);
+    if (depth == 0)
+        return unique;
+    if (hdr->tag == ARC_TAG_CLOSURE) {
+        ArcWordChildren env = arc_word_children(hdr, hdr + 1);
+        for (uint32_t i = 0; i < env.count; i++)
+            pin(env.words[i], unique, depth - 1);
+    } else if (hdr->tag == ARC_TAG_PAP) {
+        const ArcPap *pap = (const ArcPap *)(hdr + 1);
+        pin((int64_t)(uintptr_t)pap->orig, unique, depth - 1);
+        for (uint64_t i = 0; i < pap->n_applied; i++)
+            pin(pap->args[i], unique, depth - 1);
+    }
+    return unique;
+}
+
+/* The fields of a block that has only OCaml values, else none. */
+static uint32_t pin_field_count(int64_t val)
+{
+    if (!is_heap_ptr(val))
+        return 0u;
+    const ArcHeader *hdr = (const ArcHeader *)(uintptr_t)val - 1;
+    return arc_load_tag(hdr) < 244u ? hdr->byte_size / 8u : 0u;
+}
+
+int64_t ocamlcc_pin_path(int64_t root, int64_t path)
+{
+    int64_t val = root;
+    bool unique = pin(val, true, PIN_DEPTH);
+    for (uint64_t rest = (uint64_t)path >> 1;
+         rest != 0u && (unique || !arc_has_threads());
+         rest >>= 16) {
+        uint32_t index = (uint32_t)(rest & 0xFFFFu) - 1u;
+        /* The program may read this path only after it tests a tag. */
+        if (index >= pin_field_count(val))
+            break;
+        val = ((const int64_t *)(uintptr_t)val)[index];
+        unique = pin(val, unique, PIN_DEPTH);
+    }
+    return 1;
+}
+
+/* Generated code never counts uses of a unit's block, so it must be
+ * immortal. Copy one that another thread might already be counting. */
+static int64_t pin_unit_block(int64_t val)
+{
+    if (!is_heap_ptr(val))
+        return val;
+    ArcHeader *hdr = (ArcHeader *)(uintptr_t)val - 1;
+    bool unique = pin(val, true, 0);
+    if (atomic_load_explicit(&hdr->refcount, memory_order_relaxed) != ARC_IMMORTAL) {
+        int64_t copy = caml_obj_dup(val);
+        arc_release_val(val);
+        val = copy;
+        pin(val, true, 0);
+    }
+    if (unique || !arc_has_threads()) {
+        for (uint32_t i = 0; i < pin_field_count(val); i++)
+            pin(((const int64_t *)(uintptr_t)val)[i], unique, PIN_DEPTH);
+    }
+    return val;
+}
+
 void ocamlcc_init_finish(_Atomic int64_t *slot, int64_t val)
 {
-    int64_t store_val = (ocamlcc_get_exn() != 0) ? 0 : val;
+    int64_t store_val = (ocamlcc_get_exn() != 0) ? 0 : pin_unit_block(val);
     atomic_store_explicit(slot, store_val, memory_order_release);
     tls_init_slot_pop(slot);
 }
