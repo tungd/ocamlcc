@@ -4,9 +4,9 @@ Run from the repository root on an idle host with Git, Python 3, Ninja,
 `pgrep` and the stock OCaml 5.5 toolchain available.
 
 ```sh
-ninja toolchain
+ninja -j1 toolchain
 python3 tools/runtime-bench.py all --group core --pairs 24
-python3 tools/runtime-bench.py all --group broad --pairs 7 --csv-out docs/runtime-samples-broad.csv
+python3 tools/runtime-bench.py all --group broad --pairs 12 --csv-out build/runtime-bench/broad.csv
 ```
 
 Select one project with `sandmark`, `js_of_ocaml`, `domainslib`, `batteries`,
@@ -24,13 +24,189 @@ including the warmup. A nonzero exit, empty output or mismatch stops the run.
 Each timestamped directory contains the sources, executables, expected output
 and `results.json` with arguments, compiler and source fingerprints, run order
 and timings. The comparison uses the ratio of median elapsed times, including
-process startup. Child CPU time includes user and system time. Use
+process startup. Child CPU time includes user and system time. The runner
+reads peak resident bytes for each child with `wait4`. Use
 `--pairs N` to change the sample count (default 7). The runner serializes
-benchmark sessions. Unrelated builds can run concurrently and affect timings.
+benchmark sessions. Keep other builds and benchmarks off the host while timing.
 It writes one CSV per session, where pair zero is the excluded warmup.
 The complete run checks that the OCamlCC executable hash stays the same.
 
-## Measurements
+To measure the change from a previous compiler alongside stock, pass
+`--baseline DIR` once per selected workload. Use a trusted timestamped
+directory printed by an earlier run. The runner executes its saved
+`bench-occ` after matching the project, revision, arguments, source hashes
+and input data. It also checks the recorded output digest and compares
+the three programs' output on every run. Six successive measured rounds
+cover every order of the three executables.
+
+```sh
+python3 tools/runtime-bench.py map --pairs 12 --baseline "$previous_map_run"
+```
+
+## 2026-12-22 measurements
+
+On the same Apple M4 Pro (macOS 27.2.1), the working tree includes the
+Turn 1 changes, the Turn 3 ARC/slab/borrowing optimization round (per-slab
+cycle-root bitmaps, batched slab refill and return, compact 16,376-byte
+`SlabThreadCache`, recursive descent borrowing with `ocamlcc_arc_is_shared`,
+`arc_take_fields` owned field transfer, and unrolled one- and two-field
+retirement), the `Saturn.Work_stealing_deque` atomic-slot fix, and the
+2026-12-20 stdlib/fiber/proof updates.
+
+The compiler executable (`build/bin/occ`) had SHA-256 prefix
+`8ef35a3aa841` and `build/stdlib/libocamlstdlib.a` was `7,139,544` bytes.
+Each broad workload ran once to warm up, then 12 measured rounds covering
+all six permutations of stock OCaml 5.5.0 (`ocamlopt -O3`), the saved
+baseline, and the updated compiler (`occ build --release`). All 195
+executions in [runtime-samples-2026-12-22.csv](runtime-samples-2026-12-22.csv)
+matched their expected stdout SHA-256 byte for byte, and the updated
+compiler beat both baselines in 12/12 measured rounds on all five broad
+workloads.
+
+| Workload | Stock CPU (s) | `684bb65` CPU (s) | Updated CPU (s) | Change vs `684bb65` | Change vs Turn 1 (`4cf149e2fb33`) | Updated / stock |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Binarytrees, depth 18 | 0.272 | 0.505 | 0.336 | −33.38% | −7.97% | 1.24× |
+| Persistent map | 0.140 | 0.505 | 0.283 | −43.91% | −22.92% | 2.02× |
+| Jsont | 0.236 | 0.505 | 0.371 | −26.55% | −3.55% | 1.57× |
+| Cmarkit | 0.200 | 0.570 | 0.411 | −27.98% | −15.89% | 2.06× |
+| LexiFi G2++ | 2.195 | 4.055 | 3.147 | −22.40% | −4.50% | 1.43× |
+
+The Turn 1 comparison used a separate 12-pair three-way run against the
+saved `4cf149e2fb33` executables (all 195 outputs matched; 12/12 CPU wins
+on each workload). Median elapsed seconds and peak RSS (MiB) from the
+`684bb65` comparison:
+
+| Workload | Median elapsed seconds, stock / `684bb65` / updated | Median peak RSS in MiB, stock / `684bb65` / updated |
+| --- | ---: | ---: |
+| Binarytrees | 0.274 / 0.506 / 0.338 | 25.62 / 18.55 / 18.56 |
+| Persistent map | 0.142 / 0.507 / 0.285 | 36.88 / 34.81 / 31.36 |
+| Jsont | 0.237 / 0.506 / 0.372 | 8.09 / 10.98 / 5.94 |
+| Cmarkit | 0.202 / 0.572 / 0.412 | 8.64 / 6.56 / 5.97 |
+| LexiFi G2++ | 2.197 / 4.058 / 3.149 | 6.09 / 3.69 / 3.53 |
+
+### Core workloads (2026-12-22)
+
+A two-way run ([runtime-samples-core-2026-12-22.csv](runtime-samples-core-2026-12-22.csv))
+alternated stock and the updated compiler for eight measured pairs per
+workload. All 90 executions matched stdout byte for byte.
+
+| Workload | Median CPU seconds, stock / updated | CPU change vs stock | Median peak RSS in MiB, stock / updated |
+| --- | ---: | ---: | ---: |
+| Sandmark spectral norm | 2.446 / 1.321 | −46.00% | 5.25 / 2.47 |
+| Js_of_ocaml quicksort | 0.578 / 0.494 | −14.55% | 32.95 / 17.34 |
+| Domainslib Fibonacci | 0.610 / 0.445 | −27.03% | 2.44 / 2.38 |
+| Batteries compensated summation | 0.497 / 0.509 | +2.47% | 10.09 / 10.09 |
+| Containers string search | 0.456 / 0.387 | −15.26% | 5.94 / 4.56 |
+
+## 2026-12-19 measurements
+
+On an Apple M4 Pro running macOS 27.2.1, each workload ran once to warm
+up, then 12 times per executable. Each of the six orders occurred twice
+after warmup. Stock was OCaml 5.5.0 with `ocamlopt -O3`. Both OCamlCC
+versions used `occ build --release`. The previous binaries came from
+`684bb65` (compiler SHA-256 prefix `313e48c537d0`). The updated compiler
+had prefix `4cf149e2fb33` and used the default verification settings.
+After the verification cache change, the compiler with prefix
+`16b9c1e01a00` reproduced all ten timed native executables byte for byte.
+Rebuilding the runtime after adding sanitizer hooks changed the file
+hashes. All 13 Mach-O sections of each release executable still matched
+the timed build in address, size and contents. All ten outputs matched.
+None of these benchmark inputs declares a contract. Build and solver
+time are outside the runtime measurement.
+
+[All 195 executions](runtime-samples-2026-12-19.csv) matched their
+workload's expected output byte for byte. The table uses median CPU
+seconds. The change column compares the updated and previous OCamlCC
+medians. The last column divides the updated median by stock.
+
+| Workload | Stock | Previous | Updated | Change | Updated / stock |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Binarytrees, depth 18 | 0.301 | 0.561 | 0.406 | −27.59% | 1.35× |
+| Persistent map | 0.156 | 0.557 | 0.400 | −28.27% | 2.56× |
+| Jsont | 0.253 | 0.548 | 0.419 | −23.58% | 1.65× |
+| Cmarkit | 0.216 | 0.622 | 0.537 | −13.76% | 2.48× |
+| LexiFi G2++ | 2.255 | 4.190 | 3.418 | −18.43% | 1.52× |
+
+Median elapsed time fell on every workload. Peak RSS rose by 32 KiB
+on Binarytrees relative to the previous compiler and fell on the other
+four. Each new executable used less peak memory than stock on these inputs.
+
+| Workload | Median elapsed seconds, stock / previous / updated | Median peak RSS in MiB, stock / previous / updated |
+| --- | ---: | ---: |
+| Binarytrees | 0.303 / 0.563 / 0.408 | 25.75 / 18.67 / 18.70 |
+| Persistent map | 0.158 / 0.559 / 0.401 | 37.02 / 34.95 / 34.89 |
+| Jsont | 0.255 / 0.550 / 0.421 | 8.23 / 11.13 / 6.25 |
+| Cmarkit | 0.218 / 0.624 / 0.539 | 8.78 / 6.70 / 6.48 |
+| LexiFi G2++ | 2.257 / 4.192 / 3.421 | 6.23 / 3.81 / 3.80 |
+
+The changes reduce temporary float boxes across branches and loops,
+avoid forwarding module roots through recursive calls, and let more
+record operations borrow an existing owner. The runtime specializes
+two-field construction, numeric boxes, comparisons of tagged values
+and retirement of ordinary blocks. ARM64 now folds constant field
+offsets into loads and stores, pairs register saves and restores, and
+uses compare-and-branch instructions for zero tests. The standard library
+archive shrank from 7,548,280 to 7,192,456 bytes.
+
+Persistent maps and Cmarkit retain the largest CPU gaps. Stack samples
+showed time in allocation and subtree retirement in both workloads, and
+in tree updates, polymorphic comparison and cycle-root management for
+maps. The aggregate changes above measure the combined effect of the
+patch. They do not attribute a precise fraction to any one optimization.
+
+### Core workloads
+
+A [separate two-way run](runtime-samples-core-2026-12-19.csv) alternated
+stock and the updated compiler for eight measured pairs per workload.
+The warmup and measured output matched in all 90 executions. These
+programs stress individual kernels. The broad suite above also exercises
+allocation, parsing and persistent data structures.
+
+| Workload | Median CPU seconds, stock / updated | CPU change vs stock | Median peak RSS in MiB, stock / updated |
+| --- | ---: | ---: | ---: |
+| Sandmark spectral norm | 2.497 / 1.340 | −46.33% | 5.47 / 2.75 |
+| Js_of_ocaml quicksort | 0.605 / 0.514 | −15.07% | 33.09 / 17.63 |
+| Domainslib Fibonacci | 0.631 / 0.452 | −28.39% | 2.58 / 2.67 |
+| Batteries compensated summation | 0.518 / 0.538 | +3.91% | 10.23 / 10.34 |
+| Containers string search | 0.463 / 0.407 | −12.09% | 6.08 / 5.00 |
+
+### Build time and parallel execution
+
+The [compilation samples](compile-samples-2026-12-19.csv) measure the
+driver through linking. The table shows median seconds for four measured
+pairs. A repeat uses the same cache and still links the program. On the
+25-module fixture the stock repeat took 1.948 seconds and recompiled
+all units. The OCamlCC repeat reported zero units compiled. For the
+separate cost of a project with contracts see
+[repeated verification](verification.md#cost-of-repeated-checks).
+
+| Workload | Stock clean | OCamlCC clean | OCamlCC repeat | OCamlCC without cache |
+| --- | ---: | ---: | ---: | ---: |
+| Domainslib | 0.117 | 0.111 | 0.051 | 0.100 |
+| Js_of_ocaml | 0.100 | 0.140 | 0.047 | 0.136 |
+| Batteries | 0.120 | 0.126 | 0.051 | 0.119 |
+| Sandmark | 0.118 | 0.124 | 0.045 | 0.115 |
+| Containers | 0.270 | 0.556 | 0.065 | 0.523 |
+| 25 modules | 1.944 | 2.489 | 0.181 | 2.302 |
+
+The [parallel samples](parallel-scaling-2026-12-19.csv) cover 1, 2, 4
+and 8 domains. At eight domains, both spectral norm runs were faster
+than stock and Binarytrees was slower. Each column reports median
+elapsed seconds, excluding the warmup.
+
+| Workload | One domain, stock / updated | Eight domains, stock / updated |
+| --- | ---: | ---: |
+| Domainslib spectral norm, n = 2,000 | 0.308 / 0.181 | 0.053 / 0.044 |
+| Raw domains spectral norm, n = 2,000 | 0.307 / 0.189 | 0.076 / 0.031 |
+| Raw domains Binarytrees, depth 17 | 0.107 / 0.175 | 0.028 / 0.038 |
+
+```sh
+python3 tools/compile-bench.py --pairs 4 --output build/runtime-bench/compile.csv
+python3 tools/parallel-bench.py --output build/runtime-bench/parallel.csv \
+  --only raw_domain_binarytrees raw_domain_n2000 domainslib_n2000 --no-gc-probe
+```
+
+## 2026-12-13 measurements
 
 On 2026-12-13 we compiled and ran one benchmark from each project on an
 Apple M4 Pro with macOS 27.2.1 and stock OCaml 5.5.0. The results cover the

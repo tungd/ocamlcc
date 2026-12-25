@@ -7,8 +7,8 @@ a runtime with automatic reference counting (ARC).
 **Use `ocpkg` inside a project** to inspect typed code, build, test and
 review changes. **Use `occ` directly** to compile files, inspect intermediate
 code or generate C bindings. Both developers and coding agents can use the
-same CLI. Write a property once in an interface, check it during tests
-and ask the verifier to find inputs that violate it.
+same CLI. Declare a property in an interface and get a source warning
+when the compiler finds a violation or cannot establish the property.
 
 Our priorities are safety, predictable memory use and efficient use of
 tokens and disk space. The compiler should explain a change with minimal
@@ -49,16 +49,22 @@ includes the tools developers commonly pair with the stock compiler.
 | Resolve packages | opam switch, package metadata and Dune libraries | `ocpkg.mod`, `ocpkg.lock` and vendored sources from a curated [package catalog](packages/README.md). [PPX drivers](.okf/concepts/native-ppx.md) run on the host during cross builds. |
 | Typecheck | `ocamlopt -stop-after typing math.ml` with required interfaces on the load path | `ocpkg check --json` checks root modules in dependency order without linking. |
 | Inspect code | `ocamlopt -i` prints an inferred interface. Merlin and OCaml-LSP provide typed navigation. | `ocpkg api` shows the public interface. `context`, `impact`, `holes` and `diff` expose typed information as JSON. `ocpkg merlin` prepares editor configuration. |
-| Specify behavior | Stock OCaml treats `(*@ ... *)` as a comment. Assertions and tests run on executed paths. | `--contracts` checks interface conditions on calls across module boundaries. `ocpkg prove` checks a supported pure fragment with Z3. |
+| Specify behavior | Stock OCaml treats `(*@ ... *)` as a comment. Assertions and tests run on executed paths. | Checks and builds verify declared contracts by default. `--verification error` makes diagnostics fatal. `--contracts` adds runtime checks at module boundaries. |
 | Manage memory | Tracing garbage collector | [Perceus-style ARC](.okf/concepts/perceus-arc.md), unique block reuse and opt-in cycle collection |
 | Run concurrent work | OCaml 5 domains support parallel execution | Default ARC supports OS threads through `Domain.spawn` and [Domainslib task pools](.okf/concepts/package-catalog.md#domainslib-task-pools). [Fibers](.okf/concepts/wren-fibers.md) cooperate within each thread. |
 | Integrate with C | Stock runtime headers, value layout and GC roots | [`occ bindgen`](#usage) generates C headers and shims for supported interfaces. Review ownership and port stubs that depend on the stock GC. |
 
+In the [2026-12-22 comparison](docs/runtime-performance.md#2026-12-22-measurements)
+on Apple M4 Pro, OCamlCC used 1.24–2.06 times stock CPU time across five
+broader workloads (with less peak memory) and beat stock CPU time on
+four of five core kernels. The report includes inputs, raw timings
+and separate compilation measurements.
+
 When porting, check dependencies against the catalog and rebuild from source.
-Review code that relies on domain-local state, GC timing or the stock C ABI.
-The [Domain overlay](stdlib/overlay/domain.ml) shares each DLS key’s value
-across threads and reports a domain count of one. `Sys.signal` is a stub.
-Ephemerons and closure serialization are unsupported.
+Review code that relies on GC timing or the stock C ABI.
+The [Domain overlay](stdlib/overlay/domain.ml) provides per-domain DLS slots,
+`split_from_parent`, per-domain `at_exit` hooks and live `Domain.count`.
+`Sys.signal` is a stub. Ephemerons and closure serialization are unsupported.
 See [stdlib compatibility](.okf/concepts/stdlib-compatibility.md)
 and [upstream test results](#upstream-standard-library).
 
@@ -151,11 +157,13 @@ Create `test/midpoint_test.ml` with this assertion.
 let () = assert (Math.midpoint 2 5 = 3)
 ```
 
-The test passes. With Z3 on `PATH` or `OCC_Z3` set to its executable,
-the proof command finds a counterexample and exits with status 1.
+The test passes for those arguments. With [Z3 available](docs/proof-solver.md),
+the build warns about a counterexample. The strict
+check and explicit proof below both exit with status 1.
 
 ```sh
 ocpkg test midpoint
+ocpkg check --verification error --json
 ocpkg prove Math.midpoint --target embedded --json
 ```
 
@@ -176,24 +184,28 @@ ocpkg prove Math.midpoint --target embedded --json
 
 Z3 proves the repaired function meets its contract on both targets. Inspect
 each entry in `obligations` for its `location`, `int_bits`, `status` and
-counterexample `inputs`. Only `proved` closes a check. Native selects 63-bit
+counterexample `inputs`. Native selects 63-bit
 arithmetic and embedded selects 31-bit arithmetic. To emit embedded C,
 use [`occ compile-embedded`](#usage).
+
+`ocpkg check`, `build`, `run`, `test` and the corresponding `occ` compilation
+commands default to `--verification warn`. Use `--verification off` to skip
+automatic checks. Capability and resource checks work without Z3. An SMT
+obligation with no solver produces an `unknown` diagnostic. Functions with
+no declared property receive no contract verdict.
+
 See [verification](docs/verification.md) for the supported fragment, loop
 invariants and proof reuse, and [solver replay](docs/proof-solver.md) for
 SMT-LIB export and editable Lean theorems.
 
 ## Roadmap
 
-Today, `ocpkg diff` reports changes in contracts, possible exceptions and
-fiber suspension. The next question is whether a change can introduce
-filesystem access into a function whose signature stayed the same.
-
-The [implementation plan](docs/verification-plan.md) proposes inferring
-capabilities and checking them as part of formal verification. Libraries
-we maintain would ship contracts in their `.mli` files. The `ocpkg` catalog
-would supply optional `.mlc` files for third-party code. The plan also covers
-compact change reports, incremental checking and memory accounting.
+`ocpkg diff` reports changes in contracts, capabilities, possible exceptions
+and fiber suspension. A function declaring `needs {}` now gets a warning
+if a helper starts reading the filesystem, even with an unchanged signature.
+First-party contracts live in `.mli` files. The catalog supplies optional
+`.mlc` files for third-party code. See the [implementation plan](docs/verification-plan.md)
+for the rationale and coverage.
 
 The [disk usage plan](docs/disk-usage-plan.md) targets the extra space
 each worktree consumes, including debug symbols, cached units and test
@@ -203,7 +215,8 @@ priorities and the evidence behind current features.
 
 The [compiler design](docs/design.md) describes
 [bounds-check validation](docs/verified-compilation.md),
-[integer constant folds](docs/sccp-validation.md) and
+[integer constant folds](docs/sccp-validation.md),
+[ARC output](docs/arc-validation.md) and
 [ARC ownership rules](docs/ownership-proofs.md). These checks cover selected
 transformations and models. Source proofs still trust the compiler and runtime.
 
@@ -233,11 +246,14 @@ ninja smoke
 | Contracts or exception traces | `ninja ocpkg_contracts test_exception_backtrace` |
 | Compiler, packages and native programs | `ninja test` |
 | Runtime memory safety | `ninja asan_test` |
-| Source and compiler proofs with Z3 | `ninja test_proofs` |
+| [Standard library, runtimes, ocpkg, Unix and HTTP ports](docs/library-proofs.md) with Z3 and Clang | `ninja -j1 test_library_proofs` |
+| Library checks plus pinned LSQUIC arithmetic and varint interoperability (fetches source on first use) | `ninja -j1 test_owned_proofs` |
+| Source, library and compiler proofs with Z3 and Clang | `ninja -j1 test_proofs` |
 | Lean preservation and replay with Lean 4 and Z3 | `ninja test_lean` |
 | [Self-hosted](.okf/concepts/self-hosting.md) language workflow with Z3 | `ninja test_language_bootstrap` |
 
 Use `OCC_Z3` and `OCC_LEAN` to select solver and prover executables.
+`ocpkg env` shows the resolved Z3 path when available.
 Ordinary builds require neither. For a [source backtrace](.okf/concepts/exception-backtraces.md),
 build with `occ build --debug` and run with `OCAMLRUNPARAM=b`.
 
@@ -322,10 +338,11 @@ consult the report for individual failures and skips. It skips toplevel expect
 tests, C-stub tests, and unsupported ocamltest directives. Tests execute in
 copied working directories. Repository API regressions return nonzero on failure.
 
-In the [recorded macOS arm64 run](.okf/concepts/stdlib-compatibility.md#verified-coverage-2026-11-17-macos-arm64--ocaml-550)
-with OCaml 5.5.0, 68 of 77 standalone upstream tests passed, nine failed,
-and the runner skipped 42 additional files. The repository API fixtures can
-run against both stock OCaml and OCamlCC.
+In the [macOS arm64 comparison](.okf/concepts/stdlib-compatibility.md#domain-local-state-and-format-2026-12-20-macos-arm64--ocaml-550)
+with OCaml 5.5.0, 72 of 77 standalone upstream tests passed, five failed
+(closure marshaling and stock header-size/allocation-word expectations),
+and the runner skipped 42 additional files. All 27 repository API
+regressions passed on OCamlCC.
 
 ARC runs ordinary and last callbacks at
 explicit major collections and at function or loop polls once enough allocation

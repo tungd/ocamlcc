@@ -1,16 +1,26 @@
 # Solver and replay
 
-The proof backend runs a local Z3 executable. It looks for `z3` on `PATH`.
-To select a specific solver, set `OCC_Z3` to its executable path. The tool
-passes arguments directly to the child. Building an ordinary OCaml application
-and running [executable contracts](contracts.md) do not invoke Z3.
+The proof backend runs a local Z3 executable. An explicit `OCC_Z3` selects
+the solver and disables fallback. Otherwise the compiler looks for `z3`
+on `PATH`, then beside its own executable, such as `build/bin/z3` in a
+checkout. `ocpkg env` shows the resolved path as `OCC_Z3` when available.
+The build does not download Z3. The tool
+passes arguments directly to the child. The compiler starts Z3 on demand
+for uncached SMT obligations from [interface contracts](verification.md).
+Capability checks, descriptor checks and [runtime wrappers](contracts.md)
+work independently. A solver error produces an `unknown` verdict. With
+`--verification error` it fails the check or build.
 
-The solver receives a negated verification condition. A successful `unsat`
-answer proves the property under the encoded assumptions. A `sat` answer gives
-a counterexample, with named boolean and signed 31-bit or 63-bit integer inputs.
+For a property, the solver receives a negated verification condition.
+An `unsat` answer proves the property under the encoded assumptions. A
+`sat` answer gives a counterexample with named boolean and signed 31-bit
+or 63-bit integer inputs. A separate query checks the feasibility of
+`requires` clauses. There, `sat` confirms that at least one input exists
+and `unsat` means the preconditions are inconsistent.
 The report can show array lengths while the full model remains available in
 Z3. An `unknown` answer or a process timeout leaves the obligation open. A
-malformed response or a failed solver process is an error.
+malformed response or a failed solver process is reported as `unknown`
+with the failure reason.
 
 ## Replay an obligation
 
@@ -76,14 +86,18 @@ results stay outside the `ocpkg` cache.
 
 ## Incremental proofs and trust
 
-The workspace stores successful solver receipts under `.ocpkg/cache/proof/`.
-The key combines SHA-256 fingerprints of the solver and verifier executables
-with the exact verification script. The package digest index reuses
+The shared cache stores successful solver receipts under `proof/`.
+`ocpkg` records the keys it uses in `.ocpkg/cache/proof/manifest.txt`.
+`occ build --no-cache` skips both receipt reads and writes. The key combines
+SHA-256 fingerprints of the solver and verifier executables with the exact
+verification script and the required answer. A feasibility receipt
+cannot discharge a property even if the formulas are identical.
+The package digest index reuses
 executable hashes when the file identity, size, modification time and change
 time match. Each receipt must match its key. Changing
 the query or either executable triggers a fresh solve. The cache excludes
-counterexamples, timeouts, unknown results and failed invocations.
-`ocpkg clean` clears the workspace cache.
+counterexamples, inconsistent preconditions, timeouts, unknown results
+and failed invocations. `ocpkg clean` clears the workspace manifest.
 
 A receipt records the solver verdict. It assumes a trusted local cache and
 solver, and a correct translation from OCaml to SMT. It does not provide an
