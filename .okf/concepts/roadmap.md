@@ -5,8 +5,8 @@ description: Priorities for safety, token efficiency, predictable memory and dis
 tags: [roadmap, tooling, formal-verification, runtime]
 status: stable
 generated:
-  by: codex/gpt-6
-  at: 2026-12-19T20:14:40Z
+  by: antigravity/1
+  at: 2026-12-25T19:00:00Z
 sources:
   - id: disk-plan
     resource: ../../docs/disk-usage-plan.md
@@ -321,6 +321,17 @@ the same fixture. [Bootstrap verification](self-hosting.md#embedded-c-verificati
 | Stack growth across wide tail calls | Self and intra-SCC backedges use phis at any arity. ARM64 and AMD64 SysV or Apple tail calls can reuse incoming stack slots. Calls requiring a larger area still use the ordinary ABI. [Tail calls](tail-calls.md) |
 | Hidden reference cycles leak under pure ARC | `Weak.t` in stdlib; warnings on cyclic `let rec`; opt-in trial-deletion collector. |
 | Shadow-stack overhead on deep call chains | Static yield-effect inference — only potentially-suspending functions spill to the shadow stack. |
+
+# Port branch reconciliation
+
+Audit against PR #1 (`fix/ci-regressions` `0d9533a`, rebased and merged onto `main` at `02c05c7`, local and GitHub Actions CI green):
+
+| Branch / worktree | Rebase status | Assessment & remaining work |
+| --- | --- | --- |
+| `ports/nghttp2-atlas` (`eb0330c`) | Conflicts in 6 files (`build.ninja`, `packages/ports/nghttp2/{nghttp2.ml,nghttp2_stubs.c}`, `packages/snapshots/default.snap`, `test/ocpkg_format_test.ml`, `tests/ocpkg/nghttp2_smoke.ml`) | **Superseded.** All commits (`f76ae63`, `e9b0a57`, `eb0330c`) are already landed and hardened on `main` (with `h2_bounds.h`, `CamlinternalSlice.valid`, and Z3 transport proofs). Safe to retire. |
+| `ports/webs-http2-atlas` (`c62ce36`) | Conflicts in 8 files (above 6 + `packages/ports/webs-http2/webs_http2.ml`, `tests/ocpkg/webs-http2_smoke.ml`) | **Superseded.** Both commits (`145f139`, `c62ce36`) are already landed and hardened on `main` (`CamlinternalSlice.valid`, negative `max_body_bytes` guard, two-chunk `Drained` smoke). Safe to retire. |
+| `ports/atlas-ci` (`a357592`) | Conflicts in 18 files (`.okf/*`, `build.ninja`, `host.ninja`, `lib/{ccalls,codegen_expr}.ml`, `packages/ports/{arc-lwt-unix,nghttp2}/*`, `packages/snapshots/default.snap`, `runtime/{arc.c,arc_internal.h,signals.inc}`, `test/{arc_inline,ocpkg_format}_test.ml`, `tests/ocpkg/nghttp2_smoke.ml`) | **Superseded.** `fe35d19` (`Sys.signal`, `bisect_ppx`, `cdp`, `testcontainers`, `yojson`, `ppx_deriving`, `arc-lwt-unix`) and `a357592` (compact ARC drops on exception paths) are already landed and superseded on `main` (`ocamlcc_poll_pending`, unified inline-atomic ARC). Wait until `school-atlas` bumps `build/arc/ocamlcc.rev` off `a357592` before deleting `origin/ports/atlas-ci`. |
+| `../../std23/school-atlas-nghttp2` (`refactor/webs-http2`, `65325e0`) | 2 unique commits (`f69a1b7`, `65325e0`) ahead of and 34 behind `school-atlas` `origin/main` (`8cd3e22`); conflicts in 6 files (`.okf/{architecture/native-postgresql-runtime,deployment/buildbot-ci,log}.md`, `build/arc/ocamlcc.rev`, `build/arc/toolchain-ports/ocpkg.lock` [modify/delete], `ocpkg.lock`) | **Remaining work.** `school-atlas` `origin/main` still pins `build/arc/ocamlcc.rev` to `a357592` and keeps local `platform/arc/http2.ml`. Rebase `refactor/webs-http2` onto `school-atlas` `origin/main`, bump `build/arc/ocamlcc.rev` to `main` (`02c05c7` or newer), and refresh `ocpkg.lock` for `webs-http2` + hardened `nghttp2`. |
 
 [^semantic-tooling]: `docs/semantic-tooling.md`
 [^semantic-review]: `docs/semantic-review.md`
