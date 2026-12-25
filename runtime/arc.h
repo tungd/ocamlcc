@@ -268,6 +268,14 @@ void arc_threads_begin(void);
 /* The calling thread is the only one that uses this runtime so far. */
 void arc_single_thread(void);
 
+/* Makes a value that is never freed immortal, so later uses write no count.
+ * The value is one that a module holds until exit. The path selects a field
+ * of it, then a field of that, 16 bits a level from the low end, each an
+ * index plus one. All of them must be immutable. Every value on the path is
+ * included, and what a closure captures. Does nothing for a value that
+ * another thread might be using. */
+int64_t ocamlcc_pin_path(int64_t root, int64_t path);
+
 /* Both work with or without other threads. The slot is a field of a block
  * that the caller keeps alive. Load returns an owned value. Exchange takes
  * ownership of the new value and returns the old one, still owned. */

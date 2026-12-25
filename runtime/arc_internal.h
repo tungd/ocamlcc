@@ -284,6 +284,7 @@ static inline int64_t arc_load_slot(int64_t *slot)
     return value;
 }
 ARC_PRIVATE bool arc_compare_exchange_slot(int64_t *slot, int64_t expected, int64_t value);
+int64_t caml_obj_dup(int64_t v);
 
 /* Forcing a lazy value changes its tag after its field. */
 static inline uint16_t arc_load_tag(const ArcHeader *hdr)
