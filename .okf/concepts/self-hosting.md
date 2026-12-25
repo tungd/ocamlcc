@@ -5,8 +5,8 @@ description: Stage 0 through Stage 3 self-hosting, fixed-point verification, and
 tags: [bootstrap, self-hosting, compiler-libs, runtime]
 status: draft
 generated:
-  by: codex/1
-  at: 2026-12-12T19:00:00Z
+  by: codex/gpt-6
+  at: 2026-12-19T20:00:45Z
 sources:
   - id: compiler-stubs
     resource: ../bootstrap/stubs/compiler_stubs.c
@@ -37,7 +37,7 @@ tracing GC):
 1. **Stage 0** — Ninja and host OCaml 5.5.0 build `build/bin/occ` (uses OCaml
    `ocamlopt` right-to-left evaluation order on tuple/cons arguments such as
    `Translprim.make_params`).
-2. **Stage 1** — `stage0` compiles the canonical stdlib (79 modules with the ARC
+2. **Stage 1** — `stage0` compiles the [canonical stdlib](stdlib-compatibility.md) (80 modules with the ARC
    overlay), the 104-module transitive subset of OCaml
    5.5.0 `compiler-libs.common` (+ 4 `.mli`-only interfaces, fetched on demand
    from a SHA-256-pinned OCaml 5.5.0 release tarball), the ARC Unix port, and
@@ -132,10 +132,15 @@ native libcurl and file-stat adapters. `test_ppx_bootstrap` exercises
 binary AST exchange and package preprocessing with these two
 executables.[^bootstrap-ocpkg]
 
-Run `ninja test_language_bootstrap` with Z3 installed or `OCC_Z3` set.
+Run `ninja -j1 test_language_bootstrap` with Z3 installed or `OCC_Z3` set.
 It reruns the workspace diagnostics, semantic navigation, Git review,
 automated verification and executable contract tests against the self-hosted
-package tool. A new cache must fingerprint the toolchain before checking
+package tool. Its `stage_stdlib_proofs` step checks the
+[standard library slice contracts](stdlib-compatibility.md) at 31 and 63 bits
+and checks that integer overflow and oversized copies produce counterexamples.
+The companion `stage_package_proofs` step checks [package worker and tar
+arithmetic](package-catalog.md#package-proofs) under both targets.
+A new cache must fingerprint the toolchain before checking
 the first unit. The proof solver shares the workspace digest index.
 
 The Ninja-owned package tool build passes `--no-cache`. Ninja tracks the

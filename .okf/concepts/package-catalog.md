@@ -4,14 +4,30 @@ title: Native package catalog and workspace builder
 description: Pinned package metadata, verified vendoring, offline incremental compilation, and the Crunch integration.
 status: draft
 tags: [packages, supply-chain, build-cache, compatibility]
-generated: { by: codex/1, at: 2026-12-15T06:00:35Z }
+generated: { by: codex/gpt-6, at: 2026-12-19T20:00:45Z }
 sources:
   - id: disk-plan
     resource: ../../docs/disk-usage-plan.md
     title: Worktree disk use and shared artifact lifetime
   - id: verification-plan
     resource: ../../docs/verification-plan.md
-    title: Proposed capability checks, library contracts and resource accounting
+    title: Capability checks, library contracts and resource accounting
+  - id: unix-interface
+    resource: packages/ports/arc-unix/unix.mli
+  - id: open-result
+    resource: lib/resource_analysis.ml
+  - id: locked-contracts
+    resource: lib/ocpkg_format.ml
+  - id: unix-buffering
+    resource: packages/ports/arc-lwt-unix/lwt_io.ml
+  - id: package-arithmetic
+    resource: lib/pkg_bounds.mli
+  - id: worker-slots
+    resource: tests/worker_proofs.smt2
+  - id: transport-words
+    resource: tests/transport_words.smt2
+  - id: lsquic-words
+    resource: tests/lsquic_words.smt2
   - id: user-design
     resource: conversation:ocamlcc-package-companion-2026-11-18
     title: User-approved direction and ocaml-crunch MVP target
@@ -79,19 +95,56 @@ text formats.
 [^package-schema]: The schema contains the validated package name, source
     path, and compilation input types used by the package tool.
 
-## Proposed contract packs
+## Library contracts
 
-First-party libraries such as `arc-unix` would ship contracts directly in
-their `.mli` files. The plan in `docs/verification-plan.md` reserves
-digest-pinned `.mlc` packs for third-party sources, including locally
-vendored libraries such as Eqaf.[^verification-plan]
-Two current packages export `Unix.gettimeofday`, so a symbol alone cannot
-select a contract. Keep pack identity separate from the verified source
-tree and match each declaration against the selected public signature.
-The current lock has no contract field.
+First-party libraries ship contracts in their interfaces. In `arc-unix`,
+`openfile` returns a new descriptor, the read and write operations borrow
+it, and `close` consumes it. The compiler checks these roles statically.
+The raw open call reports a descriptor or a negative error. Resource
+analysis follows the sign test on that same result and tracks an owner
+only on success, including descriptor zero.[^open-result]
+`Unix.gettimeofday` declares the clock capability. Importing `crunch-unix`
+instead does not inherit that clause.[^unix-interface][^verification-plan]
 
-[^verification-plan]: The proposal covers offline distribution, evidence
-    and package upgrades.
+The [standard library](stdlib-compatibility.md) provides the slice checks
+shared by `arc-unix` and `arc-lwt-unix`. `Lwt_io.read_into` and
+`read_into_exactly` validate the whole destination before a refill and
+skip input for valid empty slices.[^unix-buffering]
+
+Third-party sources such as Eqaf use separate `.mlc` files. The lock records
+an optional `contracts_pack` with its own digest. A pack-only edit leaves
+the source recipe identity unchanged.[^locked-contracts]
+
+[^unix-interface]: `packages/ports/arc-unix/unix.mli`
+[^open-result]: `lib/resource_analysis.ml` checks the typed branch on the native result.
+[^verification-plan]: `docs/verification-plan.md` covers package selection and verification.
+[^unix-buffering]: `packages/ports/arc-lwt-unix/lwt_io.ml`
+[^locked-contracts]: `lib/ocpkg_format.ml` reads and writes pack metadata.
+
+## Package proofs
+
+`ninja -j1 test_package_proofs` checks the package tool's typed offset,
+octal, tar padding and PAX boundary functions at both integer widths.
+The worker pipe uses the same checked advance for partial writes and
+incoming frame boundaries.[^package-arithmetic] Models check unsigned
+frame lengths and the distinction between a borrowed caller slot and a
+token acquired from the pool. Failure to create a pipe or fork a child returns the slot. The host
+test exhausts file descriptors in a subprocess and verifies both slots
+can be used afterwards.[^worker-slots]
+
+The transport checks lower integer helpers from the HTTP/2 and HTTP/3
+ports. They cover header budgets, DATA lengths, short writes, timer rounding
+and every read of the bounded heartbeat decoder.[^transport-words] `ninja -j1 test_owned_proofs`
+also checks the pin used by `webs-http3`. It fetches LSQUIC on first use,
+checks four scalar functions and the word prepared by `vint_write` with
+Z3, and proves stream ID recovery assuming a network-order copy. A compiled
+round trip exercises the copy, LSQUIC reader and connector. The rest of
+the upstream protocol stack stays outside these proofs.[^lsquic-words]
+
+[^package-arithmetic]: `lib/pkg_bounds.mli` specifies the functions used by `Pkg_archive` and `Pkg_parallel`.
+[^worker-slots]: `tests/worker_proofs.smt2` and `test/pkg_parallel_test.ml`.
+[^transport-words]: `tests/transport_words.smt2` and `tests/transport_bounds.c`.
+[^lsquic-words]: `tests/lsquic_words.smt2` and `tests/lsquic_varint.c`.
 
 # Host PPX packages
 
@@ -526,7 +579,7 @@ propagation, pool lifecycle/error contracts, `parallel_for`,
 `parallel_for_reduce`, `parallel_scan`, and `parallel_find`. The Domainslib
 port uses the Fiber+FIFO design instead of Saturn; separately,
 `packages/ports/saturn/ws_deque.ml` stores `tab` in `Stdlib.Atomic.t` so
-`caml_atomic_load_field` retains resized deque arrays under `atomic_field_lock`
+`caml_atomic_load_field` retains resized deque arrays under the slot's lock
 before `caml_atomic_exchange_field` can release them, verified by
 `ninja ocpkg_saturn_ws_deque`.
 

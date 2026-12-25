@@ -5,8 +5,8 @@ description: Ownership, discovery and callback delivery for finalise, finalise_l
 tags: [arc, finalizers, weak-references, cycle-collector]
 status: draft
 generated:
-  by: codex/1
-  at: 2026-11-22
+  by: codex/gpt-6
+  at: 2026-12-19T11:58:40Z
 sources:
   - id: gc-api
     resource: https://ocaml.org/manual/5.5/api/Gc.html
@@ -52,7 +52,7 @@ The retirement decision and weak upgrades must agree on the winning owner under 
 
 ## Lock order and the ordinary drop path
 
-The collector takes its collection lock, excludes competing mutators, and takes the candidate-root lock. The candidate-root lock also protects ordinary registrations. The weak lock protects last registrations and their slots. A single active dispatcher owns the pending queue. Registration and queue operations must release the registry lock before entering the mutator gate, acquiring a collector or weak lock, releasing an ARC owner, waiting, or invoking a callback. A collector waiting for a mutator that is itself waiting for the collector would otherwise deadlock. Detach work into owned batches so unlocking cannot invalidate it.[^runtime]
+The collector takes its collection lock, excludes competing mutators, then takes the ordinary registration lock (`g_cc_lock`) followed by the candidate-root shard locks. The weak lock protects last registrations and their slots. A single active dispatcher owns the pending queue. Registration and queue operations must release the registry lock before entering the mutator gate, acquiring a collector or weak lock, releasing an ARC owner, waiting, or invoking a callback. A collector waiting for a mutator that is itself waiting for the collector would otherwise deadlock. Detach work into owned batches so unlocking cannot invalidate it.[^runtime]
 
 Registration retains the target before its caller can release it. Ordinary drops and in-place reuse never consult a registration list. The collector consults the list during trial discovery. The native FFI regression drops one owner concurrently with registration, keeps two mutators active across a skipped collection, and checks single delivery after both owners release.
 
