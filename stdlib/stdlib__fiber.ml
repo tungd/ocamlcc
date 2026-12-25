@@ -90,7 +90,10 @@ type 'a t = 'a Task.t
 
 module Timer = struct
   type t = { deadline : Deadline.t; task : Task.Handle.t }
+  let compare a b = Stdlib.compare a.deadline b.deadline
 end
+
+module Timers = Stdlib.Pqueue.MakeMin (Timer)
 
 module Cancel : sig
   type t
@@ -204,7 +207,7 @@ module Scheduler = struct
     mutable active : Task.Handle.t option;
     mutable ready : Task.Handle.t list;
     mutable ready_rev : Task.Handle.t list;
-    mutable timers : Timer.t list;
+    timers : Timers.t;
     mutable io_waiters : Registration.t list;
     mutable condition_waiters : Condition_wait.t list;
     mutable queued_watches : Registration.t list;
@@ -219,7 +222,7 @@ module Scheduler = struct
       active = None;
       ready = [];
       ready_rev = [];
-      timers = [];
+      timers = Timers.create ();
       io_waiters = [];
       condition_waiters = [];
       queued_watches = [];
@@ -240,8 +243,8 @@ module Scheduler = struct
         s
 
   let is_idle (s : t) =
-    match s.active, s.ready, s.ready_rev, s.timers, s.io_waiters, s.condition_waiters with
-    | None, [], [], [], [], [] -> true
+    match s.active, s.ready, s.ready_rev, s.io_waiters, s.condition_waiters with
+    | None, [], [], [], [] -> Timers.is_empty s.timers
     | _ -> false
 
   let release_if_idle (s : t) =
@@ -291,21 +294,20 @@ let suspend v =
   raw_suspend v
 
 let drain_timers (s : Scheduler.t) =
-  match s.timers with
-  | [] -> ()
-  | ts ->
-      let now = raw_monotonic_ns () in
-      let rec loop acc (timers : Timer.t list) =
-        match timers with
-        | [] -> s.timers <- acc
-        | entry :: rest ->
-            if Deadline.reached ~now entry.deadline then begin
-              Scheduler.push s entry.task;
-              loop acc rest
-            end else
-              loop (entry :: acc) rest
-      in
-      loop [] ts
+  (* A late poll can find several sleepers due at once. Enqueue the
+     earliest deadlines first, independently of the number of polls. *)
+  if not (Timers.is_empty s.timers) then begin
+    let now = raw_monotonic_ns () in
+    let rec drain () =
+      match Timers.min_elt s.timers with
+      | Some entry when Deadline.reached ~now entry.deadline ->
+          Timers.remove_min s.timers;
+          Scheduler.push s entry.task;
+          drain ()
+      | _ -> ()
+    in
+    drain ()
+  end
 
 let next_deadline ?until (s : Scheduler.t) =
   let rec earliest deadline_of current = function
@@ -319,7 +321,12 @@ let next_deadline ?until (s : Scheduler.t) =
         in
         earliest deadline_of next rest
   in
-  let earliest_timer = earliest (fun (t : Timer.t) -> Some t.deadline) until s.timers in
+  let earliest_timer =
+    match Timers.min_elt s.timers, until with
+    | None, _ -> until
+    | Some timer, None -> Some timer.deadline
+    | Some timer, Some deadline -> Some (Deadline.earlier timer.deadline deadline)
+  in
   let earliest_io = earliest Wait.deadline earliest_timer s.io_waiters in
   earliest Wait.deadline earliest_io s.condition_waiters
 
@@ -444,7 +451,7 @@ let step_task (s : Scheduler.t) (t : Task.Handle.t) =
   match cmd with
   | Done -> complete_task s t
   | Yield -> Scheduler.push s t
-  | Sleep deadline -> s.timers <- { deadline; task = t } :: s.timers
+  | Sleep deadline -> Timers.add s.timers { deadline; task = t }
   | Wait_fd | Park -> ()
 
 let run_one_ready s =

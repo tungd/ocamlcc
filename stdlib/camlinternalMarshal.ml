@@ -38,6 +38,7 @@ external obj_size : obj_t -> int = "%obj_size"
 external fresh_oo_id : obj_t -> obj_t = "caml_fresh_oo_id"
 
 external ptr_id : obj_t -> int = "ocamlcc_ptr_id"
+external has_threads : unit -> bool = "ocamlcc_has_threads"
 external marshal_kind : obj_t -> int = "ocamlcc_marshal_kind"
 external ba_info : obj_t -> int * int * int array = "ocamlcc_ba_info"
 external ba_read_bytes : obj_t -> bytes = "ocamlcc_ba_read_bytes"
@@ -131,6 +132,9 @@ type writer = {
   mutable data : bytes;
   mutable len : int;
   seen : pmap;
+  (* [seen] holds addresses. Another domain can detach a value that was
+     already written, and its address must not be used again before the end. *)
+  mutable held : obj_t list;
   mutable objects : int;
   mutable words32 : int64;
   mutable words64 : int64;
@@ -321,6 +325,7 @@ let encode_value_loop w (root : obj_t) =
         else (
           if not w.no_sharing then (
             pmap_insert w.seen key w.objects;
+            if has_threads () then w.held <- v :: w.held;
             w.objects <- w.objects + 1);
           if kind = 252 then (
             let bs : bytes = opaque_cast v in
@@ -421,7 +426,7 @@ let parse_flags (flags : 'f list) =
 let encode_to_bytes_len value flags : bytes * int =
   let no_sharing, compat32, compress = parse_flags flags in
   let w =
-    { data = bytes_create 256; len = 20; seen = pmap_create ();
+    { data = bytes_create 256; len = 20; seen = pmap_create (); held = [];
       objects = 0; words32 = 0L; words64 = 0L;
       no_sharing; compat32; compress }
   in
@@ -480,7 +485,7 @@ let to_string v flags =
   bytes_unsafe_to_string (to_bytes v flags)
 
 let to_buffer_unsafe buff ofs len v flags =
-  if ofs < 0 || len < 0 || ofs > bytes_length buff - len then
+  if not (CamlinternalSlice.valid ofs len (bytes_length buff)) then
     invalid_arg "Marshal.to_buffer: index out of bounds";
   let buf, n = encode_to_bytes_len v flags in
   if n > len then failwith "Marshal.to_buffer: buffer overflow";
@@ -907,15 +912,15 @@ let from_channel ic =
   let payload_len = i64_to_int header.bytes in
   (* Read in bounded chunks before committing to a large allocation so truncated
      or huge-length streams fail on EOF without multi-gigabyte allocations. *)
-  let init_cap = if payload_len <= 65536 then payload_len else 65536 in
+  let chunk = 65536 in
+  let init_cap = CamlinternalSlice.take 0 payload_len chunk in
   let payload = { contents = bytes_create init_cap } in
   let total_read = { contents = 0 } in
   while total_read.contents < payload_len do
-    let chunk = payload_len - total_read.contents in
-    let want = if chunk > 65536 then 65536 else chunk in
+    let want = CamlinternalSlice.take total_read.contents payload_len chunk in
     let cap = bytes_length payload.contents in
     if total_read.contents + want > cap then begin
-      let next = if cap * 2 > payload_len then payload_len else cap * 2 in
+      let next = CamlinternalSlice.grow cap payload_len in
       payload.contents <- grow_bytes payload.contents total_read.contents next
     end;
     read_exact_chan ic payload.contents total_read.contents want false;
