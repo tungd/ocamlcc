@@ -63,6 +63,167 @@ let test_abandon_suspended () =
   let alive_after = if Weak.check w 0 then 1 else 0 in
   (y, alive_susp, still_open, alive_after)
 
+type reader = { mutable ready : bool; mutable value : int }
+
+let[@inline never] rec read_next r =
+  if r.ready then r.value
+  else begin
+    let n = Fiber.suspend r.value in
+    if n < 0 then failwith "cancelled";
+    r.value <- n;
+    r.ready <- true;
+    read_next r
+  end
+
+let test_borrowed_reader () =
+  let probe resume =
+    let weak = Weak.create 1 in
+    let run () =
+      let c = Fiber.create (fun seed ->
+        let r = { ready = false; value = seed } in
+        Weak.set weak 0 (Some r);
+        let n = read_next r in
+        n + r.value) in
+      if Fiber.resume c 7 <> 7 then failwith "wrong suspended reader value";
+      if not (Weak.check weak 0) then failwith "reader released while suspended";
+      if Fiber.is_done c then failwith "reader did not suspend";
+      match resume with
+      | None -> ()
+      | Some n ->
+          match Fiber.resume c n with
+          | result -> if n < 0 || result <> n + n then failwith "wrong reader result"
+          | exception Failure _ -> if n >= 0 then failwith "unexpected reader failure"
+    in
+    run ();
+    if Weak.check weak 0 then failwith "reader leaked after fiber exit"
+  in
+  probe (Some 19);
+  probe (Some (-1));
+  probe None
+
+let make_rebuild at_leaf =
+  let rec rebuild tree =
+    match tree with
+    | Leaf -> at_leaf ()
+    | PairBox (child, n) ->
+        let next = rebuild child in
+        if next == child then tree else PairBox (next, n)
+  in
+  rebuild
+
+let test_borrowed_descent () =
+  let probe resume =
+    let weak = Weak.create 2 in
+    let run () =
+      let c = Fiber.create (fun seed ->
+        let child = PairBox (Leaf, seed + 1) in
+        let root = PairBox (child, seed) in
+        Weak.set weak 0 (Some root);
+        Weak.set weak 1 (Some child);
+        let change = make_rebuild (fun () ->
+          let n = Fiber.suspend seed in
+          if n < 0 then failwith "cancelled descent"
+          else if n = 0 then Leaf else PairBox (Leaf, n)) in
+        let result = change root in
+        match result with
+        | PairBox (PairBox (Leaf, _), _) ->
+            (match Weak.get weak 0 with
+             | Some original when result == original -> 0
+             | _ -> failwith "lost identity on unchanged descent")
+        | PairBox (PairBox (PairBox (Leaf, n), _), _) -> n
+        | _ -> failwith "wrong tree after descent") in
+      if Fiber.resume c 23 <> 23 then failwith "wrong suspended descent value";
+      ignore (arc_collect ());
+      if not (Weak.check weak 0 && Weak.check weak 1) then failwith "lost borrowed path";
+      (* Keep c alive through the weak checks even in the abandonment case. *)
+      if Fiber.is_done c then failwith "descent did not suspend";
+      match resume with
+      | None -> ()
+      | Some n ->
+          match Fiber.resume c n with
+          | value -> if n < 0 || value <> n then failwith "wrong descent result"
+          | exception Failure msg ->
+              if n >= 0 || msg <> "cancelled descent" then failwith "unexpected descent failure"
+    in
+    run ();
+    if Weak.check weak 0 || Weak.check weak 1 then failwith "descent leaked a node"
+  in
+  probe (Some 0);
+  probe (Some 42);
+  probe (Some (-1));
+  probe None
+
+type tree = Tip of int | Branch of tree * tree
+
+let rec fold_tree f tree acc =
+  match tree with
+  | Tip n -> f acc n
+  | Branch (l, r) -> fold_tree f r (fold_tree f l acc)
+
+let rec select_tip choose = function
+  | Tip _ as tip -> tip
+  | Branch (l, r) -> select_tip choose (if choose () then l else r)
+
+let test_selected_child () =
+  let probe shared =
+    let weak = Weak.create 1 in
+    let run () =
+      let c = Fiber.create (fun seed ->
+        let child = Tip (seed + 1) in
+        Weak.set weak 0 (Some child);
+        let root = Branch (Branch (Tip seed, child), Tip (seed + 2)) in
+        let other = ref (if shared then Some root else None) in
+        let calls = ref 0 in
+        let choose () =
+          incr calls;
+          if !calls = 1 then begin
+            if Option.is_some !other <> shared then failwith "wrong initial sharing";
+            other := None;
+            true
+          end
+          else Fiber.suspend seed = 0
+        in
+        let result = select_tip choose root in
+        match Weak.get weak 0 with
+        | Some tip when result == tip -> !calls
+        | _ -> failwith "lost returned child") in
+      if Fiber.resume c 11 <> 11 then failwith "expected second choice";
+      ignore (arc_collect ());
+      if not (Weak.check weak 0) then failwith "lost child across choice";
+      if Fiber.resume c 1 <> 2 then failwith "choice ran more than once"
+    in
+    run ();
+    if Weak.check weak 0 then failwith "selected child leaked"
+  in
+  probe true;
+  probe false
+
+let test_shared_walk () =
+  let weak = Weak.create 1 in
+  let run () =
+    let c = Fiber.create (fun seed ->
+      let right = Tip (seed + 1) in
+      Weak.set weak 0 (Some right);
+      let root = Branch (Tip seed, right) in
+      let other = ref (Some root) in
+      let visit acc n =
+        if n <> seed then acc + n
+        else begin
+          (* Remove the other reference after taking the shared path. *)
+          (match !other with Some (Branch _) -> () | _ -> failwith "missing tree alias");
+          other := None;
+          Fiber.suspend n
+        end
+      in
+      fold_tree visit root 0) in
+    if Fiber.resume c 11 <> 11 then failwith "expected left subtree";
+    ignore (arc_collect ());
+    if not (Weak.check weak 0) then failwith "lost right subtree";
+    if Fiber.resume c 8 <> 20 then failwith "wrong fold result"
+  in
+  run ();
+  if Weak.check weak 0 then failwith "shared fold retained a child"
+
 let test_exns () =
   let c =
     Fiber.create (fun () ->
@@ -228,6 +389,10 @@ let test_sched_edges () =
   (Buffer.contents tlog, s_res, w_sum, bad_fd, self_ok, !fin_ok)
 
 let () =
+  test_borrowed_reader ();
+  test_borrowed_descent ();
+  test_shared_walk ();
+  test_selected_child ();
   let live0 = arc_live () in
   let a1, a2, d1, b1, b2, d2, c1, c2, d3 = test_coro () in
   let delta1 = arc_live () - live0 in

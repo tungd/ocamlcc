@@ -497,8 +497,11 @@ let test_process_channels () =
   assert (calendar.Unix.tm_mon >= 0 && calendar.Unix.tm_mon <= 11)
 
 let test_local_calendar () =
+  Unix.putenv "TZ" "UTC-3";
+  assert ((Unix.localtime 0.).Unix.tm_hour = 3);
   Unix.putenv "TZ" "UTC0";
   let epoch = Unix.localtime 0. in
+  assert (epoch.tm_hour = 0);
   let before_epoch =
     { epoch with tm_year = 69; tm_mon = 11; tm_mday = 31;
                  tm_hour = 23; tm_min = 59; tm_sec = 59; tm_isdst = true }
@@ -527,7 +530,20 @@ let () =
   assert (match Unix.read reader buffer 4 2 with
     | exception Invalid_argument _ -> true
     | _ -> false);
+  let invalid f =
+    match f () with
+    | exception Invalid_argument _ -> ()
+    | _ -> assert false
+  in
+  List.iter (fun (pos, len) ->
+      invalid (fun () -> Unix.read reader buffer pos len);
+      invalid (fun () -> Unix.write writer buffer pos len);
+      invalid (fun () -> Unix.single_write writer buffer pos len);
+      invalid (fun () -> Unix.single_write_substring writer "....." pos len))
+    [min_int, 0; 0, min_int; 6, 0; max_int, 1; 1, max_int];
+  assert (Unix.single_write writer buffer 5 0 = 0);
   Unix.close writer;
+  assert (Unix.read reader buffer 5 0 = 0);
   assert (Unix.read reader buffer 0 5 = 0);
   Unix.close reader;
   assert (match Unix.close reader with

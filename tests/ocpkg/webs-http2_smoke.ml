@@ -13,6 +13,11 @@ let () =
     let headers = Headers.empty |> Headers.add_set_cookie "v=1" |> Headers.add_set_cookie "v=2" in
     Response.text ~headers 200 (Result.get_ok (Body.to_string (Request.body request)))
   in
+  let stopped = Fiber.Cancel.create () in
+  Fiber.Cancel.cancel stopped;
+  (match Webs_http2.serve ~cancel:stopped ~max_body_bytes:(-1) server handler with
+   | exception Invalid_argument _ -> ()
+   | () -> failwith "accepted a negative HTTP/2 body limit");
   let task = Fiber.spawn (fun () ->
       Webs_http2.serve ~cancel ~max_body_bytes:4 server handler) in
   Fun.protect ~finally:(fun () ->
@@ -21,15 +26,18 @@ let () =
     Nghttp2.destroy peer;
     Unix.close client;
     Unix.close server) (fun () ->
-    let post text =
+    let post first last =
       let id = Nghttp2.request peer [":method","POST"; ":scheme","http"; ":authority","example.org";
         ":path","/"; "cookie","a=1"; "cookie","b=2"] in
-      assert (Nghttp2.write peer id text >= 0);
+      assert (Nghttp2.write peer id first >= 0);
+      let blocked, events = Nghttp2.flush peer in
+      assert (not blocked && List.mem (Nghttp2.Drained id) events);
+      assert (Nghttp2.write peer id last >= 0);
       assert (Nghttp2.finish peer id >= 0);
       id
     in
-    let big = post "large" in
-    let small = post "test" in
+    let big = post "lar" "ge" in
+    let small = post "te" "st" in
     let buf = Bytes.create 4096 in
     let rec loop seen =
       ignore (Nghttp2.flush peer);

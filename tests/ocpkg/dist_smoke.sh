@@ -49,6 +49,7 @@ run verify ocpkg verify
 run env ocpkg env
 grep -Fxq "QBE=$prefix/lib/occ/qbe" "$work/env.log"
 grep -Fxq "OCC_STDLIB=$prefix/lib/occ/stdlib" "$work/env.log"
+run verification python3 "$here/verification.py" "$prefix/bin/ocpkg"
 
 cat > lowlevel.ml <<'ML'
 module Tree = Map.Make (Int)

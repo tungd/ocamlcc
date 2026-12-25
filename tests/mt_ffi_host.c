@@ -24,6 +24,7 @@ typedef struct ThreadArg {
     int64_t call_shared_clos;
     int64_t cycle_iter_clos;
     int64_t atomic_iter_clos;
+    int64_t mutable_iter_clos;
     int ok;
 } ThreadArg;
 
@@ -60,7 +61,8 @@ static void *worker(void *p)
             ok = 0;
             break;
         }
-        if (ocamlcc_apply1(arg->atomic_iter_clos, tagged_seed) != 3) {
+        if (ocamlcc_apply1(arg->atomic_iter_clos, tagged_seed) != 3 ||
+            ocamlcc_apply1(arg->mutable_iter_clos, tagged_seed) != 3) {
             ok = 0;
             break;
         }
@@ -240,7 +242,7 @@ static void *custom_leaf_worker(void *p)
         arc_release(arr);
         arc_mutator_leave(iter_entered);
         /* Release the Bigarray outside the mutator gate so release_subtree can
-         * race with an active cycle collection (g_cc_active != 0). */
+         * race with an active cycle collection. It has no cycle edges. */
         arc_release_val(ba);
         iter_entered = arc_mutator_enter();
         arc_release(arr);
@@ -534,6 +536,9 @@ int main(void)
     int64_t call_shared_clos = mod[2];
     int64_t cycle_iter_clos = mod[3];
 
+    /* Its globals keep the last values. The same call follows the threads. */
+    if (ocamlcc_apply1(mod[5], 1) != 3)
+        return 1;
     ocamlcc_arc_collect(1);
     int64_t base_live = arc_live_objects();
 
@@ -569,6 +574,7 @@ int main(void)
         args[t].call_shared_clos = call_shared_clos;
         args[t].cycle_iter_clos = cycle_iter_clos;
         args[t].atomic_iter_clos = mod[4];
+        args[t].mutable_iter_clos = mod[5];
         args[t].ok = 0;
         if (pthread_create(&threads[t], NULL, worker, &args[t]) != 0)
             return 2;
@@ -581,6 +587,8 @@ int main(void)
     }
     atomic_store_explicit(&stop_collector, 1, memory_order_release);
     pthread_join(collector, NULL);
+    if (ocamlcc_apply1(mod[5], 1) != 3)
+        all_ok = 0;
 
     ocamlcc_arc_collect(1);
     int64_t end_live = arc_live_objects();

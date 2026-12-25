@@ -88,6 +88,9 @@ let () =
     check (H.respond server first [":status","200"] ~has_body:true);
     let bytes = Bytes.of_string "xxbodyyy" in
     assert (try ignore (H.write_slice server first bytes 5 4); false with Invalid_argument _ -> true);
+    assert (try ignore (H.write_slice server first bytes max_int 1); false with Invalid_argument _ -> true);
+    assert (try ignore (H.write_slice server first bytes 1 max_int); false with Invalid_argument _ -> true);
+    assert (try ignore (H.write_slice server first bytes 2 0); false with Invalid_argument _ -> true);
     check (H.write_slice server first bytes 2 4);
     check (H.finish server first);
     let _, events = transfer server client in
@@ -95,3 +98,23 @@ let () =
     let _, events = transfer client server in
     assert (List.mem (H.Request second) events));
   print_endline "PASS stream concurrency and byte slice boundaries"
+
+let () =
+  let fields = [":method","GET"; ":scheme","https"; ":authority","test"; ":path","/"] in
+  let total = List.fold_left (fun n (k, v) ->
+    n + 32 + String.length k + String.length v) 0 fields in
+  let accepted limit =
+    let client = H.create Client and server = H.create ~max_headers:limit Server in
+    Fun.protect ~finally:(fun () -> H.destroy client; H.destroy server) (fun () ->
+      let id = H.request client fields in
+      check id;
+      check (H.finish client id);
+      let _, events = transfer client server in
+      List.mem (H.Request id) events)
+  in
+  assert (accepted total);
+  assert (not (accepted (total - 1)));
+  (match H.create ~fd:max_int Server with
+   | exception Invalid_argument _ -> ()
+   | h -> H.destroy h; failwith "accepted a descriptor outside the C int range");
+  print_endline "PASS exact header budget and descriptor bounds"
