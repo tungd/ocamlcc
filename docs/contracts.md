@@ -45,6 +45,25 @@ representation keeps preconditions and postconditions visible during review
 even when an OCaml signature is unchanged. Successfully parsing a contract
 says nothing about whether the implementation satisfies it.
 
+## Compiler diagnostics
+
+The compiler checks declared contracts against typed implementations by
+default. The [multi-module example](../examples/mod_lib.mli) declares that
+`square` uses no modeled external services. The same declaration on a
+file lookup detects an unintended dependency.
+
+```ocaml
+val present : string -> bool
+(*@ r = present path needs {} *)
+```
+
+An implementation that calls `Sys.file_exists path` produces a
+`verification` warning pointing to the contract, with the path to the
+filesystem call. This check works without Z3. Change the bound to
+`needs {filesystem}` if the API intentionally permits that access.
+Use [verification modes](verification.md#compiler-diagnostics) to see
+all findings as JSON, make them fatal or skip automatic checks.
+
 ## Executable checks
 
 Use `--contracts` to check calls across module boundaries in the root project.

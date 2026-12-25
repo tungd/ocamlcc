@@ -7,7 +7,7 @@ in the compiler, `ocpkg`, runtime telemetry, and test suites:
 - Milestone 4: Catalog contract coverage report (`tools/contract-coverage.py`) and callback-effect propagation, tested in `ocpkg_contract_coverage` and `ocpkg_capabilities`.
 - Milestone 5: Shared compact summaries (`--compact`, `Semantic_summary`) across `context`/`impact`/`diff`/`prove` and per-definition summary caching (`Summary_cache`, `definition_fingerprint`), tested in `test_host_summary_cache_test` and `ocpkg_summary_cache`.
 - Milestone 6: Application ARC memory-lifetime telemetry (`tools/memory-profile.py` over `runtime/arc.h` / `runtime/primitives.c`, `ocpkg_memory_profile`) and proof model extensions for named region writes, aliasing (`writes`, `Array.disjoint`, `old (Array.get ...)`), and descriptor/resource ownership transfer (`opens`/`borrows`/`closes` in `Resource_analysis`), tested in `test_host_proof_region_test`, `test_host_resource_analysis_test`, `test_host_contracts_test`, and `ocpkg_resources`.
-  Z3 is optional: when `OCC_Z3` / `z3` is not installed, `ocpkg_prove` SMT solver checks remain `NOT_RUN`, while static capability, resource lifecycle, summary cache, and runtime contract checks run without Z3.
+- [Compiler diagnostics](verification.md#compiler-diagnostics) now check declared properties during normal checks and builds. Missing Z3 produces an `unknown` finding for SMT obligations. Static capabilities, resource lifetimes and executable contracts remain available. Run `ninja ocpkg_verification` for the CLI tests and `ninja test_proofs` for the solver suite.
 
 **Original roadmap proposal:** The sections below preserve the design rationale. Today,
 [interface contracts](contracts.md) cover module interfaces and sidecar packs,

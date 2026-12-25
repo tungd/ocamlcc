@@ -218,6 +218,14 @@ operation executes. The solver backend uses SMT-LIB with bit-vectors and
 arrays. The verifier reports a failing input, timeout or unsupported
 operation separately from a successful check.
 
+`Proof_check` collects declarations, follows typed helper calls and
+evaluates independent obligations. `Proof_diagnostics` reports findings
+through the OCaml diagnostic printer for checks and builds. The default
+mode warns. Strict mode stops before linking. A unit cache hit reuses
+generated code while the verifier still sees the current contract and
+body. `ocpkg prove` formats all results from the same engine, including
+successful checks and the assumptions behind conditional ones.
+
 ### 6.3 Review and reuse proof results
 
 Use `ocpkg diff HEAD` to review the public declaration and canonical
@@ -232,14 +240,15 @@ exports support both interactive SMT sessions and editable Lean theorems.
 certificates. A [Lean model](../proofs/Bounds.lean) proves preservation of
 values and exceptional outcomes for a pure fragment. A separate interpreter
 checks [integer constant folds](sccp-validation.md) when enabled.
-[ARC preservation checks](ownership-proofs.md) model transfers, reuse,
+An [ownership checker](arc-validation.md) can check the ARC pass's output
+for every compiled function. [ARC preservation checks](ownership-proofs.md) model transfers, reuse,
 exception cleanup, fiber disposal and native calls.
 
 Source proofs still trust their translation, compiler and runtime. The
 models describe selected rules. Connecting every concrete implementation
 step to these models and proving backend correctness remain open.
 
-### 6.5 Planned verification across module boundaries
+### 6.5 Verification across module boundaries
 
 The [implementation plan](verification-plan.md) extends interface contracts
 to the services a function can use. Infer behavior from typed calls and
@@ -248,8 +257,8 @@ author's specification and the verifier's verdict separate. A caller must
 be able to see which dependencies its proof trusts.
 
 First-party libraries such as `arc-unix` keep contracts in their `.mli`
-files. For third-party code, a sparse `.mlc` file would attach clauses to the
-public signature selected by the package lock. The same facts would feed
+files. For third-party code, a sparse `.mlc` file attaches clauses to the
+public signature selected by the package lock. The same facts feed
 verification and semantic review. In particular, a declaration supplied
 by a third party cannot justify removing a runtime check.
 

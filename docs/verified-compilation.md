@@ -3,7 +3,9 @@
 `Bounds.remove_redundant_checks` checks each proposed removal of a Lambda
 bounds check. The optimized native path uses 63-bit signed integers. The
 embedded path uses 31-bit signed integers. A missing or rejected certificate
-leaves the original checked operation in place. No solver runs during a build.
+leaves the original checked operation in place. This optimization uses its
+own checker and never calls a solver. [Source contracts](verification.md)
+can independently invoke Z3 during compilation.
 
 ## Replaying a removal
 
