@@ -75,7 +75,8 @@ with tempfile.TemporaryDirectory(prefix="ocpkg-lean-") as tmp:
                        (= (bvsdiv (_ bv8 4) (bvneg (_ bv1 4))) (_ bv8 4))))))
 (check-sat)
 """)
-    assert run(os.environ.get("OCC_Z3", "z3"), "-smt2", division).strip() == "unsat"
+    paths = dict(line.split("=", 1) for line in run(tool, "env").splitlines())
+    assert run(paths["OCC_Z3"], "-smt2", division).strip() == "unsat"
     check(division)
 
     # Refuse unrecognized constraints and additional queries.

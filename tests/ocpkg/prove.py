@@ -40,6 +40,9 @@ with tempfile.TemporaryDirectory(prefix="ocpkg-prove-") as tmp:
     assert len([o for o in good if o["kind"] == "ensures"]) == 2, good
     assert all(o["status"] == "proved" for o in good), good
     assert list((root / "proofs").glob("*.smt2"))
+    warm = prove("Math.midpoint")
+    assert any(o["kind"] == "requires" for o in warm), warm
+    assert all(o["cached"] for o in warm), warm
     spec.write_text("""val edge : int array -> int -> int
 (*@ r = edge a i ensures i < 0 -> r = 0 *)
 """)
@@ -91,6 +94,59 @@ with tempfile.TemporaryDirectory(prefix="ocpkg-prove-") as tmp:
         findings = prove(fails=True)
         assert any(o["kind"] == failure and o["status"] == "counterexample"
                    for o in findings), findings
+    # A loop step can write an array. Facts from before the loop end there
+    # unless the invariant carries them.
+    spec.write_text("""val last : int array -> int
+(*@ r = last a
+    requires Array.length a = 1 && Array.get a 0 = 0
+    ensures r = 0 *)
+""")
+    stores = """let last (a : int array) =
+  let rec loop i =
+    assert (i >= 0 && i <= 1);
+    if i < 1 then loop (a.(0) <- 5; i + 1) else a.(0)
+  in loop 0
+"""
+    impl.write_text(stores)
+    findings = prove(fails=True)
+    assert any(o["kind"] == "ensures" and o["status"] == "counterexample"
+               for o in findings), findings
+    # The invariant reads the array left by the previous step.
+    impl.write_text(stores.replace("i <= 1)", "i <= 1 && a.(0) = 0)"))
+    findings = prove(fails=True)
+    assert any(o["kind"] == "invariant step" and o["status"] == "counterexample"
+               for o in findings), findings
+    impl.write_text(stores.replace("i <= 1)", "i <= 1 && a.(0) = 0)").replace("<- 5", "<- 0"))
+    prove()
+    # A possible alias of the written array changes with it.
+    spec.write_text("""val other : int array -> int array -> int
+(*@ r = other a b
+    requires Array.length a = 1 && Array.length b = 1 && Array.get b 0 = 0
+    ensures r = 0 *)
+""")
+    other = stores.replace("last (a : int array)", "other (a : int array) (b : int array)") \
+        .replace("else a.(0)", "else b.(0)")
+    impl.write_text(other)
+    findings = prove(fails=True)
+    assert any(o["kind"] == "ensures" and o["status"] == "counterexample"
+               for o in findings), findings
+    # A write clause and a disjoint precondition frame the other array.
+    spec.write_text("""val other : int array -> int array -> int
+(*@ r = other a b
+    writes {a}
+    requires Array.length a = 1 && Array.length b = 1 && Array.get b 0 = 0
+    requires Array.disjoint a b
+    ensures r = 0 *)
+""")
+    prove()
+    # A loop that only reads keeps every earlier fact.
+    spec.write_text("""val scan : int array -> int
+(*@ r = scan a
+    requires Array.length a = 1 && Array.get a 0 = 7
+    ensures r = 7 *)
+""")
+    impl.write_text(stores.replace("last", "scan").replace("a.(0) <- 5; i + 1", "i + 1"))
+    prove()
     spec.write_text("val f : int -> int\n(*@ r = f x ensures r = 0 *)\n")
     impl.write_text("let f x = 0 / x\n")
     division = prove(fails=True)
@@ -99,6 +155,7 @@ with tempfile.TemporaryDirectory(prefix="ocpkg-prove-") as tmp:
     spec.write_text("val f : int -> int\n(*@ r = f x requires x <> x ensures r <> r *)\n")
     impossible = prove(fails=True)
     assert [o["status"] for o in impossible] == ["inconsistent", "blocked", "blocked"], impossible
+    assert not any(o["cached"] for o in prove(fails=True))
     spec.write_text("val f : int -> int\n(*@ r = f x ensures r = x + 1 *)\n")
     impl.write_text("let f x = x + 1\n")
     overflow = prove("--target", "embedded", fails=True)

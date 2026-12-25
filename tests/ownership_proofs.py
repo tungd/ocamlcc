@@ -1,8 +1,10 @@
-"""Check each ARC preservation rule and its deliberate mutation using Z3."""
+"""Check named safety properties and their deliberate mutations using Z3."""
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import sys
 
 
 def check(source):
@@ -11,7 +13,9 @@ def check(source):
     witnesses = [name for kind, name in queries if kind == "witness"]
     if not proofs or len(proofs) != len(set(proofs)) or proofs != witnesses:
         raise SystemExit("Expected a named proof and mutation witness per rule")
-    solver = os.environ.get("OCC_Z3") or "z3"
+    solver = os.environ.get("OCC_Z3") or shutil.which("z3")
+    if not solver:
+        solver = Path(__file__).resolve().parents[1] / "build/bin/z3"
     try:
         result = subprocess.run([solver, "-in", "-smt2"], input=source,
                                 capture_output=True, text=True, timeout=30)
@@ -29,4 +33,5 @@ def check(source):
 
 
 if __name__ == "__main__":
-    check(Path(__file__).with_suffix(".smt2").read_text())
+    path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).with_suffix(".smt2")
+    check(path.read_text())
