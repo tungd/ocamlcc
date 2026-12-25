@@ -15,7 +15,7 @@ let usage = {|Usage: ocpkg <command>
   tidy                    Canonicalize requirements and update the lock
   verify                  Verify the lock and vendor tree
   query [name]            List selected packages or show a locked recipe
-  check [--json]          Typecheck the workspace without linking
+  check [--json] [--verification warn|error|off]  Typecheck without linking
   api|doc SYMBOL          Show the public signature or documentation
   definition|references SYMBOL   Locate a definition or its uses
   context SYMBOL          Show signature, documentation, definition and references
@@ -29,7 +29,7 @@ let usage = {|Usage: ocpkg <command>
         [-j N|--jobs N] [--no-progress] [--debug|--release] [-g]
         [--target TARGET] [--sysroot DIR] [--shared|--static|--exe|--xcframework]
         [--test NAME] [--contracts] [--ldflag FLAG] [--emit-header FILE] [--verify-cache]
-        [--depfile PATH] [-o PATH]
+        [--verification warn|error|off] [--depfile PATH] [-o PATH]
   publish [names...]      Publish package artifacts for external consumers
         [--debug|--release] [--target TARGET] [--sysroot DIR] --into DIR
   run [options] [-- args] Build and run the executable
@@ -89,6 +89,7 @@ let env () =
   show "OCPKG_SNAPSHOT" (Pkg_project.root_catalog ());
   show "OCC" (Pkg_toolchain.compiler_binary ());
   show "QBE" (Result.to_option (Target.qbe None));
+  show "OCC_Z3" (Proof_solver.executable ());
   show "OCC_STDLIB" (Target.prebuilt_stdlib None);
   show "OCC_RUNTIME" (Target.prebuilt_runtime None);
   Ok ()
@@ -165,6 +166,9 @@ let build_options args =
         else parse options target (Some selected) positional rest
     | "--emit-header" :: path :: rest ->
         parse {options with emit_header = Some path} target mode positional rest
+    | "--verification" :: value :: rest ->
+        let* verification = Proof_diagnostics.Mode.parse value in
+        parse {options with verification} target mode positional rest
     | "--contracts" :: rest -> parse {options with contracts = true} target mode positional rest
     | "--verify-cache" :: rest -> parse {options with verify_cache = true} target mode positional rest
     | ("-v" | "--verbose") :: rest -> parse {options with verbose = true} target mode positional rest
@@ -204,9 +208,15 @@ let run = function
   | ["verify"] -> with_dependencies verify
   | ["query"] -> with_dependencies (fun workspace -> query workspace None)
   | ["query"; key] -> with_dependencies (fun workspace -> query workspace (Some key))
-  | (["check"] | ["check"; "--json"]) as args ->
-      Diagnostics.run ~json:(List.mem "--json" args) (fun () ->
-        with_project (fun workspace -> Workspace.inspect workspace ()))
+  | "check" :: args ->
+      let json, rest = List.partition (String.equal "--json") args in
+      Diagnostics.run ~json:(json <> []) (fun () ->
+        let* verification = match rest with
+          | [] -> Ok Proof_diagnostics.Mode.Warn
+          | ["--verification"; value] -> Proof_diagnostics.Mode.parse value
+          | _ -> Error "expected check [--json] [--verification warn|error|off]"
+        in
+        with_project (fun workspace -> Workspace.inspect workspace ~verification ()))
   | ("api" | "doc" | "context" | "definition" | "references" | "impact" | "diff" | "holes" as command) :: args ->
       let json, args = List.partition (String.equal "--json") args in
       let compact, targets = List.partition (String.equal "--compact") args in

@@ -383,7 +383,7 @@ let load_package ~tools ~scope ~wrapping ~exports ?rewriter ?(imports = empty)
         Pkg_compile.inspect ~tools ~scope ~wrapping ~exports ?rewriter ~sources ~directory
           ~rewrite:Fun.id ~interface:(fun ~modname:_ _ -> ()) ~implementation ())
     in
-    let cap_results = Capability_analysis.solve cap in
+    let cap_results = Capability_analysis.solve ~fingerprints:false cap in
     List.map (verify_entry_against_bodies ~wrapping ~package cap_results impl_tbl) combined
 
 let entry_json e =
@@ -398,3 +398,13 @@ let entry_json e =
     "capabilities", Option.fold ~none:"null" ~some:Capability_analysis.summary_json e.body_caps;
     "assumptions", list string e.assumptions;
   ]
+
+let import store check =
+  List.iter (fun (canonical, display, summary) ->
+    Proof_check.import_capability check ~canonical ~display summary)
+    (capability_imports store);
+  List.iter (fun (e : entry) ->
+    Option.iter (fun signature ->
+      List.iter (fun canonical -> Proof_check.import_resource check ~canonical signature)
+        (e.symbol :: e.aliases)) (Resource_analysis.signature_of_contract e.spec))
+    (entries store)

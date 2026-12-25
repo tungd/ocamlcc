@@ -214,8 +214,10 @@ let build_single cfg ~parsed ~steps ~c_inputs ~obj_inputs ~(target : target_spec
           ~debug_info:cfg.debug_info ~nostdlib
           ~nopervasives:cfg.nopervasives ~stdlib
   in
+  let verification = Proof_diagnostics.create ~mode:cfg.verification ~bits:63
+      ~solver:(fun () -> Proof_solver.for_compiler ~cache:cache_dir) () in
   let* units =
-    Build_units.compile
+    Build_units.compile ~verification
       { steps; parsed; work_dir; include_dirs; stdlib; nostdlib; nopervasives = cfg.nopervasives;
         include_main; publish_object = (kind = Kind_obj);
         mode = cfg.mode; debug_info = cfg.debug_info; hasher; cache_dir; toolchain_key;
@@ -313,6 +315,13 @@ let build cfg =
   let ocaml_inputs, c_inputs, obj_inputs = input_groups cfg.inputs in
   Ppx.Prepared.with_load ~specs:cfg.ppx ~dump_source:cfg.dump_source ocaml_inputs (fun parsed ->
     let* steps = Dep_graph.plan_build_order ~parsed ocaml_inputs in
+    (* Report the missing interface even on hosts without the target SDK. *)
+    let* () =
+      if Option.is_some cfg.emit_header
+         && not (List.exists (fun (s : build_step) -> s.kind = `Mli) steps)
+      then Error "--emit-header requires at least one .mli input"
+      else Ok ()
+    in
     Compile_profile.mark "<build>" "planned";
     let run work_dir =
       if kind = Kind_xcframework || String.lowercase_ascii target_name = "ios-xcframework"

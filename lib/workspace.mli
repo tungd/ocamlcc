@@ -13,7 +13,7 @@ val publish : Pkg_project.t -> options -> into:string -> names:string list ->
 val run : Pkg_project.t -> options -> string list -> (unit, string) result
 val test : Pkg_project.t -> options -> string list -> string list -> (unit, string) result
 
-val inspect : Pkg_project.t -> ?source_root:string ->
+val inspect : Pkg_project.t -> ?verification:Proof_diagnostics.Mode.t -> ?source_root:string ->
   ?on_contracts:(Library_contracts.store -> unit) ->
   ?on_test:(name:string -> modname:string -> Typedtree.implementation -> unit) ->
   ?rewrite:(Parsetree.structure -> Parsetree.structure) ->

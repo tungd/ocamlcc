@@ -93,7 +93,7 @@ let compile_entry_unit ~cache_dir ~hasher ~toolchain_key ~work_dir ~qbe ~(target
       let+ entry = Build_cache.ensure ~hasher ~store ~key build_into in
       (Filename.concat entry.directory "ocamlcc_entry.s", entry.hit)
 
-let compile (request : Request.t) =
+let compile ?verification (request : Request.t) =
   let { Request.steps; parsed; work_dir; include_dirs; stdlib; nostdlib; nopervasives;
         include_main; publish_object; mode; debug_info; hasher;
         cache_dir; toolchain_key; qbe; target; verbose } =
@@ -125,6 +125,17 @@ let compile (request : Request.t) =
     Some (Export_summary.Loader.create ?archive ~exclude_units:local_units ())
   in
   let unit_store = Option.map (fun c -> Filename.concat c "occ-unit") cache_dir in
+  let request (step : Dep_graph.Step.t) =
+    let prefix = Filename.concat cmi_dir (String.uncapitalize_ascii step.modname) in
+    let has_mli = step.kind = `Ml && List.exists (fun (intf : Dep_graph.Step.t) ->
+      intf.modname = step.modname) interfaces in
+    { (Pipeline.Request.create ~filename:step.path ~modname:step.modname) with
+      include_dirs; output_prefix = Some prefix; nopervasives; nostdlib;
+      interface_cmi = (if has_mli then Some (prefix ^ ".cmi") else None);
+      emit_cmi = not has_mli;
+      mode; debug_info; target; stdlib_dir; summaries; emit_entry = false;
+      export_policy = (if publish_object then Seal else Collect) }
+  in
   let rec compile_steps available prefixes assemblies object_interface compiled hits = function
     | [] ->
         let+ assemblies, entry_hit =
@@ -143,26 +154,17 @@ let compile (request : Request.t) =
         let base = String.uncapitalize_ascii step.modname in
         let work_prefix = Filename.concat cmi_dir base in
         let is_impl = step.kind = `Ml in
-        let has_mli = is_impl && List.exists (fun (interface : Dep_graph.Step.t) ->
-          interface.modname = step.modname) interfaces in
+        let input = request step in
+        let has_mli = Option.is_some input.interface_cmi in
         let imports name =
           match Names.find_opt name prefixes with
           | Some prefix -> Result.to_option (Export_summary.Intermediate.read ~prefix)
           | None when List.mem name local_units -> None
           | None -> Stdlib_build.imports stdlib name
         in
-        let request prefix =
-          { (Pipeline.Request.create ~filename:step.path ~modname:step.modname) with
-            include_dirs; output_prefix = Some prefix; nopervasives; nostdlib;
-            mode; debug_info }
-        in
         let write ~cmi_target ~work_target =
           let prefix = Filename.concat cmi_target base in
-          let req =
-            { (request prefix) with target; stdlib_dir; summaries; imports;
-              emit_cmi = not has_mli; emit_entry = false;
-              export_policy = (if publish_object then Seal else Collect) }
-          in
+          let req = { input with output_prefix = Some prefix; imports } in
           let ssa = Filename.concat work_dir (base ^ ".ssa") in
           let* output = Pipeline.compile_prepared_to ~parsed ~kind:step.kind ~output:(File ssa) req in
           match output with
@@ -219,4 +221,7 @@ let compile (request : Request.t) =
           compile_steps available (Names.add step.modname work_prefix prefixes) (asm :: assemblies)
             object_interface compiled hits rest
   in
-  compile_steps Names.empty Names.empty [] None 0 0 steps
+  let* compiled = compile_steps Names.empty Names.empty [] None 0 0 steps in
+  let+ () = Proof_diagnostics.verify_units verification ~source_path:Fun.id
+      ~implementation:(Ppx.Prepared.implementation parsed) ~request steps in
+  compiled

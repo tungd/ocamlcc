@@ -76,3 +76,7 @@ val load_package :
   sources:string list ->
   unit ->
   (store, string) result
+
+val import : store -> Proof_check.t -> unit
+(** Supply the same capability evidence and resource signatures to explicit
+    proofs and automatic compiler diagnostics. *)
