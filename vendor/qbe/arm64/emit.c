@@ -170,6 +170,7 @@ static void
 emitf(char *s, Ins *i, E *e)
 {
 	Ref r;
+	Mem *m;
 	int k, c;
 	Con *pc;
 	uint64_t n;
@@ -259,6 +260,12 @@ emitf(char *s, Ins *i, E *e)
 				break;
 			case RSlot:
 				fprintf(e->f, "[x29, %"PRIu64"]", slot(r, e));
+				break;
+			case RMem:
+				m = &e->fn->mem[r.val];
+				assert(isreg(m->base) && req(m->index, R));
+				fprintf(e->f, "[%s, #%"PRId64"]",
+					rname(m->base.val, Kl), m->offset.bits.i);
 				break;
 			}
 			break;
@@ -631,6 +638,46 @@ condfits(Blk *b, Fn *fn, uint64_t *bounds)
 
 static int arm64_id0;
 
+/* Keep the same slots on every exit, including indirect tail calls.
+ * A pair has a signed seven-bit displacement in eight-byte units. */
+static void
+calleesaves(E *e, int restore)
+{
+	int regs[NCLR], n, s, j, k, *r;
+	uint64_t off;
+	Ins i;
+
+	n = 0;
+	for (r=arm64_rclob; *r>=0; r++)
+		if (e->fn->reg & BIT(*r))
+			regs[n++] = *r;
+	s = (e->frame - e->padding) / 4;
+	for (j=0; j<n; j++) {
+		k = regs[j] >= V0 ? Kd : Kl;
+		s -= 2;
+		if (j+1 < n && (regs[j+1] >= V0) == (k == Kd)) {
+			off = slot(SLOT(s-2), e);
+			if (off <= 504) {
+				assert(off % 8 == 0);
+				fprintf(e->f, "\t%s\t%s, ", restore ? "ldp" : "stp",
+					rname(regs[j+1], k));
+				fprintf(e->f, "%s, [x29, %"PRIu64"]\n", rname(regs[j], k), off);
+				s -= 2;
+				j++;
+				continue;
+			}
+		}
+		if (restore) {
+			i = (Ins){Oload, k, TMP(regs[j]), {SLOT(s)}};
+			fixarg(&i.arg[0], loadsz(&i), IP0, e);
+		} else {
+			i = (Ins){.op = k == Kd ? Ostored : Ostorel,
+				.arg = {TMP(regs[j]), SLOT(s)}};
+		}
+		emitins(&i, e);
+	}
+}
+
 void
 qbe_arm64_emit_reset(void)
 {
@@ -645,13 +692,13 @@ arm64_emitfn(Fn *fn, FILE *out)
 		CMP(X)
 	#undef X
 	};
-	int s, n, c, lbl, *r;
+	int n, c, lbl, near;
 	uint64_t o, *bounds;
 	char *l;
 	Blk *b, *t;
 	Con *callee;
 	Ref tail;
-	Ins *i;
+	Ins *i, *zero;
 	E *e;
 
 	e = &(E){.f = out, .fn = fn};
@@ -696,24 +743,23 @@ arm64_emitfn(Fn *fn, FILE *out)
 			e->frame & 0xFFFF, e->frame >> 16
 		);
 	fputs("\tmov\tx29, sp\n", e->f);
-	s = (e->frame - e->padding) / 4;
-	for (r=arm64_rclob; *r>=0; r++)
-		if (e->fn->reg & BIT(*r)) {
-			s -= 2;
-			i = &(Ins){.arg = {TMP(*r), SLOT(s)}};
-			i->op = *r >= V0 ? Ostored : Ostorel;
-			emitins(i, e);
-		}
+	calleesaves(e, 0);
 
 	for (lbl=0, b=e->fn->start; b; b=b->link) {
 		if (lbl || b->npred > 1)
 			fprintf(e->f, "%s%d:\n", T.asloc, arm64_id0+b->id);
 		tail = R;
+		zero = 0;
 		for (i=b->ins; i!=&b->ins[b->nins]; i++)
 			if (i->op == Otailcall) {
 				assert(b->jmp.type == Jtail && i+1 == &b->ins[b->nins]);
 				tail = i->arg[0];
-			} else
+			} else if (i->op == Oacmp && i+1 == &b->ins[b->nins]
+			&& (b->jmp.type == Jjfieq || b->jmp.type == Jjfine)
+			&& rtype(i->arg[0]) == RTmp && i->arg[0].val != SP
+			&& req(i->arg[1], CON_Z))
+				zero = i;
+			else
 				emitins(i, e);
 		lbl = 1;
 		switch (b->jmp.type) {
@@ -727,15 +773,7 @@ arm64_emitfn(Fn *fn, FILE *out)
 				fprintf(e->f, "\tmov\tx17, %s\n", rname(tail.val, Kl));
 			/* fall through */
 		case Jret0:
-			s = (e->frame - e->padding) / 4;
-			for (r=arm64_rclob; *r>=0; r++)
-				if (e->fn->reg & BIT(*r)) {
-					s -= 2;
-					i = &(Ins){Oload, 0, TMP(*r), {SLOT(s)}};
-					i->cls = *r >= V0 ? Kd : Kl;
-					fixarg(&i->arg[0], loadsz(i), IP0, e);
-					emitins(i, e);
-				}
+			calleesaves(e, 1);
 			if (e->fn->dynalloc)
 				fputs("\tmov sp, x29\n", e->f);
 			o = e->frame + 16;
@@ -801,12 +839,21 @@ arm64_emitfn(Fn *fn, FILE *out)
 				n = 0;
 			} else
 				n = 1;
-			if (condfits(b, fn, bounds))
-				fprintf(e->f, "\tb%s\t%s%d\n",
-					ctoa[c][n], T.asloc, arm64_id0+b->s2->id);
+			/* CBZ/CBNZ and conditional branches have the same reach. */
+			near = condfits(b, fn, bounds);
+			if (!near)
+				n = !n;
+			if (zero)
+				fprintf(e->f, "\t%s\t%s, ",
+					(c == Cine) != n ? "cbnz" : "cbz",
+					rname(zero->arg[0].val, zero->cls));
 			else
-				fprintf(e->f, "\tb%s\t1f\n\tb\t%s%d\n1:\n",
-					ctoa[c][!n], T.asloc, arm64_id0+b->s2->id);
+				fprintf(e->f, "\tb%s\t", ctoa[c][n]);
+			if (!near)
+				fputs("1f\n\tb\t", e->f);
+			fprintf(e->f, "%s%d\n", T.asloc, arm64_id0+b->s2->id);
+			if (!near)
+				fputs("1:\n", e->f);
 			goto Jmp;
 		}
 	}

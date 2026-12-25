@@ -232,6 +232,41 @@ selimm(Ins *i, Fn *fn)
 	}
 }
 
+/* A record field offset fits the unsigned, 12-bit scaled displacement.
+ * Keep the base live through the memory operation. Stack addresses still
+ * need fixarg() to account for the final frame layout. */
+static void
+seloffset(Ins *i, Fn *fn)
+{
+	Ins *add;
+	Ref *addr, base;
+	int64_t n;
+	int sz;
+
+	add = i - 1;
+	addr = &i->arg[isstore(i->op) ? 1 : 0];
+	if (add->op != Oadd || add->cls != Kl
+	|| !req(add->to, *addr) || rtype(*addr) != RTmp
+	|| addr->val < Tmp0 || fn->tmp[addr->val].nuse != 1)
+		return;
+	if (isconbits(fn, add->arg[1], &n))
+		base = add->arg[0];
+	else if (isconbits(fn, add->arg[0], &n))
+		base = add->arg[1];
+	else
+		return;
+	sz = isstore(i->op) ? storesz(i) : loadsz(i);
+	if (rtype(base) != RTmp || fn->tmp[base.val].slot != -1
+	|| n < 0 || n > 4095 * sz || n % sz)
+		return;
+	*addr = MEM(fn->nmem);
+	vgrow(&fn->mem, ++fn->nmem);
+	fn->mem[addr->val] = (Mem){
+		.base = base, .offset = {.type = CBits, .bits.i = n},
+	};
+	*add = (Ins){.op = Onop};
+}
+
 /* Fold adjacent, single-use address arithmetic into a 64-bit load.
  * The two address operands stay visible to the register allocator. */
 static void
@@ -387,6 +422,8 @@ arm64_isel(Fn *fn)
 			i--;
 			if (i->op == Oload && KWIDE(i->cls) && i-b->ins >= 2)
 				selindex(i, fn);
+			if (i != b->ins && (isload(i->op) || isstore(i->op)))
+				seloffset(i, fn);
 			sel(*i, fn);
 		}
 		idup(b, curi, &insb[NIns]-curi);

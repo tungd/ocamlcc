@@ -579,7 +579,7 @@ coldblock(Fn *fn, Blk *b)
 	char *name;
 	static char *const prefixes[] = {
 		"exn_err.", "exn_check.", "finalizers_check.", "finalizers_run.",
-		"rc_release_slow.",
+		"rc_release_slow.", "arc_shared.",
 	};
 	uint k;
 
