@@ -8,8 +8,8 @@ import subprocess
 
 
 PACKAGE_MODULES = {
-    "Ocpkg_types", "Ocpkg_format", "Pkg_archive", "Pkg_vendor", "Pkg_project",
-    "Tool_json", "Diagnostics", "Semantic_summary", "Summary_cache", "Semantic_index", "Semantic_review", "Project_query", "Contracts", "Proof_ir", "Proof_lower", "Capability_analysis", "Resource_analysis", "Proof_solver", "Verification",
+    "Ocpkg_types", "Ocpkg_format", "Pkg_bounds", "Pkg_archive", "Pkg_vendor", "Pkg_project",
+    "Diagnostics", "Semantic_summary", "Semantic_index", "Semantic_review", "Project_query", "Verification",
     "Http_fetch", "Pkg_progress",
     "Pkg_parallel", "Pkg_build_types", "Pkg_toolchain", "Pkg_compile", "Library_contracts", "Pkg_c_port", "Pkg_disk", "Pkg_prune", "Pkg_merlin", "Workspace",
 }
@@ -17,11 +17,16 @@ PACKAGE_MODULES = {
 TEST_ARGS = {
     "driver_test": ["$builddir/qbe/qbe", "$builddir/stdlib.sources"],
     "occ_ppx_test": ["$builddir/bin/occ", "$builddir/qbe/qbe", "$builddir/stdlib/libocamlstdlib.a", "$builddir/rt/libocamlrt.a"],
-    "occ_cache_mode_test": ["$builddir/bin/occ", "$builddir/qbe/qbe", "$builddir/stdlib.sources"],
+    "occ_cache_mode_test": ["$builddir/bin/occ", "$builddir/qbe/qbe"],
     "mutrec_closure_tail_test": ["$builddir/qbe/qbe"],
     "phi_split_test": ["$builddir/qbe/qbe"],
     "ocpkg_format_test": ["packages/snapshots/default.snap"],
     "library_contracts_test": ["$builddir/bin/occ", "$builddir/qbe/qbe", "$builddir/stdlib/libocamlstdlib.a.opt"],
+}
+
+# Release builds discover the archives next to occ. Debug builds use sources.
+TEST_DEPS = {
+    "occ_cache_mode_test": ["$builddir/stdlib.sources", "$builddir/stdlib/libocamlstdlib.a", "$builddir/rt/libocamlrt.a"],
 }
 
 EXAMPLES = (
@@ -300,13 +305,14 @@ def build_graph(library, binaries, tests, dependencies):
     for path in tests:
         stem = path.stem
         args = TEST_ARGS.get(stem, [])
+        deps = [*args, *TEST_DEPS.get(stem, [])]
         expected = path.with_suffix(".expected")
         target = f"test_host_{stem}"
         if expected.is_file():
-            edge(target, "host_golden_test", [runner], implicit=[*args, str(expected)],
+            edge(target, "host_golden_test", [runner], implicit=[*deps, str(expected)],
                  args=" ".join(args), expected=str(expected), test_name=stem)
         else:
-            edge(target, "host_test", [runner], implicit=args,
+            edge(target, "host_test", [runner], implicit=deps,
                  args=" ".join(args), test_name=stem)
         test_targets.append(target)
     edge("test_host", "phony", test_targets)
