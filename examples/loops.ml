@@ -123,3 +123,16 @@ let () =
     a.(i) <- 0
   done;
   print_endline ""
+
+external arc_live : unit -> int = "ocamlcc_arc_live"
+
+(* A loop body can return any type. Its result dies with the iteration. *)
+let[@warning "-10"] discard f n =
+  for i = 1 to n do f i done;
+  let i = ref 0 in
+  while !i < n do incr i; if !i land 1 = 0 then f !i else (try f 0 with _ -> f 1) done
+
+let () =
+  let before = arc_live () in
+  discard (fun i -> if i = 0 then raise Loop_limit else [i]) 100;
+  print_int (arc_live () - before); print_endline ""

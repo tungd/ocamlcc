@@ -12,10 +12,14 @@ let () =
   in
   let stopped = Fiber.Cancel.create () in
   Fiber.Cancel.cancel stopped;
+  rejected (fun () -> Webs_http3.with_listener ~address ~port:(-1) ignore);
+  rejected (fun () -> Webs_http3.with_listener ~address ~port:65536 ignore);
   let port, closed = Webs_http3.with_listener ~address ~port:0 (fun listener ->
     let port = Webs_http3.port listener in
     assert (port > 0);
     let cert = Webs_http3.certificate listener in
+    rejected (fun () -> Webs_http3.serve listener ~stop:stopped ~max_body_bytes:(-1)
+      (fun ~cancel:_ _ -> Response.empty 204));
     assert (String.starts_with ~prefix:"-----BEGIN CERTIFICATE-----" cert);
     assert (not (Webs_http3.use_tls listener ~cert_file:"nonexistent.pem" ~key_file:"nonexistent.key"));
     assert (Webs_http3.certificate listener = cert);

@@ -3,6 +3,16 @@ external arc_collect : unit -> int = "ocamlcc_arc_collect"
 
 type fpair = { x : float; mutable y : float }
 
+let[@inline never] order a b = compare a b
+
+let () =
+  assert (order min_int max_int = -1 && order max_int min_int = 1);
+  assert (order min_int min_int = 0 && order 0 (-1) = 1);
+  assert (order None (Some 3) < 0 && order (Some 3) None > 0);
+  assert (order (Some "left") (Some "right") < 0 && order nan nan = 0);
+  assert (try ignore (order (fun x -> x + 1) (fun x -> x + 2)); false
+          with Invalid_argument _ -> true)
+
 let test_floats () =
   let a = 1.5 +. 2.25 in
   let b = (a *. 2.0) -. (3.0 /. 2.0) in

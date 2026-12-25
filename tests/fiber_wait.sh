@@ -9,6 +9,7 @@ cat > "$work/fixture.ml" <<'ML'
 module F = Stdlib.Fiber
 
 external monotonic_ns : unit -> int = "ocamlcc_monotonic_ns"
+external delay_us : int -> unit = "caml_ml_thread_delay_us"
 
 let with_pipe f =
   let reader, writer = F.pipe () in
@@ -44,6 +45,25 @@ let test_step_ready () =
   let nested = F.spawn (fun () ->
     match F.step_ready () with exception Invalid_argument _ -> true | _ -> false) in
   assert (F.step_ready () && F.await nested)
+
+let test_expired_timers () =
+  (* Park in increasing deadline order, then let all three expire without
+     polling. A single poll must enqueue them by deadline. *)
+  let order = Buffer.create 3 in
+  let park ms id =
+    let task = F.spawn (fun () -> F.sleep_ms ms; Buffer.add_char order id) in
+    assert (F.step_ready ());
+    task
+  in
+  let first = park 1 '1' in
+  let second = park 2 '2' in
+  let third = park 3 '3' in
+  delay_us 5000;
+  F.await third;
+  F.await second;
+  F.await first;
+  if Buffer.contents order <> "123" then
+    failwith ("expired timer order " ^ Buffer.contents order)
 
 let test_main_sleep ~already_registered =
   with_pipe (fun reader _ ->
@@ -104,6 +124,7 @@ let test_conditions () =
 
 let () =
   test_step_ready ();
+  test_expired_timers ();
   test_main_sleep ~already_registered:false;
   test_main_sleep ~already_registered:true;
   test_conditions ();

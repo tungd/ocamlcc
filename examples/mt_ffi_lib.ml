@@ -81,3 +81,30 @@ let atomic_iter seed =
   let old = atomic_exchange slot next in
   ignore (atomic_cas slot next seen);
   (!seen = 11 || !seen = 12) && (!old = 11 || !old = 12)
+
+type shared = { mutable items : int list; mutable weight : float; label : string }
+
+let shared = { items = [0; 0]; weight = 1.; label = "x" }
+let table = Array.make 4 [0; 0]
+let later = Atomic.make (lazy [0; 0])
+
+(* C threads read and write the same mutable locations without a lock. *)
+let mutable_iter seed =
+  let pair = [seed; seed] in
+  let whole = function [a; b] -> a = b | _ -> false in
+  shared.items <- pair;
+  shared.weight <- float_of_int seed;
+  table.(seed land 3) <- pair;
+  Array.fill table 0 4 pair;
+  let same = compare shared.items shared.items in
+  let hash = Hashtbl.hash shared in
+  let copy = Array.sub table 0 4 in
+  Array.blit copy 0 table 0 4;
+  let twin : shared = Obj.obj (Obj.dup (Obj.repr shared)) in
+  Atomic.set later (lazy pair);
+  let forced = match Lazy.force (Atomic.get later) with
+    | value -> whole value
+    | exception Lazy.Undefined -> true in
+  forced && whole shared.items && whole twin.items && Array.for_all whole copy
+  && Array.for_all whole table && same >= -1 && hash >= 0
+  && shared.weight >= 0. && String.length shared.label = 1

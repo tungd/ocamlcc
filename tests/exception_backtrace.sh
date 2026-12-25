@@ -103,3 +103,42 @@ cat actual
 test "$status" = 2
 grep -q '^Raised at Origin.raise_here' actual
 grep -q '^Called from Plain' actual
+
+# An uncaught exception still runs at_exit and flushes buffered channels, in
+# stock order, whether or not Printexc is linked. The trace survives a hook
+# that raises and handles its own exception.
+for link in plain printexc; do
+  cat > flush.ml <<'ML'
+let () =
+  at_exit (fun () ->
+    (try ignore (Origin.raise_here 0) with Origin.Stop -> ());
+    print_string "hook ");
+  print_string "buffered ";
+  ignore (Origin.raise_here 0)
+ML
+  if [ "$link" = printexc ]; then
+    echo 'let _ = Printexc.to_string' >> flush.ml
+  fi
+  "$occ" build --debug --stdlib-dir "$stdlib" origin.ml flush.ml -o flush
+  status=0
+  OCAMLRUNPARAM=b ./flush >actual 2>&1 || status=$?
+  cat actual
+  test "$status" = 2
+  test "$(head -n 1 actual)" = "buffered hook Fatal error: exception Origin.Stop"
+  grep -q '^Raised at Origin.raise_here' actual
+  grep -Eq '^Called from .*"flush.ml", line 6' actual
+  test "$(grep -c '^Raised at' actual)" = 1
+done
+
+# An exception from the hook does not hide the original one.
+cat > hook.ml <<'ML'
+let () =
+  at_exit (fun () -> failwith "from hook");
+  ignore (Origin.raise_here 0)
+ML
+"$occ" build --stdlib-dir "$stdlib" origin.ml hook.ml -o hook
+status=0
+./hook >actual 2>&1 || status=$?
+cat actual
+test "$status" = 2
+grep -q 'Fatal error: exception Origin.Stop' actual
