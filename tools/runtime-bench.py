@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Build and compare pinned upstream workloads with the two native compilers."""
+"""Compare pinned workloads with stock OCaml, OCamlCC and an optional prior build."""
 import argparse
 import csv
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 import platform
-import resource
+import shutil
+import signal
 import statistics
 import subprocess
 import tarfile
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -28,7 +31,7 @@ def preflight():
     deadline = time.monotonic() + 1800
     while True:
         check = subprocess.run(["pgrep", "-x",
-            "llmopt|bench-occ|bench-stock"],
+            "llmopt|bench-occ|bench-stock|bench-baseline"],
             stdout=subprocess.DEVNULL, timeout=5)
         if check.returncode == 1:
             return
@@ -344,9 +347,47 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def cpu():
-    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-    return usage.ru_utime + usage.ru_stime
+def measure(exe, args, cwd, timeout=180):
+    # wait4 reports this child's peak RSS. RUSAGE_CHILDREN would include
+    # the compiler and every earlier execution in this process.
+    def expired(signum, frame):
+        raise subprocess.TimeoutExpired([exe, *args], timeout)
+
+    with tempfile.TemporaryFile() as output:
+        start = time.perf_counter()
+        with subprocess.Popen([exe, *args], cwd=cwd, stdout=output) as p:
+            previous = signal.signal(signal.SIGALRM, expired)
+            signal.alarm(timeout)
+            try:
+                _, status, usage = os.wait4(p.pid, 0)
+                p.returncode = os.waitstatus_to_exitcode(status)
+            except BaseException:
+                p.kill()
+                raise
+            finally:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, previous)
+        wall = time.perf_counter() - start
+        if p.returncode:
+            raise subprocess.CalledProcessError(p.returncode, p.args)
+        output.seek(0)
+        return output.read(), dict(wall=wall, cpu=usage.ru_utime + usage.ru_stime,
+                                   peak_rss_bytes=usage.ru_maxrss * (1 if platform.system() == "Darwin" else 1024),
+                                   loadavg_1m=os.getloadavg()[0])
+
+
+def run_order(i, three_way):
+    if not three_way:
+        return ("stock", "occ") if i % 2 == 0 else ("occ", "stock")
+    orders = list(itertools.permutations(("stock", "baseline", "occ")))
+    # Rotate the first binary every round and cover all orders in six rounds.
+    return (orders[::2] + orders[1::2])[(i - 1) % 6]
+
+
+def check_baseline(record, previous):
+    for key in ("project", "revision", "args", "source_sha256"):
+        if record[key] != previous[key]:
+            raise ValueError(f"baseline {key} differs for {record['project']}")
 
 
 def unpack_case(name):
@@ -357,7 +398,7 @@ def unpack_case(name):
     return res
 
 
-def compare(name, pairs):
+def compare(name, pairs, baseline=None):
     rev, sources, args, data_files = unpack_case(name)
     out = BUILD / name / str(time.time_ns())
     out.mkdir(parents=True)
@@ -371,7 +412,20 @@ def compare(name, pairs):
                   ocaml=run("ocamlopt", "-version").decode().strip(),
                   compiler=run("git", "rev-parse", "HEAD").decode().strip(),
                   occ_sha256=sha(OCC.read_bytes()), commands=commands, args=args,
-                  source_sha256={k: sha(v) for k, v in sources.items()}, runs=[])
+                  source_sha256={k: sha(v) for k, v in sources.items()},
+                  data_sha256={k: sha(v) for k, v in data_files.items()}, runs=[])
+    binaries = ["stock", "occ"]
+    if baseline:
+        previous = json.loads((baseline / "results.json").read_text())
+        check_baseline(record, previous)
+        if "data_sha256" in previous and previous["data_sha256"] != record["data_sha256"]:
+            raise ValueError(f"baseline data differs for {name}")
+        for fname, data in data_files.items():
+            if data != (baseline / fname).read_bytes():
+                raise ValueError(f"baseline input differs: {fname}")
+        record["baseline"] = {k: previous[k] for k in ("compiler", "occ_sha256", "output_sha256")}
+        shutil.copy2(baseline / "bench-occ", out / "bench-baseline")
+        binaries.append("baseline")
     for key, cmd in commands.items():
         work = out / key
         work.mkdir()
@@ -382,21 +436,23 @@ def compare(name, pairs):
         run(*cmd, cwd=work)
         if sha(OCC.read_bytes()) != record["occ_sha256"]:
             raise RuntimeError("compiler changed during the build")
+    record["binary_sha256"] = {k: sha((out / ("bench-" + k)).read_bytes()) for k in binaries}
+    if baseline and "binary_sha256" in previous:
+        if previous["binary_sha256"]["occ"] != record["binary_sha256"]["baseline"]:
+            raise ValueError("baseline binary changed")
     expected = None
     for i in range(pairs + 1):
         pair = {}
-        for key in (list(commands) if i % 2 == 0 else reversed(commands)):
+        for key in run_order(i, baseline is not None):
             preflight()
-            before = cpu()
-            start = time.perf_counter()
-            data = run("./bench-" + key, *args, cwd=out)
-            pair[key] = dict(wall=time.perf_counter() - start, cpu=cpu() - before,
-                             loadavg_1m=os.getloadavg()[0])
+            data, pair[key] = measure("./bench-" + key, args, out)
             if not data:
                 raise ValueError("benchmark produced no checkable output")
             if expected is None:
                 expected = data
                 record["output_sha256"] = sha(data)
+                if baseline and record["output_sha256"] != previous["output_sha256"]:
+                    raise ValueError("output differs from original baseline run")
                 (out / "output").write_bytes(data)
             if data != expected:
                 (out / "mismatch").write_bytes(data)
@@ -414,6 +470,9 @@ def report(record):
     for metric in ("wall", "cpu"):
         stock, occ = (statistics.median(p[k][metric] for p in record["runs"]) for k in ("stock", "occ"))
         print(f"{metric} median stock {stock:.6f} s, occ {occ:.6f} s, {100*(occ/stock-1):+.2f}%")
+        if "baseline" in record:
+            baseline = statistics.median(p["baseline"][metric] for p in record["runs"])
+            print(f"{metric} median baseline {baseline:.6f} s, occ change {100*(occ/baseline-1):+.2f}%")
 
 
 def write_samples(records, csv_out=None):
@@ -421,14 +480,19 @@ def write_samples(records, csv_out=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(["project", "pair", "first", "stock_wall_s", "occ_wall_s",
-                         "stock_cpu_s", "occ_cpu_s", "stock_load1", "occ_load1", "stdout_sha256"])
+        compilers = ["stock", "occ"]
+        if "baseline" in records[0]:
+            compilers.append("baseline")
+        columns = [(k, metric, unit) for metric, unit in (
+            ("wall", "wall_s"), ("cpu", "cpu_s"), ("loadavg_1m", "load1"), ("peak_rss_bytes", "peak_rss_bytes")
+        ) for k in compilers]
+        writer.writerow(["project", "pair", "first", *[f"{k}_{unit}" for k, _, unit in columns],
+                         "order", "stdout_sha256"])
         for record in records:
             for i, pair in enumerate([record["warmup"], *record["runs"]]):
-                times = [f"{pair[k][metric]:.9f}" for metric in ("wall", "cpu")
-                         for k in ("stock", "occ")]
-                loads = [f"{pair[k]['loadavg_1m']:.2f}" for k in ("stock", "occ")]
-                writer.writerow([record["project"], i, next(iter(pair)), *times, *loads, record["output_sha256"]])
+                values = [pair[k][metric] for k, metric, _ in columns]
+                writer.writerow([record["project"], i, next(iter(pair)), *values,
+                                 " ".join(pair), record["output_sha256"]])
     print(path)
 
 
@@ -438,6 +502,8 @@ if __name__ == "__main__":
     parser.add_argument("--group", choices=["core", "broad", "all"], default="all")
     parser.add_argument("--pairs", type=int, default=7)
     parser.add_argument("--csv-out", type=Path)
+    parser.add_argument("--baseline", type=Path, action="append", default=[], metavar="DIR",
+                        help="also execute bench-occ from a trusted earlier run (one DIR per project)")
     options = parser.parse_args()
     if options.pairs < 1:
         parser.error("expected at least one measured pair")
@@ -452,12 +518,25 @@ if __name__ == "__main__":
         if "all" in options.project:
             parser.error("'all' cannot be combined with individual project names")
         selected = options.project
+    baselines = {}
+    baseline_compiler = None
+    for path in options.baseline:
+        previous = json.loads((path / "results.json").read_text())
+        name = previous["project"]
+        if name in baselines or name not in selected:
+            parser.error(f"duplicate or unselected baseline project: {name}")
+        if baselines and baseline_compiler != previous["occ_sha256"]:
+            parser.error("baseline projects use different compiler binaries")
+        baseline_compiler = previous["occ_sha256"]
+        baselines[name] = path
+    if baselines and set(baselines) != set(selected):
+        parser.error("supply one --baseline directory per selected project")
     BUILD.mkdir(exist_ok=True, parents=True)
     with (BUILD / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         records = []
         for name in selected:
-            record = compare(name, options.pairs)
+            record = compare(name, options.pairs, baselines.get(name))
             if records and record["occ_sha256"] != records[0]["occ_sha256"]:
                 raise RuntimeError("compiler changed between projects")
             report(record)
