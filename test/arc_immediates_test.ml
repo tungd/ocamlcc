@@ -70,7 +70,7 @@ let lambda_il code =
   match Anf.of_lambda ~use_builtins:false program with
   | Error message -> failwith message
   | Ok anf ->
-      let anf, effects, _ = Arc_pass.run_with_effects anf in
+      let anf, effects, _, _ = Arc_pass.run_with_effects anf in
       Codegen.compile_program anf |> Qbe_il.to_string, effects
 
 let typed_edges () =

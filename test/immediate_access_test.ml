@@ -1,4 +1,4 @@
-let check ?(owner_releases = Some 1) ~retains name source =
+let check ?(owner_releases = Some 1) ?(transfers = 0) ~retains name source =
   let il =
     match
       Pipeline.compile_source
@@ -23,9 +23,14 @@ let check ?(owner_releases = Some 1) ~retains name source =
   in
   if actual <> retains then
     failwith (Printf.sprintf "%s: expected %d retains, got %d" name retains actual);
-  if retains = 0 then
+  let taken = count_calls "arc_take_fields" in
+  if taken <> transfers then
+    failwith (Printf.sprintf "%s: expected %d field transfers, got %d" name transfers taken);
+  if retains = 0 && transfers = 0 then
     Option.iter (fun expected ->
-      let actual = count_calls "arc_release_val" + count_calls "arc_release" in
+      (* A loan holds a reference only while other threads exist. *)
+      let loans = count_fragment "call extern $arc_release_val(l %loan_ref." in
+      let actual = count_calls "arc_release_val" + count_calls "arc_release" - loans in
       if actual <> expected then
         failwith (Printf.sprintf "%s: expected only the owner's releases, got %d" name actual))
       owner_releases
@@ -47,11 +52,11 @@ let () =
     {|type t = { mutable v : string }
       external length : string -> int = "%string_length"
       let f r = length r.v|};
-  check ~retains:1 "field_passed_to_c"
+  check ~transfers:1 ~retains:0 "field_passed_to_c"
     {|type t = { v : string }
       external use : string -> int = "foreign_use"
       let f r = use r.v|};
-  check ~retains:1 "field_live_across_callback"
+  check ~transfers:1 ~retains:0 "field_live_across_callback"
     {|type t = { v : string }
       external length : string -> int = "%string_length"
       let f r callback = let value = r.v in callback (); length value|};
@@ -82,7 +87,7 @@ let () =
         let previous = get data i in
         set data i (previous + 1);
         previous|};
-  check ~retains:1 "array_store_transfers_field"
+  check ~transfers:1 ~retains:0 "array_store_transfers_field"
     {|type t = { data : int array }
       external set : 'a array -> int -> 'a -> unit = "%array_unsafe_set"
       let f r destination = set destination 0 r.data|};
@@ -90,7 +95,7 @@ let () =
     {|type t = { mutable data : int array }
       external set : 'a array -> int -> 'a -> unit = "%array_unsafe_set"
       let f r i v = set r.data i v|};
-  check ~retains:1 "pointer_field"
+  check ~transfers:1 ~retains:0 "pointer_field"
     {|type t = { v : string }
       let f r = r.v|};
   check ~retains:1 "pointer_array"

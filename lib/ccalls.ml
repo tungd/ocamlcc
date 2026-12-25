@@ -44,7 +44,7 @@ let table =
     ["ocamlcc_opaque_identity"; "ocamlcc_print_int_val"; "ocamlcc_print_char_val";
      "ocamlcc_print_float_val"; "ocamlcc_print_string_val"; "ocamlcc_print_endline_val";
      "ocamlcc_prerr_string_val"; "ocamlcc_exit_val"; "ocamlcc_fd_close"; "ocamlcc_weak_length";
-     "ocamlcc_fiber_create"; "ocamlcc_fiber_sched_get"; "caml_continuation_use_noexc";
+     "ocamlcc_fiber_create"; "ocamlcc_fiber_sched_get"; "ocamlcc_dls_get"; "caml_continuation_use_noexc";
      "caml_fresh_oo_id"; "caml_set_oo_id"; "caml_alloc_dummy"; "caml_alloc_dummy_float";
      "caml_alloc_dummy_lazy"; "caml_int32_to_float"; "caml_int32_of_float";
      "caml_int32_bits_of_float"; "caml_int32_float_of_bits"; "caml_int64_to_float";
@@ -111,11 +111,11 @@ let table =
 
   add ~immediate:true 0 ["ocamlcc_finalizers_due"];
   add ~immediate:true 1
-    ["caml_sys_convert_signal_number"; "caml_sys_rev_convert_signal_number";
-     "ocamlcc_fiber_is_done"; "ocamlcc_fiber_is_main"; "ocamlcc_fiber_sched_set";
+    ["ocamlcc_arc_is_shared"; "caml_sys_convert_signal_number"; "caml_sys_rev_convert_signal_number";
+     "ocamlcc_fiber_is_done"; "ocamlcc_fiber_is_main"; "ocamlcc_fiber_sched_set"; "ocamlcc_dls_set";
      "ocamlcc_monotonic_ns"; "ocamlcc_set_at_exit_fn"; "ocamlcc_caml_install_lookup";
      "ocamlcc_lexing_install_engine"; "ocamlcc_raw_fd_isatty"; "ocamlcc_stdio_flush";
-     "ocamlcc_ptr_id"; "ocamlcc_marshal_kind"; "caml_obj_tag"; "ocamlcc_sys_is_win32";
+     "ocamlcc_ptr_id"; "ocamlcc_has_threads"; "ocamlcc_marshal_kind"; "caml_obj_tag"; "ocamlcc_sys_is_win32";
      "caml_get_minor_free"; "caml_final_release"; "caml_zstd_initialize"];
   add ~immediate:true 2
     ["ocamlcc_bulk_equal_bytes"; "ocamlcc_bulk_compare_bytes";

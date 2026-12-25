@@ -128,6 +128,7 @@ type emit_ctx = {
   imported_slots : (string * int, string * int) Hashtbl.t;
   extern_decls : (string, int) Hashtbl.t;
   global_mods : string Ident.Map.t;
+  loans : Ident.Set.t;
   imported_fns : (string * int) Ident.Map.t;
   max_fields : int ref;
   extra_decls : Buffer.t;
@@ -304,7 +305,7 @@ let computation ctx : Anf.cexpr -> string =
         (atom a) cmp (atom b) (atom a) (atom b)
   | Field (slot, kind, owner) ->
       let load = match kind with
-        | Anf.Immediate_field -> "ocamlcc_embedded_field"
+        | Anf.Immediate_field | Loaned_field -> "ocamlcc_embedded_field"
         | _ -> "ocamlcc_embedded_field_owned"
       in
       Printf.sprintf "%s(%s, %d)" load (atom owner) slot
@@ -486,6 +487,10 @@ let rec emit_body out ctx handlers indent destination code =
             (name id) thunk arity n_cap cap_args);
       line "(void)%s;\n" (name id);
       rest next
+  | Let (id, (Field (_, Loaned_field, _) as ce), next) ->
+      (* This profile has one thread, so a loan never holds a reference. *)
+      bind id (computation ctx ce);
+      emit_body out { ctx with loans = Ident.Set.add id ctx.loans } handlers indent destination next
   | Let (id, rhs, next) | MutLet (id, rhs, next) ->
       bind id (computation ctx rhs);
       rest next
@@ -598,6 +603,7 @@ let rec emit_body out ctx handlers indent destination code =
             unsupported "static raise arity mismatch";
           assign_parameters "sr_" params args;
           line "goto %s;\n" sc_lbl)
+  | Release (id, next) when Ident.Set.mem id ctx.loans -> rest next
   | (Retain (id, next) | Release (id, next)) as operation ->
       if not (static_binding ctx id) then begin
         let verb = match operation with Retain _ -> "retain" | _ -> "release" in
@@ -784,6 +790,7 @@ let emit ?(cmis = []) ~modname ~exported (program : Anf.program) =
         imported_slots;
         extern_decls;
         global_mods = Ident.Map.empty;
+        loans = Ident.Set.empty;
         imported_fns = Ident.Map.empty;
         max_fields;
         extra_decls;

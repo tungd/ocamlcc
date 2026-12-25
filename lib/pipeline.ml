@@ -36,6 +36,14 @@ let render : type ssa. ssa sink -> ?dbgfile:string -> Request.export_policy ->
               raise exn);
         (), exports
 
+let validate_arc ~borrowed_params (request : Request.t) anf =
+  if Sys.getenv_opt "OCC_VALIDATE_ARC" <> Some "1" then Ok ()
+  else match Arc_check.check ~borrowed_params anf with
+    | [] -> Ok ()
+    | violations ->
+        let lines = List.map Arc_check.Violation.to_string violations in
+        Error (String.concat "\n  " ((request.filename ^ ": invalid ARC output") :: lines))
+
 let lower_source ?ast ?input ?resolve_imports ?(int_bits = 63) (request : Request.t) source =
   let open Sys_util.Result_syntax in
   let { Request.filename; modname; include_dirs; hidden_include_dirs; stdlib_dir; output_prefix;
@@ -46,7 +54,8 @@ let lower_source ?ast ?input ?resolve_imports ?(int_bits = 63) (request : Reques
   let resolve_imports = Option.value ~default:(Option.is_some summaries) resolve_imports in
   let optimize = Build_mode.optimize mode in
   let* implementation =
-    Frontend.compile_unit ?ast ~include_dirs ~hidden_include_dirs ?output_prefix ~emit_cmi ~nopervasives
+    Frontend.compile_unit ?ast ~include_dirs ~hidden_include_dirs ?output_prefix
+      ?interface_cmi:request.interface_cmi ~emit_cmi ~nopervasives
       ~nostdlib ~no_alias_deps ~nolabels ~open_modules
       ~resolve_imports ?source_file:input ~filename ~modname source
     |> Result.map_error (fun { Frontend.msg } -> msg)
@@ -99,7 +108,8 @@ let compile_source_with_input ?ast ?input sink (request : Request.t) source =
     in
     interface, anf, exported, inline_leaf, (fun id -> Ident.Map.find_opt id unicode_validations)
   in
-  let anf, effects, borrowed = Arc_pass.run_with_effects ~exported anf in
+  let anf, effects, borrowed, borrowed_params = Arc_pass.run_with_effects ~exported anf in
+  let* () = validate_arc ~borrowed_params request anf in
   Compile_profile.mark modname "arc";
   let il, exports =
     Codegen.compile_with_exports ~target ~emit_entry
@@ -139,7 +149,8 @@ let compile_embedded_file ?ast (request : Request.t) =
     lower_source ?ast ~resolve_imports:true ~int_bits:31 request source
   in
   let anf = if Build_mode.optimize request.mode then Anf_sccp.run ~int_bits:31 anf else anf in
-  let anf, _, _ = Arc_pass.run_with_effects ~exported anf in
+  let anf, _, _, borrowed_params = Arc_pass.run_with_effects ~exported ~borrow_paths:false anf in
+  let* () = validate_arc ~borrowed_params request anf in
   Embedded_c.emit ~cmis ~modname:request.modname ~exported anf
 
 let compile_interface_file ?ast ?input (request : Request.t) =

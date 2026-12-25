@@ -1,5 +1,7 @@
 let source = {|
   external observe : 'a -> unit = "probe_observe"
+  external compare : 'a -> 'a -> int = "caml_compare"
+  let order a b = compare a b
   let duplicate v = v, v
   let discard v = observe v
 |}
@@ -18,9 +20,9 @@ let () =
     with Not_found -> failwith ("missing in generated QBE: " ^ fragment)
   in
   List.iter require
-    ["call extern $arc_mutator_enter("; "atincw "; "atdecw ";
+    ["call extern $arc_mutator_enter("; "call extern $arc_alloc_pair("; "atincw "; "atdecw ";
      "call extern $ocamlcc_release_dead("; "call extern $arc_release(";
-     " =l and "; " =l cultl "]
+     " =l and "; " =l cultl "; "call extern $caml_compare("; "%isint."; "%cdiff."]
 
 let () =
   let il =
@@ -29,8 +31,23 @@ let () =
         nopervasives = true; nostdlib = true } {|
       external get : 'a array -> int -> 'a = "%array_safe_get"
       external set : 'a array -> int -> 'a -> unit = "%array_safe_set"
+      external observe : 'a -> unit = "probe_observe"
+      external choose : string -> bool = "probe_choose"
       type t = { mutable count : int; mutable item : string option }
-      let int_store r count = r.count <- count
+      type immutable = { key : string; count : int }
+      let inspect r =
+        let key = r.key in observe r; observe key; observe r
+      let rebuild r flag =
+        let key = r.key in
+        observe r;
+        if flag then r else { key; count = 0 }
+      let snapshot r =
+        let item = r.item in observe r; observe item; observe r
+      type tree = Leaf | Node of tree * string * tree
+      let rec select = function
+        | Leaf -> Leaf
+        | Node (left, key, right) -> if choose key then select left else select right
+      let int_store (r : t) count = r.count <- count
       let no_item r = r.item <- None
       let item r = r.item
       let get_pointer (a : string option array) i = get a i
@@ -57,6 +74,17 @@ let () =
   check "int_store" "%oldf" false;
   check "int_store" "storel " true;
   check "no_item" "%oldf" true;
+  check "inspect" "atincw " false;
+  check "snapshot" "atincw " true;
+  check "rebuild" "atincw " true;
+  let find text pos = Str.search_forward (Str.regexp_string text) il pos in
+  let rebuild = find "function l $ocamlcc_Arc_fields.rebuild(" 0 in
+  if find "atincw " rebuild < find "call extern $probe_observe(" rebuild then
+    failwith "retain the projected key only in the branch that takes ownership";
+  let select = find "function l $ocamlcc_Arc_fields.select(" 0 in
+  let first_retain = find "atincw " select in
+  if first_retain < find "call extern $probe_choose(" select || first_retain > find "\n}" select then
+    failwith "retain only the selected child before releasing the tree";
   List.iter (fun name -> check name "arc_release_val" false)
     ["int_store"; "no_item"];
   List.iter (fun name -> check name "call extern $arc_release_val(" true)
@@ -220,9 +248,41 @@ let () =
   let find text start = Str.search_forward (Str.regexp_string text) ssa start in
   let start = find "function l $ocamlcc_Capture_fields.capture(" 0 in
   let finish = find "\n}" start in
-  let allocate start = find "call extern $arc_alloc(" start in
+  let allocate start = find "call extern $arc_alloc" start in
   let closure = allocate start in
   if closure >= finish then failwith "expected one closure allocation";
   match allocate (closure + 1) with
   | pos when pos < finish -> failwith "closure captures a wrapper around its only field"
   | _ | exception Not_found -> ()
+
+let () =
+  let source = {|
+    external consume : 'a -> 'b -> unit = "probe_consume"
+    let unpack (a, b) = consume a b
+    let swap (a, b) = b, a
+    let rotate (a, b, c, d, _) = d, a, b, c
+    type pair = { mutable left : string; right : string }
+    let snapshot p = consume p.left p.right
+    let second (_, b) = b
+    let first (a, _) = a
+    let keep p = let a, b = p in consume a b; p
+  |} in
+  let il =
+    match Pipeline.compile_source
+      { (Pipeline.Request.create ~filename:"arc_take.ml" ~modname:"Arc_take") with
+        nopervasives = true; nostdlib = true } source with
+    | Ok { Pipeline.Output.ssa = il; _ } -> il
+    | Error error -> failwith error
+  in
+  let find sub = Str.search_forward (Str.regexp_string sub) il in
+  let check name expected =
+    let start = find ("function l $ocamlcc_Arc_take." ^ name ^ "(") 0 in
+    let stop = find "\n}" start in
+    let has text =
+      match find text start with n -> n < stop | exception Not_found -> false
+    in
+    if has "call extern $arc_take_fields(" <> expected || (expected && has "atincw ") then
+      failwith ("wrong pair ownership transfer for " ^ name)
+  in
+  List.iter (fun name -> check name true) ["swap"; "unpack"; "rotate"; "first"];
+  List.iter (fun name -> check name false) ["snapshot"; "second"; "keep"]

@@ -112,6 +112,14 @@ let () =
   |} in
   if not (contains ~needle:"for (;;)" ops_out.source) then
     failwith "expected for (;;) self-tail loop in generated C";
+  let walk = expect_success {|
+    type tree = Leaf | Node of tree * int * tree
+    let rec seek choose = function
+      | Leaf -> 0
+      | Node (l, k, r) -> if choose k then seek choose l else seek choose r
+  |} in
+  if not (contains ~needle:"for (;;)" walk.source) then
+    failwith "expected embedded tree traversal to remain a tail loop";
   (* Non-tail recursion must be rejected *)
   expect_error {|
     external ( + ) : int -> int -> int = "%addint"

@@ -431,19 +431,21 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
           mark_heap b arr)
   | Field (i, kind, arg) ->
       let obj = compile_atom hooks b arg in
-      let dst = load_field b obj i in
-      if kind <> Anf.Immediate_field then emit_arc_if_heap b `Retain dst;
-      dst
+      (match kind with
+       | Anf.Immediate_field -> load_field b obj i
+       | Immutable_field ->
+           let dst = load_field b obj i in
+           emit_arc_if_heap b `Retain dst;
+           dst
+       | Mutable_field -> load_mutable b (ptr_offset b obj (8 * i) "fldp")
+       | Loaned_field -> failwith "codegen: a loan must be bound by Let")
   | SetField (i, repr, arg, rhs) ->
       let obj = compile_atom hooks b arg in
       let v = compile_atom hooks b rhs in
       let addr = ptr_offset b obj (8 * i) "fldp" in
       (match repr with
       | Lambda.Immediate -> emit b (Store (Storel, v, addr))
-      | Pointer ->
-          let old_v = emit_load b "oldf" Loadl Long addr in
-          emit b (Store (Storel, v, addr));
-          emit_arc_if_heap b `Release old_v);
+      | Pointer -> store_mutable b addr v);
       unit_const
   | FloatField (i, arg) ->
       let obj = compile_atom hooks b arg in
@@ -539,9 +541,8 @@ let compile_cexpr ?on_oob hooks b ~tail (ce : Anf.cexpr) : t =
           let ui = compile_untagged hooks b idx in
           let do_read () =
             let eaddr = array_address b av ui in
-            let dst = emit_load b "avel" Loadl Long eaddr in
-            if kind = Addr_array then emit_arc_if_heap b `Retain dst;
-            dst
+            if kind = Addr_array then load_mutable b eaddr
+            else emit_load b "avel" Loadl Long eaddr
           in
           array_access ~safe av (fun () -> ui) do_read)
   | ArraySet (safe, kind, arr, idx, v) -> (
@@ -808,6 +809,27 @@ let emit_cases b ~prefix ~exhaustive ~fallback ~branch ~emit_arm =
 let trace_caller b id =
   Option.iter (call_value b "ocamlcc_trace_caller") (trace_site b ~is_raise:false id)
 
+(* Consecutive immutable loads may consume their owner in one operation.
+   Require exactly one load of each index in a prefix, in either direction.
+   No user code, cleanup, or suspension can separate the loads and drop. *)
+let take_fields owner first_id first body =
+  let step = if first = 0 then 1 else -1 in
+  let rec gather index fields = function
+    | Anf.Let (id, Field (i, Immutable_field, Var base), rest)
+      when i = index && i >= 0 && Ident.same owner base ->
+        gather (index + step) ((id, i) :: fields) rest
+    | Release (base, rest) when Ident.same owner base ->
+        finish index fields None rest
+    | DropReuse (base, tok, rest) when Ident.same owner base ->
+        finish index fields (Some tok) rest
+    | _ -> None
+  and finish index fields token rest =
+    if first = 0 || index = -1 then
+      Some (List.rev fields, token, rest)
+    else None
+  in
+  gather (first + step) [first_id, first] body
+
 let rec compile_aexpr hooks b (tail : bool) (e : Anf.aexpr) : t =
   match e with
   | Halt a -> compile_atom hooks b a
@@ -819,6 +841,19 @@ let rec compile_aexpr hooks b (tail : bool) (e : Anf.aexpr) : t =
       compile_bound_cexpr hooks b ~tail:true ce
   | Let (id, PollFinalizers, CheckExn (exception_kind, on_err, on_ok)) ->
       compile_finalizer_poll hooks b tail id exception_kind on_err on_ok
+  | Let (id, (Field (i, Loaned_field, owner) as ce), body) ->
+      emit_loc b id;
+      let owner = compile_atom hooks b owner in
+      let value, reference = load_loan b (ptr_offset b owner (8 * i) "fldp") in
+      with_value b id value (fun () -> with_loan b id reference (fun () ->
+        with_dereferenced_receiver b ce (fun () -> compile_aexpr hooks b tail body)))
+  (* A loan gives up only the reference that it may hold. *)
+  | Let (id, (Field (i, Immutable_field, Var owner) as ce), body)
+    when loan_reference b owner = None ->
+      (match take_fields owner id i body with
+       | None -> compile_let hooks b tail id ce body
+       | Some (fields, token, rest) ->
+           compile_field_transfer hooks b tail owner fields token rest)
   | Let (id, (StringGet (true, _, _) | BytesSet (true, _, _, _)
             | BytesGetN (true, _, _, _) | BytesSetN (true, _, _, _)
             | ArrayGet (true, _, _, _) | ArraySet (true, _, _, _, _)
@@ -903,6 +938,19 @@ and[@inline never] compile_checked_access hooks b tail id ce on_err on_ok =
   let value = compile_cexpr ~on_oob hooks b ~tail:false ce in
   with_value b id value (fun () ->
     with_dereferenced_receiver b ce (fun () -> compile_aexpr hooks b tail on_ok))
+
+and[@inline never] compile_field_transfer hooks b tail owner fields token rest =
+  let obj = compile_atom hooks b (Var owner) in
+  with_shadowed_vars b (List.map fst fields) (fun () ->
+    List.iter (fun (id, i) ->
+      emit_loc b id;
+      bind_value b id (load_field b obj i)) fields;
+    let n = Int64.of_int (List.length fields) in
+    let reuse = if Option.is_some token then 1L else 0L in
+    let tok = emit_call b "rtok" Long
+        { fn = Global "arc_take_fields"; args = [Long, obj; Word, Int n; Word, Int reuse] } in
+    let continue () = compile_aexpr hooks b tail rest in
+    match token with None -> continue () | Some id -> with_value b id tok continue)
 
 and[@inline never] compile_let hooks b tail id ce body =
   emit_loc b id;
@@ -1008,7 +1056,9 @@ and[@inline never] compile_releases hooks b tail cleanup =
   in
   let rec emit_releases = function
     | Anf.Release (id, body) ->
-        emit_arc_if_heap b `Release (compile_atom hooks b (Var id));
+        (match loan_reference b id with
+         | Some reference -> release_loan b reference
+         | None -> emit_arc_if_heap b `Release (compile_atom hooks b (Var id)));
         emit_releases body
     | ReleaseMut (id, body) ->
         (match mutable_slot_opt b id with
@@ -1033,7 +1083,8 @@ and[@inline never] compile_drop_reuse hooks b tail v_id tok_id body =
 and[@inline never] compile_shadow_push hooks b tail vars muts rtoks body =
   if vars <> [] || muts <> [] || rtoks <> [] then
     with_shadow_stack b (fun () ->
-        let values = List.map (fun id -> compile_atom hooks b (Var id)) vars in
+        let values = List.map (fun id ->
+          Option.value ~default:(compile_atom hooks b (Var id)) (loan_reference b id)) vars in
         let mutable_values = List.map (fun mid ->
           define_temp b "shmut" (fun dst -> Load (Loadl, Long, dst, mutable_slot b mid))) muts in
         let tokens = List.map (bound_value b) rtoks in

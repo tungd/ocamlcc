@@ -156,7 +156,15 @@ let classify_array_kind = function
   | Pintarray -> `Values Int_array
   | Paddrarray -> `Values Addr_array
 
-type field_kind = Immediate_field | Immutable_field | Mutable_field
+type field_kind =
+  | Immediate_field
+  | Immutable_field
+  | Mutable_field
+  | Loaned_field
+      (** Introduced by ARC for a value that is only read, before anything
+          can overwrite its field. One thread borrows the value from the
+          field. With several threads it needs a reference of its own, so
+          ARC still releases it. *)
 type block_scan = Scan_all | Scan_if_managed | Scan_none
 
 type reuse = { primary : Ident.t; fallback : Ident.t option }

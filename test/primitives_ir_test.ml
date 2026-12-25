@@ -13,7 +13,7 @@ let has_substr ~sub s =
     in
     go 0
 
-let check name src needles =
+let check ?(forbid = []) name src needles =
   match
     Pipeline.compile_source
       { (Pipeline.Request.create ~filename:(name ^ ".ml") ~modname:(String.capitalize_ascii name)) with
@@ -24,19 +24,20 @@ let check name src needles =
       false
   | Ok { Pipeline.Output.ssa = il; _ } ->
       let missing = List.filter (fun n -> not (has_substr ~sub:n il)) needles in
-      if missing = [] then begin
+      let extra = List.filter (fun n -> has_substr ~sub:n il) forbid in
+      if missing = [] && extra = [] then begin
         Printf.printf "%s: PASS\n" name;
         true
       end
       else begin
-        Printf.printf "%s: FAIL missing [%s]\n" name
-          (String.concat "; " missing);
+        Printf.printf "%s: FAIL missing [%s], unexpected [%s]\n" name
+          (String.concat "; " missing) (String.concat "; " extra);
         false
       end
 
 let () =
   let r1 =
-    check "float_ops"
+    check ~forbid:["ocamlcc_alloc_float"] "float_ops"
       "external ( +. ) : float -> float -> float = \"%addfloat\"\n\
        external ( -. ) : float -> float -> float = \"%subfloat\"\n\
        external ( *. ) : float -> float -> float = \"%mulfloat\"\n\
@@ -50,7 +51,7 @@ let () =
          let c = (a +. b *. 2.5) -. (a /. 3.0) in\n\
          let d = -. (abs_float c) +. float_of_int n in\n\
          if d < 10.0 then int_of_float d else 0"
-      [ "loadd"; "sltof"; "dtosi"; "ocamlcc_alloc_float"; "cltd" ]
+      [ "loadd"; "sltof"; "dtosi"; "cltd" ]
   in
   let r2 =
     check "float_array_rec"

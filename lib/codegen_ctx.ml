@@ -71,6 +71,7 @@ type t = {
   mutable data_counter : int;
   vars : (Ident.t, Qbe_il.t) Hashtbl.t;
   mut_vars : (Ident.t, Qbe_il.t) Hashtbl.t;
+  loans : (Ident.t, Qbe_il.t) Hashtbl.t;
   funs : (Ident.t, fn_info) Hashtbl.t;
   emitted_funs : (Ident.t, string * bool * int) Hashtbl.t;
   clos_wrappers : (Ident.t, string) Hashtbl.t;
@@ -122,6 +123,7 @@ let create ?(target = Target.detect_host_target ()) ?(may_suspend = fun _ -> tru
     data_counter = 0;
     vars = Hashtbl.create 16;
     mut_vars = Hashtbl.create 8;
+    loans = Hashtbl.create 8;
     funs = Hashtbl.create 16;
     emitted_funs = Hashtbl.create 16;
     clos_wrappers = Hashtbl.create 16;
@@ -165,6 +167,14 @@ let with_value b id value f =
   bind_value b id value;
   let result = f () in
   forget_value b id;
+  result
+
+(* The reference that a loan holds if there are several threads, or unit. *)
+let loan_reference b id = Hashtbl.find_opt b.loans id
+let with_loan b id reference f =
+  Hashtbl.replace b.loans id reference;
+  let result = f () in
+  Hashtbl.remove b.loans id;
   result
 
 let bind_slot b id slot = Hashtbl.replace b.mut_vars id slot
@@ -721,6 +731,19 @@ let with_compact_arc b f =
   state.compact_arc <- true;
   Fun.protect ~finally:(fun () -> state.compact_arc <- saved) f
 
+let branch_unless_heap b value done_ =
+  (* Isolate the low bit. Zero and tagged immediates give 0 and 1;
+     an aligned non-null pointer gives an unsigned value above 1. *)
+  let neg = fresh_temp b "rc_neg" in
+  let lowbit = fresh_temp b "rc_lowbit" in
+  let is_heap = fresh_temp b "rc_is_heap" in
+  let heap = fresh_label b "rc_heap" in
+  emit b (Neg (Long, neg, value));
+  emit b (Binop (And, Long, lowbit, value, neg));
+  emit b (Cmp (Ult, Long, is_heap, Int 1L, lowbit));
+  close_block b (Br (is_heap, heap, done_));
+  start_block b heap
+
 let emit_arc_if_heap b operation value =
   let call ~tagged =
     let fn =
@@ -737,22 +760,82 @@ let emit_arc_if_heap b operation value =
         call ~tagged:guarded
       else begin
         let done_ = fresh_label b "rc_done" in
-        if guarded then begin
-          (* Isolate the low bit. Zero and tagged immediates give 0 and 1;
-             an aligned non-null pointer gives an unsigned value above 1. *)
-          let neg = fresh_temp b "rc_neg" in
-          let lowbit = fresh_temp b "rc_lowbit" in
-          let is_heap = fresh_temp b "rc_is_heap" in
-          let heap = fresh_label b "rc_heap" in
-          emit b (Neg (Long, neg, value));
-          emit b (Binop (And, Long, lowbit, value, neg));
-          emit b (Cmp (Ult, Long, is_heap, Int 1L, lowbit));
-          close_block b (Br (is_heap, heap, done_));
-          start_block b heap
-        end;
+        if guarded then branch_unless_heap b value done_;
         emit_atomic_rc b operation value done_;
         start_block b done_
       end
+
+(* Only one thread can change a mutable field while this is zero. Afterwards
+   a field and the count of its value must change as one step, because
+   another thread can release the value between the load and the retain.
+   An aligned load is a relaxed atomic read on the supported targets. *)
+let branch_if_threads b ~shared ~local =
+  let threads = fresh_temp b "threads" in
+  emit b (Load (Loadw, Word, threads, Global "ocamlcc_threads_started"));
+  close_block b (Br (threads, shared, local))
+
+let load_shared b addr =
+  emit_call b "shared" Long { fn = Global "ocamlcc_load_shared"; args = [Long, addr] }
+
+let load_mutable b addr =
+  if b.cur_fn.compact_arc then load_shared b addr
+  else begin
+    let value = emit_load b "mfld" Loadl Long addr in
+    let heap_end = fresh_label b "mfld_done" in
+    let start = b.cur_fn.open_label in
+    branch_unless_heap b value heap_end;
+    let shared = fresh_label b "arc_shared" and local = fresh_label b "mfld_local" in
+    branch_if_threads b ~shared ~local;
+    start_block b shared;
+    let current = load_shared b addr in
+    close_block b (Jmp heap_end);
+    start_block b local;
+    let retained = fresh_label b "rc_done" in
+    emit_atomic_rc b `Retain value retained;
+    start_block b retained;
+    close_block b (Jmp heap_end);
+    start_block b heap_end;
+    emit_phi b "mval" Long [ (start, value); (shared, current); (retained, value) ]
+  end
+
+(* The loaded value, and what to release after the last read. *)
+let load_loan b addr =
+  let shared = fresh_label b "arc_shared" and local = fresh_label b "loan_local" in
+  let done_ = fresh_label b "loan_done" in
+  branch_if_threads b ~shared ~local;
+  start_block b shared;
+  let current = load_shared b addr in
+  close_block b (Jmp done_);
+  start_block b local;
+  let value = emit_load b "mfld" Loadl Long addr in
+  close_block b (Jmp done_);
+  start_block b done_;
+  let result = emit_phi b "loan" Long [ (shared, current); (local, value) ] in
+  result, emit_phi b "loan_ref" Long [ (shared, current); (local, unit_const) ]
+
+let release_loan b reference =
+  let release = fresh_label b "arc_shared" and done_ = fresh_label b "loan_released" in
+  let held = emit_cmp b "loan_held" Ne Long reference unit_const in
+  close_block b (Br (held, release, done_));
+  start_block b release;
+  emit b (Call_void { fn = Global "arc_release_val"; args = [Long, reference] });
+  close_block b (Jmp done_);
+  start_block b done_
+
+(* Takes the reference in [value]. *)
+let store_mutable b addr value =
+  let shared = fresh_label b "arc_shared" and local = fresh_label b "mset_local" in
+  let done_ = fresh_label b "mset_done" in
+  branch_if_threads b ~shared ~local;
+  start_block b shared;
+  emit b (Call_void { fn = Global "ocamlcc_store_shared"; args = [Long, addr; Long, value] });
+  close_block b (Jmp done_);
+  start_block b local;
+  let old = emit_load b "oldf" Loadl Long addr in
+  emit b (Store (Storel, value, addr));
+  emit_arc_if_heap b `Release old;
+  close_block b (Jmp done_);
+  start_block b done_
 
 let finish_bounds_guard b ?drop_on_oob ?on_oob ~result_type prefix lok loob on_ok =
   let raise_oob () =
@@ -835,6 +918,10 @@ let allocate_block b ?reuse hint ~tag ~scan ~bytes =
 let emit_block_alloc b ?reuse (scan : Anf.block_scan) (tag : int) (vs : Qbe_il.t list) : Qbe_il.t =
   match vs with
   | [] -> unit_const
+  | [first; second] when tag = 0 && scan <> Scan_none && Option.is_none reuse ->
+      let obj = emit_call b "blk" Long
+        { fn = Global "arc_alloc_pair"; args = [Long, first; Long, second] } in
+      mark_heap b obj
   | _ ->
       let n = List.length vs in
       let scan_count = if scan = Anf.Scan_none then 0 else n in

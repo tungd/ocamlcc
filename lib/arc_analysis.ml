@@ -290,13 +290,159 @@ let read_only_parameters ~borrowed (lf : Anf.lfunction) =
   in
   scan (pointer_parameters lf) lf.body
 
+(* A unary record operation can have a local return and a suspending slow
+   path, e.g. refilling a reader. Only specialize when a path actually
+   saves the transfer. The caller must own the argument across the call,
+   and prepare_consumed retains it on paths that pass it on. *)
+let local_record_parameter (lf : Anf.lfunction) =
+  match lf.params with
+  | [id, _] when Ident.Set.mem id (pointer_parameters lf) ->
+      let rec local read = function
+        | Anf.Halt a -> read && not (Ident.Set.mem id (atom_vars a))
+        | Let (_, Field (_, _, Var owner), body) ->
+            local (read || Ident.same owner id) body
+        | Let (_, (PollFinalizers | Binop _ | Unop _ | Atom _ | StringGet _
+                  | SetField (_, Lambda.Immediate, _, _)), body) -> local read body
+        | (If _ | Switch _) as branch -> Anf.exists_child (local read) branch
+        | _ -> false
+      in
+      if local false lf.body then Ident.Set.singleton id else Ident.Set.empty
+  | _ -> Ident.Set.empty
+
+(* An owning entry can lend an entire recursive path if every back edge
+   projects the next argument from the same immutable parent. An update
+   already needs that parent after the call. A traversal of different
+   children uses a shared-root guard to preserve reuse on unique trees. *)
+module Descent = struct
+  open Anf
+
+  type t = {
+    worker : rec_binding;
+    borrowed : Ident.Set.t;
+    entry : rec_binding;
+  }
+
+  type source = Child of int | Same | Other
+
+  let argument parents (param, _) = function
+    | Var id when Ident.same id param -> Same
+    | Var id ->
+        (match Ident.Map.find_opt id parents with
+         | Some (parent, index) when Ident.same parent param -> Child index
+         | _ -> Other)
+    | _ -> Other
+
+  (* Turn [walk (if test then l else r)] into two tail calls. Test
+     evaluation stays at the join site, and only variables are selected.
+     Both projections can then borrow through the original parent. *)
+  let select_child self choice condition = function
+    | Let (result, App (Var fn, args), Halt (Var ret))
+      when Ident.same self fn && Ident.same result ret &&
+           List.exists (function Var v -> Ident.same v choice | _ -> false) args &&
+           List.for_all (function Var _ -> true | a -> not (Ident.Set.mem choice (atom_vars a))) args ->
+        let branch child =
+          let replace = function Var v when Ident.same v choice -> Var child | a -> a in
+          let id = Ident.create_local "result" in
+          Let (id, App (Var self, List.map replace args), Halt (Var id))
+        in
+        let rec push = function
+          | Let (id, ce, next) -> Option.map (fun body -> Let (id, ce, body)) (push next)
+          | If (test, Halt (Var l), Halt (Var r)) -> Some (If (test, branch l, branch r))
+          | _ -> None
+        in
+        push condition
+    | _ -> None
+
+  let rewrite rb worker captured =
+    let calls = ref [] in
+    let rec visit parents = function
+      | Let (id, (Field (i, Immutable_field, Var base) as ce), rest) ->
+          Let (id, ce, visit (Ident.Map.add id (base, i) parents) rest)
+      | Let (id, App (Var self, args), rest)
+        when Ident.same self rb.id && List.compare_lengths args rb.def.params = 0 ->
+          let sources = List.map2 (argument parents) rb.def.params args in
+          calls := (Array.of_list sources, free_vars rest) :: !calls;
+          Let (id, App (Var worker, captured @ args), visit parents rest)
+      | LetJoin (id, rhs, rest) ->
+          (match select_child rb.id id rhs rest with
+           | None -> LetJoin (id, visit parents rhs, visit parents rest)
+           | Some pushed -> visit parents pushed)
+      | Let (id, ce, rest) -> Let (id, ce, visit parents rest)
+      | If (test, yes, no) -> If (test, visit parents yes, visit parents no)
+      | Switch (arg, cases) -> Switch (arg, map_switch_cases (visit parents) cases)
+      | expr -> expr
+    in
+    let body = visit Ident.Map.empty rb.def.body in
+    body, !calls
+
+  type role = Preserved | Guarded | Forwarded | Owned
+
+  let roots params pointers calls =
+    let classify i (id, _) =
+      let live (_, after) = Ident.Set.mem id after in
+      let source (args, _) = args.(i) in
+      let role =
+        if not (Ident.Set.mem id pointers) then Owned
+        else match List.map source calls with
+        | Child first :: others when List.for_all (function Child _ -> true | _ -> false) others ->
+            if List.for_all live calls then Preserved
+            else if List.exists ((<>) (Child first)) others then Guarded
+            else Owned
+        (* A fold's callback can use the same owner throughout. Only
+           keep it when it would otherwise be saved across a call. *)
+        | Same :: others when List.for_all ((=) Same) others && List.exists live calls -> Forwarded
+        | _ -> Owned
+      in
+      id, role
+    in
+    let roles = List.mapi classify params in
+    let with_role role = List.filter_map (fun (id, r) -> if r = role then Some id else None) roles in
+    let borrow ids = Ident.Set.of_list (ids @ with_role Forwarded) in
+    match with_role Preserved, with_role Guarded with
+    | [], [] -> None
+    | [], root :: _ -> Some (borrow [root], Some root)
+    | kept, _ -> Some (borrow kept, None)
+
+  let plan ~captures rb =
+    let lf = rb.def in
+    let pointers = pointer_parameters lf in
+    if lf.scalar_params <> [] || lf.return_scalar <> None || Ident.Set.is_empty pointers then None
+    else
+      let id = Ident.create_local (Ident.name rb.id ^ "_path") in
+      let vars = List.map (fun (id, _) -> Var id) in
+      let body, calls = rewrite rb id (vars captures) in
+      (* A remaining use, including a partial application or an escaping
+         self-reference, would need the original closure in the worker. *)
+      if calls = [] || Ident.Set.mem rb.id (free_vars body) then None
+      else match roots lf.params pointers calls with
+        | None -> None
+        (* A guard leaves a copy of the original body on the unique
+           path. Never duplicate a nested function definition. *)
+        | Some (_, Some _) when function_bindings lf.body <> [] -> None
+        | Some (roots, guard) ->
+            let borrowed = List.fold_left (fun set (id, _) -> Ident.Set.add id set) roots captures in
+            let params = captures @ lf.params in
+            let worker = { id; def = { lf with body; params; private_entry = true } } in
+            let result = Ident.create_local "result" in
+            let call = Let (result, App (Var id, vars params), Halt (Var result)) in
+            let def = match guard with
+              | None -> { lf with body = call; periodic_poll = false }
+              | Some root ->
+                  let test = Ident.create_local "shared" in
+                  let body = Let (test, Ccall ("ocamlcc_arc_is_shared", [Var root]),
+                                  If (Var test, call, lf.body)) in
+                  { lf with body }
+            in
+            Some { worker; borrowed; entry = { rb with def } }
+end
+
 let recursive_borrows ~yielding ~borrowed (bindings : Anf.rec_binding list) =
   let infer f =
     List.fold_left
       (fun map (rb : Anf.rec_binding) ->
         let flags =
           if Ident.Set.mem rb.id yielding then
-            borrow_flags rb.def Ident.Set.empty
+            borrow_flags rb.def (local_record_parameter rb.def)
           else f rb.def
         in
         Ident.Map.add rb.id flags map)
@@ -429,10 +575,11 @@ module Program_facts = struct
     in
     let imm_funs =
       match Ident.Map.find_opt original facts.imm_funs with
-      | Some arity -> Ident.Map.add worker arity facts.imm_funs
+      | Some _ -> Ident.Map.add worker arity facts.imm_funs
       | None -> facts.imm_funs
     in
     { facts with
+      yielding = inherit_effect facts.yielding;
       raising = inherit_effect facts.raising;
       ordinary_raising = inherit_effect facts.ordinary_raising;
       known_funs = Ident.Map.add worker arity facts.known_funs;

@@ -122,3 +122,20 @@ let () =
   check_entry_jumps ~header:"function l $ocamlcc_Mutrec_direct.mutrec_dispatch("
      ~first:"tag_0" ~second:"tag_1" ssa;
   assert (run_qbe Sys.argv.(1) ssa = 0)
+
+let () =
+  let source = {|
+    let table = Array.init 8 (fun i -> i + 10)
+    let[@inline never] lookup i = table.(i)
+    let rec even i = if i < 8 then lookup i else odd (i - 1)
+    and odd i = if i < 8 then table.(i) else even (i - 1)
+  |} in
+  let request = Pipeline.Request.create ~filename:"module_table.ml" ~modname:"Module_table" in
+  let ssa = match Pipeline.compile_source request source with
+    | Ok output -> output.ssa
+    | Error error -> failwith error in
+  if contains_substring ~sub:"mutrec_dispatch" ssa then
+    failwith "module slots and static functions must not become dispatcher captures";
+  check_entry_jumps ~header:"export function l $ocamlcc_Module_table_group"
+    ~first:"even" ~second:"odd" ssa;
+  assert (run_qbe Sys.argv.(1) ssa = 0)
