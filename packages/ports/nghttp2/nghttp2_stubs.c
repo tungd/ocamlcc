@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/uio.h>
+#include "h2_bounds.h"
 
 /* Each recv/send call builds an OCaml event list in its allocating scope.
  * Fibers consume it after nghttp2 returns. */
@@ -31,7 +32,8 @@ struct connection {
     struct stream *streams;
     uint8_t *out_buf;
     size_t out_cap, out_len, out_off;
-    size_t headers_size, max_headers;
+    size_t headers_size;
+    uint32_t max_headers;
     int fd, blocked;
 };
 
@@ -74,8 +76,9 @@ static int on_header(nghttp2_session *session, const nghttp2_frame *frame,
     (void)session;
     (void)flags;
     struct connection *c = user;
-    c->headers_size += n + v + 32;
-    if (c->headers_size > c->max_headers) return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+    size_t total = h2_header_total(c->headers_size, n, v, c->max_headers);
+    if (!total) return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+    c->headers_size = total;
     return emit(c, HEADER, frame->hd.stream_id, name, n, val, v);
 }
 
@@ -179,9 +182,9 @@ static ssize_t read_data(nghttp2_session *session, int32_t id, uint8_t *buf,
     struct connection *c = user;
     struct stream *stream = source->ptr;
     if (!stream->chunk && !stream->finished) return NGHTTP2_ERR_DEFERRED;
-    size_t remaining = stream->len - stream->offset;
-    if (size > remaining) size = remaining;
-    if (size == remaining && stream->finished) {
+    size = h2_read_size(stream->offset, stream->len, size);
+    if (size == SIZE_MAX) return NGHTTP2_ERR_CALLBACK_FAILURE;
+    if (size == stream->len - stream->offset && stream->finished) {
         *flags |= NGHTTP2_DATA_FLAG_EOF;
         if (stream->finished == 2) *flags |= NGHTTP2_DATA_FLAG_NO_END_STREAM;
     }
@@ -209,9 +212,11 @@ static int send_data(nghttp2_session *session, nghttp2_frame *frame,
     int err = flush_pending(c);
     if (err) return err;
     struct stream *stream = source->ptr;
+    if (!h2_frame_fits(stream->offset, stream->len, length) || (length && !stream->chunk))
+        return NGHTTP2_ERR_CALLBACK_FAILURE;
     const uint8_t *payload = length ? stream->chunk + stream->offset : NULL;
     struct iovec iov[2] = {
-        { .iov_base = (void *)framehd, .iov_len = 9 },
+        { .iov_base = (void *)framehd, .iov_len = H2_HEADER_SIZE },
         { .iov_base = (void *)payload, .iov_len = length },
     };
     ssize_t n;
@@ -224,14 +229,14 @@ static int send_data(nghttp2_session *session, nghttp2_frame *frame,
         return NGHTTP2_ERR_CALLBACK_FAILURE;
     }
     size_t written = (size_t)n;
-    size_t total = 9 + length;
+    size_t total = H2_HEADER_SIZE + length;
+    if (written > total) return NGHTTP2_ERR_CALLBACK_FAILURE;
     if (written < total) {
-        const uint8_t *hd_rem = written < 9 ? framehd + written : NULL;
-        size_t hd_len = written < 9 ? 9 - written : 0;
-        size_t data_skip = written > 9 ? written - 9 : 0;
-        const uint8_t *data_rem = length > data_skip ? payload + data_skip : NULL;
-        size_t data_len = length > data_skip ? length - data_skip : 0;
-        if (queue_pending(c, hd_rem, hd_len, data_rem, data_len) != 0)
+        size_t hd_len = h2_header_left(written);
+        size_t data_skip = h2_data_skip(written);
+        const uint8_t *hd_rem = framehd + (H2_HEADER_SIZE - hd_len);
+        const uint8_t *data_rem = payload ? payload + data_skip : NULL;
+        if (queue_pending(c, hd_rem, hd_len, data_rem, length - data_skip) != 0)
             return NGHTTP2_ERR_CALLBACK_FAILURE;
     }
     stream->offset += length;

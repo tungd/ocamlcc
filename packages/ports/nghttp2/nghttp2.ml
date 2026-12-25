@@ -24,7 +24,8 @@ external goaway_raw : nativeint -> int = "arc_h2_goaway"
 let create ?fd ?(max_headers=16384) ?(max_streams=128) ?(stream_window=262144)
     ?(connection_window=4194304) ?(max_frame=16384) role =
   let descriptor = Option.value ~default:(-1) fd in
-  if (Option.is_some fd && descriptor < 0) || max_headers <= 0 || max_headers > 0x7fffffff ||
+  if (Option.is_some fd && (descriptor < 0 || descriptor > 0x7fffffff)) ||
+     max_headers <= 0 || max_headers > 0x7fffffff ||
      max_streams < 0 || max_streams > 0x7fffffff ||
      connection_window < 0 || connection_window > 0x7fffffff ||
      stream_window < 0 || stream_window > 0x7fffffff || max_frame < 16384 || max_frame > 0xffffff
@@ -39,7 +40,7 @@ let destroy t =
   if t.handle <> 0n then (destroy_raw t.handle; t.handle <- 0n)
 
 let recv t bytes count =
-  if count < 0 || count > Bytes.length bytes then invalid_arg "Nghttp2.recv";
+  if not (CamlinternalSlice.valid 0 count (Bytes.length bytes)) then invalid_arg "Nghttp2.recv";
   let consumed, _, events = step (handle t) (Some bytes) count in
   if consumed <> count then raise End_of_file;
   events
@@ -63,7 +64,8 @@ let write t id bytes =
   if bytes = "" then invalid_arg "Nghttp2.write";
   chunk (handle t) id bytes 0 (String.length bytes)
 let write_slice t id bytes off len =
-  if off < 0 || len <= 0 || off > Bytes.length bytes - len then invalid_arg "Nghttp2.write_slice";
+  if len = 0 || not (CamlinternalSlice.valid off len (Bytes.length bytes)) then
+    invalid_arg "Nghttp2.write_slice";
   chunk (handle t) id (Bytes.unsafe_to_string bytes) off len
 let unsafe_borrow t id address length =
   if address = 0n || length <= 0 then invalid_arg "Nghttp2.unsafe_borrow";

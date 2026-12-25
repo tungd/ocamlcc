@@ -9,7 +9,7 @@ concatenation rules are resolved at staging time.
 
 `ws_deque.ml` stores `tab` as `'a ref array Stdlib.Atomic.t` instead of
 a plain `mutable` field. Under ARC, `Stdlib.Atomic.get`
-(`caml_atomic_load_field`) retains the array under `atomic_field_lock`
+(`caml_atomic_load_field`) retains the array under the slot's lock
 before `Stdlib.Atomic.set` (`caml_atomic_exchange_field`) can release a
 replaced `realloc` buffer on another domain. Verified by
 `ninja ocpkg_saturn_ws_deque`.

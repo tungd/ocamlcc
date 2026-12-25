@@ -109,6 +109,8 @@ static void keep_callback(ml_value *slot, ml_value callback)
 #ifdef OCAMLCC_DISPATCH_STOCK
     caml_register_generational_global_root(slot);
 #else
+    /* The queue can run it on another thread. */
+    arc_threads_begin();
     arc_retain_val(callback);
 #endif
 }

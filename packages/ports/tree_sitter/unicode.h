@@ -12,7 +12,7 @@ extern "C" {
 #define U_EXPORT2
 #include "unicode/utf8.h"
 #include "unicode/utf16.h"
-#include "endian.h"
+#include "ts_endian.h"
 
 #define U16_NEXT_LE(s, i, length, c) UPRV_BLOCK_MACRO_BEGIN { \
     (c)=le16toh((s)[(i)++]); \

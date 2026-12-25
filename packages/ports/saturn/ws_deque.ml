@@ -37,12 +37,15 @@ type 'a t = {
   top : int Atomic.t;
   bottom : int Atomic.t;
   top_cache : int ref;
-  tab : 'a ref array Stdlib.Atomic.t;
+  tab : 'a ref Stdlib.Atomic.t array Stdlib.Atomic.t;
 }
+
+let make_tab capacity =
+  Array.init capacity (fun _ -> Stdlib.Atomic.make (Obj.magic ()))
 
 let create () =
   let top = Atomic.make_contended 0 in
-  let tab = Stdlib.Atomic.make (Array.make min_capacity (Obj.magic ())) in
+  let tab = Stdlib.Atomic.make (make_tab min_capacity) in
   let bottom = Atomic.make_contended 0 in
   let top_cache = ref 0 |> Multicore_magic.copy_as_padded in
   { top; bottom; top_cache; tab } |> Multicore_magic.copy_as_padded
@@ -55,8 +58,8 @@ let of_list l =
   let len = List.length l in
   let capacity = max min_capacity (next_pow2 len) in
   let top = Atomic.make_contended 0 in
-  let tab_arr = Array.make capacity (Obj.magic ()) in
-  List.iteri (fun i x -> Array.unsafe_set tab_arr i (ref x)) l;
+  let tab_arr = make_tab capacity in
+  List.iteri (fun i x -> Stdlib.Atomic.set (Array.unsafe_get tab_arr i) (ref x)) l;
   let tab = Stdlib.Atomic.make tab_arr in
   let bottom = Atomic.make_contended len in
   let top_cache = ref 0 |> Multicore_magic.copy_as_padded in
@@ -65,12 +68,11 @@ let of_list l =
 (*  *)
 
 let realloc a t b sz new_sz =
-  let new_a = Array.make new_sz (Obj.magic ()) in
-  ArrayExtra.blit_circularly a
-    (t land (sz - 1))
-    new_a
-    (t land (new_sz - 1))
-    (b - t);
+  let new_a = make_tab new_sz in
+  for i = 0 to b - t - 1 do
+    let cell = Stdlib.Atomic.get (Array.unsafe_get a ((t + i) land (sz - 1))) in
+    Stdlib.Atomic.set (Array.unsafe_get new_a ((t + i) land (new_sz - 1))) cell
+  done;
   new_a
 
 let push q v =
@@ -89,12 +91,12 @@ let push q v =
     q.top_cache := t;
     t != t_cache
   then begin
-    Array.unsafe_set a (b land (capacity - 1)) v;
+    Stdlib.Atomic.set (Array.unsafe_get a (b land (capacity - 1))) v;
     Atomic.incr q.bottom
   end
   else
     let a = realloc a t_cache b capacity (capacity lsl 1) in
-    Array.unsafe_set a (b land (Array.length a - 1)) v;
+    Stdlib.Atomic.set (Array.unsafe_get a (b land (Array.length a - 1))) v;
     Stdlib.Atomic.set q.tab a;
     Atomic.incr q.bottom
 
@@ -117,7 +119,7 @@ let pop_as : type a r. a t -> (a, r) poly -> r =
   if 0 < size then begin
     let a = Stdlib.Atomic.get q.tab in
     let capacity = Array.length a in
-    let out = Array.unsafe_get a (b land (capacity - 1)) in
+    let out = Stdlib.Atomic.get (Array.unsafe_get a (b land (capacity - 1))) in
     let res = !out in
     out := Obj.magic ();
     if size + size + size <= capacity - min_capacity then
@@ -134,7 +136,7 @@ let pop_as : type a r. a t -> (a, r) poly -> r =
     Atomic.fenceless_set q.bottom (b + 1);
     if got then begin
       let a = Stdlib.Atomic.get q.tab in
-      let out = Array.unsafe_get a (b land (Array.length a - 1)) in
+      let out = Stdlib.Atomic.get (Array.unsafe_get a (b land (Array.length a - 1))) in
       let res = !out in
       out := Obj.magic ();
       match poly with Option -> Some res | Value -> res | Unit -> ()
@@ -164,7 +166,7 @@ let rec steal_as : type a r. a t -> Backoff.t -> (a, r) poly -> r =
   let size = b - t in
   if 0 < size then
     let a = Stdlib.Atomic.get q.tab in
-    let out = Array.unsafe_get a (t land (Array.length a - 1)) in
+    let out = Stdlib.Atomic.get (Array.unsafe_get a (t land (Array.length a - 1))) in
     if Atomic.compare_and_set q.top t (t + 1) then begin
       let res = !out in
       out := Obj.magic ();

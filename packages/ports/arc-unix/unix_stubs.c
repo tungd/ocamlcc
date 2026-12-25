@@ -36,6 +36,12 @@ typedef int64_t value;
 static value integer(int64_t n) { return (value)(((uint64_t)n << 1) | 1); }
 static int number(value v) { return (int)(v >> 1); }
 
+/* Open, read and write all return a nonnegative result or -errno. */
+static value io_result(int64_t result, int error)
+{
+    return integer(result < 0 ? -error : result);
+}
+
 static value boxed(unsigned tag, value field)
 {
     value *box = arc_alloc(tag, 1, sizeof *box);
@@ -189,7 +195,7 @@ value arc_unix_openfile(value path, value flags, value permissions)
         if (mask & (1u << i))
             native |= native_flags[i];
     int fd = open((const char *)(uintptr_t)path, native, (mode_t)number(permissions));
-    return integer(fd < 0 ? -errno : fd);
+    return io_result(fd, errno);
 }
 
 static int stat_kind(mode_t mode)
@@ -689,18 +695,22 @@ value arc_unix_set_nonblock(value fd, value enable)
     return integer(fcntl(descriptor, F_SETFL, flags) < 0 ? -errno : 0);
 }
 
+/* Unix.check_transfer has checked both indices. Keep the full OCaml width here,
+ * since a buffer offset or byte count need not fit the descriptor's C int. */
+static size_t transfer_size(value count) { return (size_t)(count >> 1); }
+
 value arc_unix_read(value fd, value bytes, value pos, value len)
 {
     char *buffer = (char *)(uintptr_t)bytes;
-    ssize_t n = read(number(fd), buffer + (pos >> 1), (size_t)(len >> 1));
-    return integer(n < 0 ? -errno : n);
+    ssize_t n = read(number(fd), buffer + transfer_size(pos), transfer_size(len));
+    return io_result(n, errno);
 }
 
 value arc_unix_write(value fd, value bytes, value pos, value len)
 {
     const char *buffer = (const char *)(uintptr_t)bytes;
-    ssize_t n = write(number(fd), buffer + (pos >> 1), (size_t)(len >> 1));
-    return integer(n < 0 ? -errno : n);
+    ssize_t n = write(number(fd), buffer + transfer_size(pos), transfer_size(len));
+    return io_result(n, errno);
 }
 
 value arc_unix_gettimeofday(value unit)
@@ -1265,8 +1275,13 @@ value arc_unix_getcwd(value unit)
 
 value arc_unix_putenv(value name, value contents)
 {
-    return integer(setenv((const char *)(uintptr_t)name,
-                          (const char *)(uintptr_t)contents, 1) < 0 ? -errno : 0);
+    const char *key = (const char *)(uintptr_t)name;
+    if (setenv(key, (const char *)(uintptr_t)contents, 1) < 0)
+        return integer(-errno);
+    /* localtime_r need not refresh the timezone after an environment change. */
+    if (strcmp(key, "TZ") == 0)
+        tzset();
+    return integer(0);
 }
 
 /* ---- Directory handles: an unscanned block holding the DIR pointer ---- */

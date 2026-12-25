@@ -106,11 +106,12 @@ module Stream = struct
       check t;
       if offset < length then begin
         let n = send t.server.handle t.id text pointer (offset, length - offset) in
-        if n < 0 then raise End_of_file;
+        if not (CamlinternalSlice.valid offset n length) then raise End_of_file;
         wake t;
-        if offset + n < length then begin
+        let next = offset + n in
+        if next < length then begin
           wait ~deadline:(Unix.gettimeofday () +. 8.) t;
-          push (offset + n)
+          push next
         end
       end
     in
@@ -206,7 +207,8 @@ let body ~stream_input ~max_body_bytes t request =
     let rec collect () =
       match Stream.read ~deadline t with
       | None -> Ok (Body.of_string ?content_type (Buffer.contents b))
-      | Some chunk when String.length chunk > max_body_bytes - Buffer.length b -> Error 413
+      | Some chunk when not (CamlinternalSlice.valid (Buffer.length b) (String.length chunk) max_body_bytes) ->
+          Error 413
       | Some chunk -> Buffer.add_string b chunk; collect ()
       | exception Timeout -> Error 408
     in collect ()

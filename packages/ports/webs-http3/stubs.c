@@ -153,7 +153,7 @@ value arc_h3_headers(value handle, value id, value fields, value wt)
     for (value p = fields; Is_block(p); p = Field(p, 1)) {
         value name = Field(Field(p, 0), 0), val = Field(Field(p, 0), 1);
         size_t n = caml_string_length(name), v = caml_string_length(val);
-        if (h.count == max_fields || n + v > sizeof(h.buf) - h.used) return Val_false;
+        if (!h3_field_fits(h.count, h.used, n, v)) return Val_false;
         memcpy(h.buf + h.used, String_val(name), n);
         memcpy(h.buf + h.used + n, String_val(val), v);
         lsxpack_header_set_offset2(&h.headers[h.count++], h.buf, h.used, n, h.used + n, v);

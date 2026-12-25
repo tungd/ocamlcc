@@ -11,13 +11,15 @@
 #include <openssl/ssl.h>
 #include <lsxpack_header.h>
 #include <lsquic.h>
+#include "h3_bounds.h"
 
-enum { max_fields = 96, max_headers = 32768 };
+_Static_assert(H3_MAX_HEADERS <= LSXPACK_MAX_STRLEN, "header offsets must fit LSXPACK");
+
 struct fields {
     int count;
     size_t used;
-    struct lsxpack_header headers[max_fields];
-    char buf[max_headers];
+    struct lsxpack_header headers[H3_MAX_FIELDS];
+    char buf[H3_MAX_HEADERS];
 };
 
 static void *headers_new(void *ctx, lsquic_stream_t *s, int push)
@@ -28,7 +30,7 @@ static void *headers_new(void *ctx, lsquic_stream_t *s, int push)
 static struct lsxpack_header *prepare(void *obj, struct lsxpack_header *old, size_t size)
 {
     struct fields *f = obj;
-    if (old || f->count >= max_fields || size > sizeof(f->buf) - f->used) return NULL;
+    if (old || !h3_field_fits(f->count, f->used, size, 0)) return NULL;
     struct lsxpack_header *h = &f->headers[f->count];
     lsxpack_header_prepare_decode(h, f->buf, f->used, sizeof(f->buf) - f->used);
     return h;
@@ -39,7 +41,7 @@ static int add_field(void *obj, struct lsxpack_header *h)
     struct fields *f = obj;
     if (h) {
         size_t len = lsxpack_header_get_dec_size(h);
-        if (len > sizeof(f->buf) - f->used) return 1;
+        if (!h3_field_fits(f->count, f->used, len, 0)) return 1;
         f->used += len;
         ++f->count;
     }
@@ -69,7 +71,7 @@ struct stream {
     lsquic_stream_t *raw;
     long id;
     int readable, writable, opened, reset, authenticated;
-    unsigned char ping[12];
+    unsigned char ping[H3_MAX_PING];
     size_t ping_len;
 };
 
@@ -125,15 +127,11 @@ static struct stream *session(lsquic_conn_t *conn, uint64_t id)
 /* RFC 9297 quarter-stream ID followed by a four-byte heartbeat. */
 static void datagram(lsquic_conn_t *conn, const void *data, size_t size)
 {
-    const unsigned char *p = data;
-    if (size < 5 || size > 12) return;
-    size_t prefix = 1u << (p[0] >> 6);
-    if (prefix + 4 != size) return;
-    uint64_t id = p[0] & 63;
-    for (size_t i = 1; i < prefix; ++i) id = (id << 8) | p[i];
-    struct stream *r = session(conn, id * 4);
+    uint64_t id = h3_ping_id(data, size);
+    if (id == UINT64_MAX) return;
+    struct stream *r = session(conn, id);
     if (!r || !r->authenticated) return;
-    memcpy(r->ping, p, size);
+    memcpy(r->ping, data, size);
     r->ping_len = size;
     lsquic_conn_want_datagram_write(conn, 1);
 }
@@ -332,7 +330,7 @@ static struct server *start(const char *addr, int port)
     settings.es_init_max_data = 4 << 20;
     settings.es_init_max_stream_data_bidi_remote = 1 << 20;
     settings.es_init_max_streams_bidi = 128;
-    settings.es_max_header_list_size = max_headers;
+    settings.es_max_header_list_size = H3_MAX_HEADERS;
     settings.es_webtransport_server = settings.es_datagrams = 1;
     struct lsquic_engine_api api = { .ea_settings = &settings, .ea_stream_if = &stream_if,
         .ea_stream_if_ctx = s, .ea_hsi_if = &fields_if, .ea_packets_out = packets, .ea_packets_out_ctx = s,
@@ -373,6 +371,6 @@ static int process(struct server *s)
     lsquic_engine_process_conns(s->engine);
     int us;
     if (lsquic_engine_has_unsent_packets(s->engine)) return 1;
-    if (!lsquic_engine_earliest_adv_tick(s->engine, &us) || us > 200000) return 200;
-    return us < 1 ? 0 : (us + 999) / 1000;
+    if (!lsquic_engine_earliest_adv_tick(s->engine, &us)) return 200;
+    return h3_delay_ms(us);
 }
