@@ -12,6 +12,26 @@
 
 #define ARC_PRIVATE __attribute__((visibility("hidden")))
 
+#if defined(__SANITIZE_ADDRESS__)
+#define ARC_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ARC_ASAN 1
+#endif
+#endif
+
+#if defined(ARC_ASAN) && defined(__linux__) && !defined(OCAMLCC_FREESTANDING)
+#define ARC_LSAN 1
+#include <sanitizer/lsan_interface.h>
+/* LeakSanitizer cannot follow a module root through an mmap-backed slab.
+ * Expose only the live pointer word owned by a pthread handle, never the
+ * rest of the slab or the unused contents of a returned slot. */
+static inline bool arc_pthread_handle(uint32_t kind)
+{
+    return kind == ARC_CUSTOM_MUTEX || kind == ARC_CUSTOM_COND || kind == ARC_CUSTOM_THREAD;
+}
+#endif
+
 /* The freestanding process starts before a C library can initialize TLS. */
 #ifdef OCAMLCC_FREESTANDING
 #define ARC_THREAD_LOCAL
@@ -124,7 +144,6 @@ ARC_PRIVATE ArcCounterSnapshot arc_counter_snapshot(void);
 extern ARC_PRIVATE ArcSpinLock g_weak_lock;
 extern ARC_PRIVATE _Atomic uint64_t g_weak_count;
 extern ARC_PRIVATE ArcSpinLock g_cc_lock;
-extern ARC_PRIVATE _Atomic int g_cc_active;
 extern ARC_PRIVATE _Atomic int g_cc_waiting;
 extern ARC_PRIVATE _Atomic int g_active_mutators;
 extern ARC_PRIVATE ARC_THREAD_LOCAL int tls_os_mutator_active;
@@ -132,8 +151,8 @@ extern ARC_PRIVATE ARC_THREAD_LOCAL int tls_os_mutator_active;
 /* Opt-in Bacon-Rajan trial-deletion cycle collector state.
  * For cycle candidates (is_cycle_candidate_obj), ArcHeader.reserved encodes:
  *   bits [1:0]  : color (0 = black, 1 = gray, 2 = white, 3 = dead)
- *   bit  2      : ARC_CC_BUFFERED (1 iff present in a cycle-root shard)
- *   bits [31:3] : index inside the object's cycle-root shard */
+ *   bit  2      : CC_BUFFERED (present in a slab bitmap or large root vector)
+ *   bits [31:3] : vector index for large objects only */
 #define CC_COLOR_BLACK  0u
 #define CC_COLOR_GRAY   1u
 #define CC_COLOR_WHITE  2u
@@ -246,6 +265,32 @@ static inline int is_heap_ptr(int64_t val)
     return val != 0 && (val & 1) == 0;
 }
 
+static inline bool arc_has_threads(void)
+{
+#ifdef OCAMLCC_FREESTANDING
+    return false;
+#else
+    return atomic_load_explicit(&ocamlcc_threads_started, memory_order_relaxed) != 0u;
+#endif
+}
+
+/* An owned copy of the value in a field that another thread may change. */
+static inline int64_t arc_load_slot(int64_t *slot)
+{
+    if (arc_has_threads())
+        return ocamlcc_load_shared(slot);
+    int64_t value = *slot;
+    arc_retain_val(value);
+    return value;
+}
+ARC_PRIVATE bool arc_compare_exchange_slot(int64_t *slot, int64_t expected, int64_t value);
+
+/* Forcing a lazy value changes its tag after its field. */
+static inline uint16_t arc_load_tag(const ArcHeader *hdr)
+{
+    return __atomic_load_n(&hdr->tag, __ATOMIC_ACQUIRE);
+}
+
 /* The caller either owns the last drop or is the single mutator. A
  * shared-runtime decrement may not inspect fields that can still change. */
 static inline int is_small_immediate_block(const ArcHeader *hdr)
@@ -307,7 +352,7 @@ static inline void array_enable_scan(ArcHeader *hdr)
 
 static inline int has_cycle_edges(const ArcHeader *hdr)
 {
-    uint16_t tag = hdr->tag;
+    uint16_t tag = arc_load_tag(hdr);
     if (is_unscanned_leaf_tag(tag))
         return 0;
     if (tag == (uint16_t)ARC_TAG_FIBER)
@@ -327,10 +372,8 @@ static inline int is_cycle_candidate_obj(const ArcHeader *hdr)
 
 
 ARC_PRIVATE void *alloc_object(uint16_t tag, uint16_t scan_fields, uint32_t byte_size);
-#define SLAB_MAGAZINE_MAX_CAPACITY 512u
-static const uint32_t k_class_mag_cap[NUM_SIZE_CLASSES] = {
-    512u, 512u, 256u, 256u, 128u, 128u, 64u, 64u, 32u, 32u, 16u, 16u
-};
+/* Classes come in pairs, with capacity halved after each pair. */
+#define SLAB_MAGAZINE_SLOTS (2u * (512u + 256u + 128u + 64u + 32u + 16u))
 
 typedef struct FreeSlot {
     struct FreeSlot *next;
@@ -342,6 +385,9 @@ typedef struct FreeSlot {
 #define SLAB_ARENAS 16u
 #endif
 
+/* One bit per possible aligned header. A live or cached slot pins its
+ * page, so no other object's header needs an index update on removal. */
+#define SLAB_ROOT_WORDS (SLAB_SIZE / (sizeof(ArcHeader) * 64u))
 typedef struct SlabPage {
     struct SlabPage *prev;
     struct SlabPage *next;
@@ -351,12 +397,16 @@ typedef struct SlabPage {
     uint32_t         bump_off;
     uint32_t         is_full;
     uint32_t         arena;
-    uint32_t         _pad;
+    _Atomic uint32_t queued;
+    struct SlabPage *cc_prev;
+    struct SlabPage *cc_next;
+    _Alignas(64) _Atomic uint64_t roots[SLAB_ROOT_WORDS];
 } SlabPage;
 
 typedef struct {
-    ArcHeader *slots[SLAB_MAGAZINE_MAX_CAPACITY];
+    ArcHeader **slots;
     uint32_t count;
+    uint32_t capacity;
 } SlabMagazine;
 
 #ifndef OCAMLCC_FREESTANDING
@@ -369,6 +419,7 @@ typedef struct SlabThreadCache {
     _Atomic uint64_t        alloc_words;
     _Atomic int64_t         reuse_hits;
     SlabMagazine            magazines[NUM_SIZE_CLASSES];
+    ArcHeader              *slots[SLAB_MAGAZINE_SLOTS];
 } SlabThreadCache;
 
 extern ARC_PRIVATE ARC_THREAD_LOCAL SlabThreadCache *tls_slab_cache;
@@ -404,7 +455,7 @@ static inline void slab_free(ArcHeader *hdr)
     if (total_bytes <= k_class_sizes[NUM_SIZE_CLASSES - 1]) {
         int cls = (int)slab_owner(hdr)->cls;
         SlabMagazine *magazine = &single_magazines[cls];
-        if (magazine->count == k_class_mag_cap[cls])
+        if (magazine->count == magazine->capacity)
             slab_spill_single(magazine, cls);
         magazine->slots[magazine->count++] = hdr;
     } else {
@@ -432,7 +483,7 @@ static inline void slab_free_with_cache(SlabThreadCache *cache, ArcHeader *hdr)
     if (cache != NULL && total_bytes <= k_class_sizes[NUM_SIZE_CLASSES - 1]) {
         int cls = (int)slab_owner(hdr)->cls;
         SlabMagazine *m = &cache->magazines[cls];
-        if (m->count < k_class_mag_cap[cls]) {
+        if (m->count < m->capacity) {
             m->slots[m->count++] = hdr;
             return;
         }
@@ -445,8 +496,10 @@ ARC_PRIVATE void ccvec_push(CCVec *v, ArcHeader *h);
 ARC_PRIVATE void ccvec_free(CCVec *v);
 typedef void (*CcChildFn)(int64_t val, void *ctx);
 ARC_PRIVATE void cc_visit_children(ArcHeader *hdr, CcChildFn fn, void *ctx);
-ARC_PRIVATE void cc_roots_add_slow(ArcHeader *hdr);
-ARC_PRIVATE void cc_roots_remove(ArcHeader *hdr);
+ARC_PRIVATE void cc_queue_slab(SlabPage *s);
+ARC_PRIVATE void cc_unqueue_slab(SlabPage *s);
+ARC_PRIVATE void cc_large_root_add(ArcHeader *hdr);
+ARC_PRIVATE void cc_large_root_remove(ArcHeader *hdr);
 ARC_PRIVATE int64_t collect_cycles(int discover_finalizers);
 
 ARC_PRIVATE void weak_targets_insert(int64_t val);
@@ -458,18 +511,37 @@ ARC_PRIVATE int64_t dup_with_tag(int64_t v, int override_tag, uint16_t new_atag)
 ARC_PRIVATE void defer_foreign_releases(void);
 ARC_PRIVATE void resume_foreign_releases(void);
 
-static inline __attribute__((always_inline)) void cc_roots_add(ArcHeader *hdr)
+static inline bool slab_managed(const ArcHeader *hdr)
 {
-    /* Callers hold an owner and have already rejected immortal objects.
-     * Keep the common eligibility check separate from lock and vector growth. */
-    if ((atomic_load_explicit(&hdr->reserved, memory_order_relaxed) & CC_BUFFERED) != 0u ||
-        !has_cycle_edges(hdr))
+    return hdr->byte_size <= k_class_sizes[NUM_SIZE_CLASSES - 1] - sizeof(ArcHeader);
+}
+
+static inline void slab_mark_root(ArcHeader *hdr, bool present)
+{
+    SlabPage *s = slab_owner(hdr);
+    size_t index = ((uintptr_t)hdr & (SLAB_SIZE - 1u)) / sizeof(ArcHeader);
+    uint64_t mask = UINT64_C(1) << (index % 64u);
+    _Atomic uint64_t *word = &s->roots[index / 64u];
+    if (present) {
+        if (!atomic_load_explicit(&s->queued, memory_order_relaxed))
+            cc_queue_slab(s);
+        atomic_fetch_or_explicit(word, mask, memory_order_relaxed);
+    } else {
+        atomic_fetch_and_explicit(word, ~mask, memory_order_relaxed);
+    }
+}
+
+static inline void cc_forget_candidate(ArcHeader *hdr)
+{
+    uint32_t state = atomic_load_explicit(&hdr->reserved, memory_order_relaxed);
+    if (!(state & CC_BUFFERED))
         return;
-#ifdef OCAMLCC_FREESTANDING
-    if (is_small_immediate_block(hdr))
+    if (!slab_managed(hdr)) {
+        cc_large_root_remove(hdr);
         return;
-#endif
-    cc_roots_add_slow(hdr);
+    }
+    slab_mark_root(hdr, false);
+    atomic_store_explicit(&hdr->reserved, state & CC_COLOR_MASK, memory_order_relaxed);
 }
 
 static inline int might_be_weak_target(ArcHeader *hdr)
@@ -639,7 +711,7 @@ static inline void init_live_header_with_cache(SlabThreadCache *cache,
     hdr->tag = tag;
     atomic_init(&hdr->scan_fields, scan_fields);
     hdr->byte_size = byte_size;
-    hdr->reserved = 0;
+    atomic_init(&hdr->reserved, 0u);
     arc_account_live_with_cache(cache, 1, (int64_t)(sizeof(*hdr) + byte_size));
 }
 

@@ -1,12 +1,15 @@
 /* ARC ownership, storage reuse, exceptions, and finalizer dispatch. */
 #include "arc_internal.h"
+#ifndef OCAMLCC_FREESTANDING
+#include <sched.h>
+#endif
 
 #define LOCAL_DROP_CAP   256u
 #define DROP_PAGE_SIZE   (16u * 1024u)
 #define DROP_PAGE_CAP    ((DROP_PAGE_SIZE - sizeof(void *)) / sizeof(ArcHeader *))
 typedef struct DropPage {
     struct DropPage *prev;
-    ArcHeader *items[1];
+    ArcHeader *items[];
 } DropPage;
 
 extern void ocamlcc_c_mutex_free(void *p);
@@ -144,14 +147,142 @@ void ocamlcc_init_finish(_Atomic int64_t *slot, int64_t val)
     tls_init_slot_pop(slot);
 }
 
+#ifdef OCAMLCC_FREESTANDING
+_Atomic uint32_t ocamlcc_threads_started;
+void arc_threads_begin(void) { pal_abort(); }
+void arc_single_thread(void) {}
+static inline void note_mutator_thread(void) {}
+#else
+_Atomic uint32_t ocamlcc_threads_started = 1;
+static ARC_THREAD_LOCAL bool only_thread;
+
+void arc_threads_begin(void)
+{
+    if (!arc_has_threads())
+        atomic_store_explicit(&ocamlcc_threads_started, 1u, memory_order_seq_cst);
+}
+
+void arc_single_thread(void)
+{
+    only_thread = true;
+    atomic_store_explicit(&ocamlcc_threads_started, 0u, memory_order_relaxed);
+}
+
+static inline void note_mutator_thread(void)
+{
+    if (!only_thread)
+        arc_threads_begin();
+}
+#endif
+
+/* A reader must retain the value before a writer can take it out of the
+ * slot and release it. The lock covers only these few instructions. No
+ * value is destroyed while it is held. */
+#define SLOT_LOCKS 256u
+#define SLOT_SPINS 1024u
+typedef struct {
+    _Alignas(64) ArcSpinLock lock;
+    _Atomic uint32_t waiting;
+} SlotLock;
+static SlotLock slot_locks[SLOT_LOCKS];
+
+static __attribute__((noinline)) void slot_lock_wait(SlotLock *l)
+{
+    atomic_fetch_add_explicit(&l->waiting, 1u, memory_order_relaxed);
+    for (uint32_t spins = 1; !arc_trylock(&l->lock); spins++) {
+        while (atomic_load_explicit(&l->lock.locked, memory_order_relaxed) != 0u &&
+               spins % SLOT_SPINS != 0u) {
+            cpu_relax();
+            spins++;
+        }
+#ifndef OCAMLCC_FREESTANDING
+        /* The owner may not be running. */
+        if (spins % SLOT_SPINS == 0u)
+            sched_yield();
+#endif
+    }
+    atomic_fetch_sub_explicit(&l->waiting, 1u, memory_order_relaxed);
+}
+
+static inline SlotLock *lock_slot(const int64_t *slot)
+{
+    SlotLock *l = &slot_locks[arc_pointer_hash((uintptr_t)slot) % SLOT_LOCKS];
+    if (!arc_trylock(&l->lock))
+        slot_lock_wait(l);
+    return l;
+}
+
+/* A thread that reads one field in a loop has the lock in its cache and
+ * would win it every time. Give a waiting thread the chance to take it. */
+static __attribute__((noinline)) void slot_lock_hand_over(SlotLock *l)
+{
+    for (uint32_t i = 0; i < SLOT_SPINS; i++) {
+        if (atomic_load_explicit(&l->lock.locked, memory_order_relaxed) != 0u ||
+            atomic_load_explicit(&l->waiting, memory_order_relaxed) == 0u)
+            return;
+        cpu_relax();
+    }
+}
+
+static inline void unlock_slot(SlotLock *l)
+{
+    arc_unlock(&l->lock);
+    if (atomic_load_explicit(&l->waiting, memory_order_relaxed) != 0u)
+        slot_lock_hand_over(l);
+}
+
+int64_t ocamlcc_load_shared(int64_t *slot)
+{
+    _Atomic int64_t *shared = (_Atomic int64_t *)slot;
+    int64_t value = atomic_load_explicit(shared, memory_order_acquire);
+    if (!is_heap_ptr(value))
+        return value;
+    SlotLock *lock = lock_slot(slot);
+    value = atomic_load_explicit(shared, memory_order_acquire);
+    arc_retain_val(value);
+    unlock_slot(lock);
+    return value;
+}
+
+int64_t arc_exchange_slot(int64_t *slot, int64_t value)
+{
+    _Atomic int64_t *shared = (_Atomic int64_t *)slot;
+    if (!arc_has_threads()) {
+        int64_t old = atomic_load_explicit(shared, memory_order_relaxed);
+        atomic_store_explicit(shared, value, memory_order_relaxed);
+        return old;
+    }
+    SlotLock *lock = lock_slot(slot);
+    int64_t old = atomic_exchange_explicit(shared, value, memory_order_acq_rel);
+    unlock_slot(lock);
+    return old;
+}
+
+void ocamlcc_store_shared(int64_t *slot, int64_t value)
+{
+    arc_release_val(arc_exchange_slot(slot, value));
+}
+
+bool arc_compare_exchange_slot(int64_t *slot, int64_t expected, int64_t value)
+{
+    SlotLock *lock = lock_slot(slot);
+    bool changed = atomic_compare_exchange_strong_explicit(
+        (_Atomic int64_t *)slot, &expected, value, memory_order_acq_rel, memory_order_acquire);
+    unlock_slot(lock);
+    return changed;
+}
+
 int arc_mutator_enter(void)
 {
     if (tls_os_mutator_active != 0)
         return 0;
+    note_mutator_thread();
     for (;;) {
         while (atomic_load_explicit(&g_cc_waiting, memory_order_acquire) != 0)
             cpu_relax();
-        atomic_fetch_add_explicit(&g_active_mutators, 1, memory_order_acq_rel);
+        /* Publish entry before checking the gate, in the same total
+         * order as closing the gate and checking the count in a trial. */
+        atomic_fetch_add_explicit(&g_active_mutators, 1, memory_order_seq_cst);
         if (atomic_load_explicit(&g_cc_waiting, memory_order_seq_cst) == 0)
             break;
         atomic_fetch_sub_explicit(&g_active_mutators, 1, memory_order_release);
@@ -388,7 +519,8 @@ int64_t caml_update_dummy(int64_t dummy_val, int64_t new_val)
     for (uint32_t i = 0; i < old.count; i++)
         arc_release_val(old.words[i]);
 
-    cc_roots_remove(dhdr);
+    if (is_cycle_candidate_obj(dhdr))
+        cc_forget_candidate(dhdr);
 
     pal_memcpy((void *)(uintptr_t)dummy_val, (const void *)(uintptr_t)new_val,
                nhdr->byte_size);
@@ -404,6 +536,9 @@ int64_t caml_update_dummy(int64_t dummy_val, int64_t new_val)
     if (nhdr->tag == (uint16_t)ARC_TAG_CUSTOM ||
         nhdr->tag == (uint16_t)ARC_TAG_STRING)
         dhdr->reserved = nhdr->reserved;
+    else
+        /* A previous string length or custom kind is not a root index. */
+        atomic_store_explicit(&dhdr->reserved, 0u, memory_order_relaxed);
     /* Preserve dhdr->byte_size so slab_free returns it to its original class. */
 
     /* Retain newly-copied scanned children because [dummy] now owns a ref. */
@@ -465,12 +600,8 @@ typedef struct DropWorklist {
     uint32_t   overflow_len;
 } DropWorklist;
 
-static void work_push(DropWorklist *w, ArcHeader *hdr)
+static __attribute__((noinline)) void work_push_overflow(DropWorklist *w, ArcHeader *hdr)
 {
-    if (w->local_len < LOCAL_DROP_CAP) {
-        w->local[w->local_len++] = hdr;
-        return;
-    }
     if (w->overflow == NULL || w->overflow_len == (uint32_t)DROP_PAGE_CAP) {
         DropPage *pg = (DropPage *)pal_page_alloc(DROP_PAGE_SIZE);
         if (pg == NULL)
@@ -499,35 +630,58 @@ static ArcHeader *work_pop(DropWorklist *w)
     return NULL;
 }
 
+static __attribute__((noinline)) void cc_buffer_root(ArcHeader *hdr, uint32_t state)
+{
+    if (!has_cycle_edges(hdr))
+        return;
+#ifdef OCAMLCC_FREESTANDING
+    if (is_small_immediate_block(hdr))
+        return;
+#endif
+    if (!slab_managed(hdr)) {
+        cc_large_root_add(hdr);
+        return;
+    }
+    /* Concurrent registrars own references until after both marks. The
+     * mutator gate excludes trials. Only the last drop removes a live mark. */
+    slab_mark_root(hdr, true);
+    atomic_store_explicit(&hdr->reserved, state | CC_BUFFERED, memory_order_relaxed);
+}
+
 static inline int release_reference(ArcHeader *hdr)
 {
 #ifdef OCAMLCC_FREESTANDING
     uint32_t rc = atomic_load_explicit(&hdr->refcount, memory_order_relaxed);
-    if (rc == ARC_IMMORTAL)
-        return 0;
-    if (rc > 1u)
-        cc_roots_add(hdr);
-    return refcount_drop_last(hdr, rc);
+    if (rc == 1u)
+        return refcount_drop_last(hdr, rc);
 #else
     uint32_t rc = atomic_load_explicit(&hdr->refcount, memory_order_acquire);
-    if (rc == ARC_IMMORTAL)
-        return 0;
     if (rc == 1u && !might_be_weak_target(hdr))
         return 1;
-    if (rc > 1u)
-        cc_roots_add(hdr);
-    return refcount_drop_last(hdr, rc);
 #endif
+    if (rc == ARC_IMMORTAL)
+        return 0;
+    if (rc > 1u) {
+        uint32_t state = atomic_load_explicit(&hdr->reserved, memory_order_relaxed);
+        if (!(state & CC_BUFFERED))
+            cc_buffer_root(hdr, state);
+    }
+    return refcount_drop_last(hdr, rc);
 }
 
-static inline void drop_child_val(DropWorklist *w, int64_t val, ArcHeader **tail)
+static inline __attribute__((always_inline)) void drop_child_val(
+    DropWorklist *w, int64_t val, ArcHeader **tail)
 {
     if (!is_heap_ptr(val))
         return;
     ArcHeader *chdr = (ArcHeader *)(uintptr_t)val - 1;
     if (release_reference(chdr)) {
-        if (*tail != NULL)
-            work_push(w, *tail);
+        if (*tail != NULL) {
+            if (w->local_len < LOCAL_DROP_CAP)
+                w->local[w->local_len++] = *tail;
+            else
+                work_push_overflow(w, *tail);
+        }
         *tail = chdr;
     }
 }
@@ -537,11 +691,6 @@ static inline void drop_child_val(DropWorklist *w, int64_t val, ArcHeader **tail
 static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
                                                            int free_root)
 {
-#ifdef OCAMLCC_FREESTANDING
-    const memory_order cc_order = memory_order_relaxed;
-#else
-    const memory_order cc_order = memory_order_acquire;
-#endif
     ForeignRelease *foreign_head = NULL, *foreign_tail = NULL;
     int defer_nested_releases = 0;
     DropWorklist w;
@@ -554,7 +703,28 @@ static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
     while (cur != NULL) {
         ArcHeader *tail = NULL;
         uint16_t tag = cur->tag;
-        if (tag == ARC_TAG_PAP) {
+        if (tag < ARC_TAG_ARRAY && arc_has_spare_scan_bit(cur)) {
+            /* This block is retired. Its physical count is stable, and the
+             * same header snapshot gives the weak hint and CC eligibility. */
+            uint16_t scan = atomic_load_explicit(&cur->scan_fields, memory_order_relaxed);
+            uint16_t count = scan & ~ARC_FLAG_WEAK_TARGET;
+            const int64_t *fields = (const int64_t *)(cur + 1);
+            /* Keep single-field boxes, pairs and list cells out of the
+             * loop without changing the order in which children die. */
+            if (count) {
+                drop_child_val(&w, fields[0], &tail);
+                if (count > 1u) {
+                    drop_child_val(&w, fields[1], &tail);
+                    for (uint32_t i = 2; i < count; i++)
+                        drop_child_val(&w, fields[i], &tail);
+                }
+            }
+            if (scan & ARC_FLAG_WEAK_TARGET)
+                clear_weak_target(cur);
+            if (count)
+                cc_forget_candidate(cur);
+            goto reclaim;
+        } else if (tag == ARC_TAG_PAP) {
             ArcPap *p = (ArcPap *)(cur + 1);
             drop_child_val(&w, (int64_t)(uintptr_t)p->orig, &tail);
             uint64_t n = p->n_applied;
@@ -571,6 +741,10 @@ static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
             fiber_destroy((Fiber *)(cur + 1));
         } else if (tag == ARC_TAG_CUSTOM) {
 #ifndef OCAMLCC_FREESTANDING
+#ifdef ARC_LSAN
+            if (arc_pthread_handle(cur->reserved))
+                __lsan_unregister_root_region(cur + 1, sizeof(uint64_t));
+#endif
             void *p = (void *)(uintptr_t)(*(uint64_t *)(cur + 1));
             if (cur->reserved == ARC_CUSTOM_MUTEX)
                 ocamlcc_c_mutex_free(p);
@@ -607,12 +781,10 @@ static __attribute__((noinline)) void release_subtree_slow(ArcHeader *root,
         if (might_be_weak_target(cur))
             clear_weak_target(cur);
 
-        if (((atomic_load_explicit(&cur->reserved, memory_order_relaxed) &
-              CC_BUFFERED) != 0u && is_cycle_candidate_obj(cur)) ||
-            (has_cycle_edges(cur) &&
-             atomic_load_explicit(&g_cc_active, cc_order) != 0))
-            cc_roots_remove(cur);
+        if (has_cycle_edges(cur))
+            cc_forget_candidate(cur);
 
+reclaim:
         account_dead_with_cache(cache, cur);
         if (cur != root || free_root)
             slab_free_with_cache(cache, cur);
@@ -681,6 +853,51 @@ void *arc_drop_reuse(int64_t val)
         release_subtree(hdr, 0);
         return (void *)hdr;
     }
+    return NULL;
+}
+
+/* A profitability hint. Both paths keep an owner regardless of races. */
+int64_t ocamlcc_arc_is_shared(int64_t val)
+{
+    if (!is_heap_ptr(val))
+        return tag_int(0);
+    ArcHeader *hdr = (ArcHeader *)(uintptr_t)val - 1;
+    return tag_int(atomic_load_explicit(&hdr->refcount, memory_order_relaxed) > 1u);
+}
+
+void *arc_take_fields(int64_t *obj, uint32_t n, int reuse)
+{
+    ArcHeader *hdr = (ArcHeader *)obj - 1;
+    /* Only a unique ordinary block without weak upgrades can donate its
+     * outgoing edges. The raw count includes the weak-target flag. */
+    if (atomic_load_explicit(&hdr->refcount, memory_order_acquire) == 1u &&
+        hdr->tag < ARC_TAG_ARRAY && arc_has_spare_scan_bit(hdr)) {
+        uint16_t scan = atomic_load_explicit(&hdr->scan_fields, memory_order_relaxed);
+        if (!(scan & ARC_FLAG_WEAK_TARGET) && scan >= n) {
+            /* Unselected immediates own nothing. Drop any remaining
+             * pointers through the ordinary, stack-safe release path. */
+            for (uint32_t i = n; i < scan; i++) {
+                if (is_heap_ptr(obj[i])) {
+                    for (uint32_t j = 0; j < n; j++)
+                        obj[j] = 1;
+                    release_subtree_slow(hdr, !reuse);
+                    return reuse ? hdr : NULL;
+                }
+            }
+            cc_forget_candidate(hdr);
+            SlabThreadCache *cache = arc_tls_cache();
+            account_dead_with_cache(cache, hdr);
+            if (reuse)
+                return hdr;
+            slab_free_with_cache(cache, hdr);
+            return NULL;
+        }
+    }
+    for (uint32_t i = 0; i < n; i++)
+        arc_retain_val(obj[i]);
+    if (reuse)
+        return arc_drop_reuse((int64_t)(uintptr_t)obj);
+    arc_release(obj);
     return NULL;
 }
 
@@ -762,19 +979,19 @@ int64_t ocamlcc_arc_slab_count(int64_t unit)
 int64_t ocamlcc_arc_live_bytes(int64_t unit)
 {
     (void)unit;
-    return tag_int(arc_memory_stats().live_bytes);
+    return tag_int(arc_counter_snapshot().live_bytes);
 }
 
 int64_t ocamlcc_arc_cycle_roots(int64_t unit)
 {
     (void)unit;
-    return tag_int(arc_memory_stats().cycle_roots);
+    return tag_int(cc_root_count());
 }
 
 int64_t ocamlcc_arc_local_magazine_slots(int64_t unit)
 {
     (void)unit;
-    return tag_int(arc_memory_stats().local_magazine_slots);
+    return tag_int(slab_local_magazine_slots());
 }
 
 ArcMemoryStats arc_memory_stats(void)
@@ -1129,9 +1346,10 @@ int64_t caml_get_minor_free(int64_t ignored)
 static int64_t register_finalizer(int64_t fn, int64_t v, int last)
 {
     ArcHeader *target = is_heap_ptr(v) ? (ArcHeader *)(uintptr_t)v - 1 : NULL;
-    if (target == NULL || target->tag == ARC_TAG_FLOAT ||
-        target->tag == ARC_TAG_LAZY || target->tag == ARC_TAG_FORWARD ||
-        target->tag == ARC_TAG_FORCING || target->byte_size == 0) {
+    uint16_t tag = target != NULL ? arc_load_tag(target) : 0u;
+    if (target == NULL || tag == ARC_TAG_FLOAT ||
+        tag == ARC_TAG_LAZY || tag == ARC_TAG_FORWARD ||
+        tag == ARC_TAG_FORCING || target->byte_size == 0) {
         raise_invalid_arg_imm(g_inv_arg_finalise.str);
         return 1;
     }

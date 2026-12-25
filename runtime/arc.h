@@ -15,7 +15,7 @@
 #define ARC_IMMORTAL 0xFFFFFFFFu
 
 /* Object tags >= 245 are reserved for runtime-managed objects; OCaml
- * algebraic constructors use 0..244. */
+ * algebraic constructors use 0..243 (244 is Forcing_tag). */
 #define ARC_TAG_ARRAY       245u
 #define ARC_TAG_PAP         246u
 #define ARC_TAG_CLOSURE     247u
@@ -49,11 +49,9 @@ typedef struct ArcHeader {
     uint16_t         tag;         /* constructor tag / object kind */
     _Atomic uint16_t scan_fields; /* pointer-field count and weak-target hint */
     uint32_t         byte_size;   /* total size, for slab reuse */
-    /* CC bookkeeping + custom kind. Written under the object's cycle-root shard
-     * lock (and by the collector holding all shards), but read lock-free in
-     * release_subtree's CC_BUFFERED check (while another thread's cc_roots_remove
-     * may swap-move this header and rewrite it), so it must be atomic to be
-     * C11-defined. */
+    /* Cycle state, or a string length / custom kind on unscanned values.
+     * Concurrent slab registrations and large-root vector swaps may write
+     * this word while another owner checks the buffered bit. */
     _Atomic uint32_t reserved;
 } ArcHeader;
 
@@ -63,17 +61,27 @@ _Static_assert(offsetof(ArcHeader, refcount) == 0 &&
                "ArcHeader offsets used by inline reference counting");
 
 
+static inline int arc_scan_bit_available(uint32_t byte_size)
+{
+    return byte_size < ARC_FLAG_WEAK_TARGET * 8u;
+}
+
 static inline int arc_has_spare_scan_bit(const ArcHeader *header)
 {
-    return header->byte_size < ARC_FLAG_WEAK_TARGET * 8u;
+    return arc_scan_bit_available(header->byte_size);
+}
+
+static inline uint16_t arc_decode_scan(uint32_t byte_size, uint16_t count)
+{
+    if (arc_scan_bit_available(byte_size))
+        return (uint16_t)(count & ~ARC_FLAG_WEAK_TARGET);
+    return count;
 }
 
 static inline uint16_t arc_scan_count(const ArcHeader *header)
 {
     uint16_t count = atomic_load_explicit(&header->scan_fields, memory_order_relaxed);
-    if ((count & ARC_FLAG_WEAK_TARGET) != 0 && arc_has_spare_scan_bit(header))
-        return (uint16_t)(count & ~ARC_FLAG_WEAK_TARGET);
-    return count;
+    return arc_decode_scan(header->byte_size, count);
 }
 
 typedef struct ArcClosure {
@@ -90,6 +98,8 @@ typedef struct ArcPap {
 } ArcPap;
 
 void *arc_alloc(uint16_t tag, uint16_t scan_fields, uint32_t byte_size);
+/* A scanned tag-zero pair. Consumes one reference for each field. */
+int64_t *arc_alloc_pair(int64_t first, int64_t second);
 void *arc_alloc_bytes(uint64_t len);
 /* Raw arc_alloc arrays can contain pointers; these generated-array
  * entry points use the immediate-only fast path until a pointer store. */
@@ -102,10 +112,16 @@ void  ocamlcc_release_dead(void *obj);
 void  arc_retain_val(int64_t val);
 void  arc_release_val(int64_t val);
 void *arc_drop_reuse(int64_t val);
+/* Consumes the parent after loading its first n immutable fields once
+ * each. The loads become owned. Optionally return a drop-reuse token. */
+void *arc_take_fields(int64_t *obj, uint32_t n, int reuse);
 void *arc_alloc_reuse(void *reuse_tok, uint16_t tag, uint16_t scan_fields, uint32_t byte_size);
 void *arc_alloc_reuse_or(void *primary, void *fallback, uint16_t tag,
                          uint16_t scan_fields, uint32_t byte_size);
 void  arc_free_reuse(void *reuse_tok);
+/* Tagged, advisory sharing test for choosing a traversal. A concurrent
+ * retain or release can change the count immediately after the load. */
+int64_t ocamlcc_arc_is_shared(int64_t val);
 int64_t arc_live_objects(void);
 int64_t arc_reuse_hits(void);
 int64_t ocamlcc_arc_live(int64_t unit);
@@ -237,5 +253,27 @@ int64_t ocamlcc_apply_n_raw(int64_t clos, int64_t argc, int64_t *argv);
    candidate objects directly outside ocamlcc_apply* during collection. */
 int  arc_mutator_enter(void);
 void arc_mutator_leave(int entered);
+
+/* Threads. While this is zero, one thread runs all OCaml code, and mutable
+ * fields need no lock. It starts at one, so a C host needs to do nothing.
+ * The entry point of an OCaml executable clears it, and Domain.spawn or
+ * Thread.create sets it again before the new thread starts.
+ *
+ * Call arc_threads_begin on an OCaml thread before C code gives a callback
+ * to a thread that C created. Entering the runtime from such a thread also
+ * sets the flag, but an OCaml thread that is between a load and its retain
+ * at that moment would not see it. */
+extern _Atomic uint32_t ocamlcc_threads_started;
+void arc_threads_begin(void);
+/* The calling thread is the only one that uses this runtime so far. */
+void arc_single_thread(void);
+
+/* Both work with or without other threads. The slot is a field of a block
+ * that the caller keeps alive. Load returns an owned value. Exchange takes
+ * ownership of the new value and returns the old one, still owned. */
+int64_t ocamlcc_load_shared(int64_t *slot);
+int64_t arc_exchange_slot(int64_t *slot, int64_t value);
+/* Exchange, then release the old value. */
+void ocamlcc_store_shared(int64_t *slot, int64_t value);
 
 #endif /* OCAMLCC_ARC_H */

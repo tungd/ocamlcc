@@ -226,15 +226,12 @@ static void raise_failure_cstr(const char *msg, size_t len)
     raise_string_arg((int64_t)(uintptr_t)ocamlcc_global_Failure, copy_bytes(msg, len));
 }
 
-int64_t ocamlcc_alloc_float(double d)
-{
-    double *p = (double *)alloc_object((uint16_t)ARC_TAG_FLOAT, 0u, 8u);
-    *p = d;
-    return (int64_t)(uintptr_t)p;
-}
-
 void ocamlcc_store_boxed_float(int64_t *slot, double value)
 {
+    if (arc_has_threads()) {
+        ocamlcc_store_shared(slot, ocamlcc_alloc_float(value));
+        return;
+    }
     int64_t old = *slot;
     if (is_heap_ptr(old)) {
         ArcHeader *hdr = (ArcHeader *)(uintptr_t)old - 1;
@@ -248,15 +245,6 @@ void ocamlcc_store_boxed_float(int64_t *slot, double value)
     }
     *slot = ocamlcc_alloc_float(value);
     arc_release_val(old);
-}
-
-int64_t ocamlcc_alloc_custom(uint32_t kind, uint64_t bits)
-{
-    uint64_t *p = (uint64_t *)arc_alloc((uint16_t)ARC_TAG_CUSTOM, 0u, 8u);
-    ArcHeader *hdr = (ArcHeader *)p - 1;
-    hdr->reserved = kind;
-    *p = bits;
-    return (int64_t)(uintptr_t)p;
 }
 
 /* ---- Named values (Callback.register / caml_named_value) ---- */
@@ -350,19 +338,14 @@ int64_t ocamlcc_gen_array_get(int64_t safe, int64_t arr, int64_t idx_val)
         const double *farr = (const double *)(uintptr_t)arr;
         return ocamlcc_alloc_float(farr[idx]);
     }
-    const int64_t *elems = (const int64_t *)(uintptr_t)arr;
-    int64_t v = elems[idx];
-    arc_retain_val(v);
-    return v;
+    return arc_load_slot((int64_t *)(uintptr_t)arr + idx);
 }
 
 static inline void array_replace_owned(ArcHeader *hdr, int64_t *slot, int64_t value)
 {
     if (is_heap_ptr(value))
         array_enable_scan(hdr);
-    int64_t old = *slot;
-    *slot = value;
-    arc_release_val(old);
+    ocamlcc_store_shared(slot, value);
 }
 
 void ocamlcc_addr_array_set(int64_t arr, int64_t idx_val, int64_t value)
@@ -410,12 +393,30 @@ static int array_words_are_immediate(int64_t arr, const int64_t *words, size_t c
 
 static inline void array_replace_borrowed(int64_t *slot, int64_t value)
 {
-    int64_t old = *slot;
-    if (old == value)
+    if (!arc_has_threads() && *slot == value)
         return;
     arc_retain_val(value);
-    *slot = value;
-    arc_release_val(old);
+    ocamlcc_store_shared(slot, value);
+}
+
+/* Copy words that other threads may change. Returns one of the pointers. */
+static int64_t copy_shared_words(int64_t *to, int64_t *from, size_t count)
+{
+    int64_t pointer = 1;
+    for (size_t i = 0; i < count; i++) {
+        to[i] = ocamlcc_load_shared(&from[i]);
+        if (is_heap_ptr(to[i]))
+            pointer = to[i];
+    }
+    return pointer;
+}
+
+/* Another thread can store the first pointer of an array at any time, so
+ * serialize every threaded store through the slot lock. */
+static void replace_shared_word(ArcHeader *dst, int64_t *to, int64_t *from)
+{
+    int64_t value = ocamlcc_load_shared(from);
+    array_replace_owned(dst, to, value);
 }
 
 int64_t ocamlcc_bulk_array_sub(int64_t src, int64_t off, int64_t len)
@@ -423,6 +424,12 @@ int64_t ocamlcc_bulk_array_sub(int64_t src, int64_t off, int64_t len)
     size_t count = (size_t)(len >> 1);
     size_t start = (size_t)(off >> 1);
     int flat_float = array_is_flat_float(src);
+    if (arc_has_threads() && !flat_float) {
+        int64_t *copy = ocamlcc_alloc_immediate_array((uint32_t)(count * sizeof(*copy)));
+        if (is_heap_ptr(copy_shared_words(copy, (int64_t *)(uintptr_t)src + start, count)))
+            array_enable_scan((ArcHeader *)copy - 1);
+        return (int64_t)(uintptr_t)copy;
+    }
     const void *from = (const char *)(uintptr_t)src + start * sizeof(int64_t);
     int needs_retain = !flat_float && !array_words_are_immediate(src, from, count);
     uint16_t tag = flat_float ? ARC_TAG_FLOAT_ARRAY : ARC_TAG_ARRAY;
@@ -458,6 +465,16 @@ int64_t ocamlcc_bulk_array_blit(int64_t src, int64_t src_off, int64_t dst,
     void *dst_slice = (char *)(uintptr_t)dst + (dst_off >> 1) * 8;
     const int64_t *from = src_slice;
     int64_t *to = dst_slice;
+    if (arc_has_threads() && !src_float) {
+        ArcHeader *hdr = (ArcHeader *)(uintptr_t)dst - 1;
+        int64_t *words = (int64_t *)(uintptr_t)src + (src_off >> 1);
+        bool backwards = src == dst && dst_off > src_off;
+        for (size_t n = 0; n < count; n++) {
+            size_t i = backwards ? count - 1u - n : n;
+            replace_shared_word(hdr, &to[i], &words[i]);
+        }
+        return 1;
+    }
     int immediate = src_float || array_words_are_immediate(src, from, count);
     if (immediate && (src_float || array_words_are_immediate(dst, to, count))) {
         pal_memmove(dst_slice, src_slice, count * sizeof(*to));
@@ -488,7 +505,7 @@ int64_t ocamlcc_bulk_array_fill(int64_t dst, int64_t off, int64_t len, int64_t v
             to[i] = unboxed;
     } else {
         int64_t *to = (int64_t *)(uintptr_t)dst + (off >> 1);
-        if ((value & 1) && array_words_are_immediate(dst, to, count)) {
+        if (!arc_has_threads() && (value & 1) && array_words_are_immediate(dst, to, count)) {
             for (size_t i = 0; i < count; i++)
                 to[i] = value;
         } else {
@@ -654,7 +671,7 @@ int64_t ocamlcc_bulk_compare_bytes(int64_t a, int64_t b)
 
 DEFINE_IMMORTAL_STR(g_inv_arg_cyc_str, "compare: cyclic structure");
 
-enum { CMP_LESS = -1, CMP_EQUAL = 0, CMP_GREATER = 1, CMP_UNORDERED = 2 };
+enum { CMP_LESS = -1, CMP_EQUAL = 0, CMP_GREATER = 1, CMP_UNORDERED = 2, CMP_TAIL = 3 };
 
 static int is_nan_bits(uint64_t bits)
 {
@@ -702,7 +719,7 @@ static __attribute__((noinline)) int compare_float_arrays_raw(
 static int64_t follow_forward(int64_t v, int64_t *steps)
 {
     while (is_heap_ptr(v) &&
-           ((const ArcHeader *)(uintptr_t)v - 1)->tag == (uint16_t)ARC_TAG_FORWARD) {
+           arc_load_tag((const ArcHeader *)(uintptr_t)v - 1) == (uint16_t)ARC_TAG_FORWARD) {
         if (*steps <= 0) {
             raise_invalid_arg_imm(g_inv_arg_cyc_str.str);
             return 0;
@@ -718,124 +735,176 @@ static const struct custom_operations *foreign_custom_ops(int64_t v)
     if (!is_heap_ptr(v))
         return NULL;
     const ArcHeader *header = (const ArcHeader *)(uintptr_t)v - 1;
-    if (header->tag != ARC_TAG_CUSTOM || header->reserved != ARC_CUSTOM_FOREIGN)
+    if (arc_load_tag(header) != ARC_TAG_CUSTOM || header->reserved != ARC_CUSTOM_FOREIGN)
         return NULL;
     return Custom_ops_val(v);
 }
 
-static int val_compare_raw(int64_t a, int64_t b, int total, int depth,
-                           int64_t *steps)
+/* A field that is read during a traversal. Its value stays alive with the
+ * block that holds it unless another thread can replace it. */
+static inline int64_t enter_field(int64_t *slot, bool threads)
 {
-    for (;;) {
-        if (*steps <= 0) {
+    return threads ? ocamlcc_load_shared(slot) : *slot;
+}
+
+static inline void leave_field(int64_t value, bool threads)
+{
+    if (threads)
+        arc_release_val(value);
+}
+
+static int val_compare_raw(int64_t a, int64_t b, int total, int depth, int64_t *steps);
+
+/* Returns CMP_TAIL to continue with the last fields, stored in [next]. */
+static inline __attribute__((always_inline)) int compare_blocks(
+    int64_t a, int64_t b, int total, int depth, int64_t *steps, const bool threads,
+    int64_t next[2])
+{
+    if (*steps <= 0) {
+        raise_invalid_arg_imm(g_inv_arg_cyc_str.str);
+        return 1;
+    }
+    (*steps)--;
+    a = follow_forward(a, steps);
+    if (ocamlcc_get_exn() != 0) return 1;
+    b = follow_forward(b, steps);
+    if (ocamlcc_get_exn() != 0) return 1;
+    if (a == b && (total || !is_heap_ptr(a)))
+        return 0;
+    int ia = (a & 1) != 0;
+    int ib = (b & 1) != 0;
+    if (ia && ib)
+        return (a < b) ? -1 : 1;
+    if (ia || ib) {
+        const struct custom_operations *ops = foreign_custom_ops(ia ? b : a);
+        if (ops != NULL && ops->compare_ext != NULL)
+            return ops->compare_ext(a, b);
+        return ia ? -1 : 1;
+    }
+
+    const ArcHeader *ha = (const ArcHeader *)(uintptr_t)a - 1;
+    const ArcHeader *hb = (const ArcHeader *)(uintptr_t)b - 1;
+    uint16_t raw_a = arc_load_tag(ha);
+    uint16_t raw_b = arc_load_tag(hb);
+    uint16_t ta = raw_a == ARC_TAG_ARRAY || (raw_a == ARC_TAG_FLOAT_ARRAY && ha->byte_size == 0) ? 0 : raw_a;
+    uint16_t tb = raw_b == ARC_TAG_ARRAY || (raw_b == ARC_TAG_FLOAT_ARRAY && hb->byte_size == 0) ? 0 : raw_b;
+    /* A partial application also represents an OCaml function. */
+    if ((ta == ARC_TAG_CLOSURE || ta == ARC_TAG_PAP) &&
+        (tb == ARC_TAG_CLOSURE || tb == ARC_TAG_PAP)) {
+        raise_invalid_arg_imm(g_inv_arg_fn_str.str);
+        return 1;
+    }
+    if (ta != tb)
+        return (ta < tb) ? -1 : 1;
+
+    if (ta == (uint16_t)ARC_TAG_STRING)
+        return bytes_compare_raw(a, b);
+    if (ta == (uint16_t)ARC_TAG_FLOAT)
+        return compare_f64_raw(unbox_float(a), unbox_float(b), total);
+    if (ta == (uint16_t)ARC_TAG_FLOAT_ARRAY) {
+        return compare_float_arrays_raw(
+            a, b, ha->byte_size / 8u, hb->byte_size / 8u, total);
+    }
+    if (ta == (uint16_t)ARC_TAG_CUSTOM) {
+        if (ha->reserved != hb->reserved)
+            return (ha->reserved < hb->reserved) ? -1 : 1;
+        if (ha->reserved == ARC_CUSTOM_FOREIGN) {
+            const struct custom_operations *left = Custom_ops_val(a);
+            const struct custom_operations *right = Custom_ops_val(b);
+            if (left != right) {
+                int order = strcmp(left->identifier, right->identifier);
+                if (order != 0)
+                    return order;
+            }
+            if (left->compare != NULL)
+                return left->compare(a, b);
+        }
+        if (ha->reserved == ARC_CUSTOM_BIGARRAY)
+            return ba_compare((void *)(uintptr_t)a, (void *)(uintptr_t)b, total);
+        if (is_boxed_integer(ha->reserved)) {
+            int64_t va = unbox_custom_i64(a);
+            int64_t vb = unbox_custom_i64(b);
+            return (va < vb) ? -1 : (va > vb ? 1 : 0);
+        }
+        raise_invalid_arg_imm(g_inv_arg_fn_str.str);
+        return 1;
+    }
+
+    /* Objects and extension constructors compare by their unique OID,
+       without following method tables or potentially cyclic fields. */
+    if (ta == 248u && ha->byte_size >= 16 && hb->byte_size >= 16) {
+        int64_t x = ((const int64_t *)(uintptr_t)a)[1];
+        int64_t y = ((const int64_t *)(uintptr_t)b)[1];
+        return x < y ? -1 : x > y ? 1 : 0;
+    }
+
+    if (ta == (uint16_t)ARC_TAG_ARRAY || ta == 248u || ta < 245u) {
+        uint32_t fa = ha->byte_size / 8u;
+        uint32_t fb = hb->byte_size / 8u;
+        if (fa != fb)
+            return (fa < fb) ? -1 : 1;
+        if (fa == 0u)
+            return 0;
+        if (depth >= COMPARE_MAX_DEPTH) {
             raise_invalid_arg_imm(g_inv_arg_cyc_str.str);
             return 1;
         }
-        (*steps)--;
-        a = follow_forward(a, steps);
-        if (ocamlcc_get_exn() != 0) return 1;
-        b = follow_forward(b, steps);
-        if (ocamlcc_get_exn() != 0) return 1;
-        if (a == b && (total || !is_heap_ptr(a)))
-            return 0;
-        int ia = (a & 1) != 0;
-        int ib = (b & 1) != 0;
-        if (ia && ib)
-            return (a < b) ? -1 : 1;
-        if (ia || ib) {
-            const struct custom_operations *ops = foreign_custom_ops(ia ? b : a);
-            if (ops != NULL && ops->compare_ext != NULL)
-                return ops->compare_ext(a, b);
-            return ia ? -1 : 1;
+        int64_t *pa = (int64_t *)(uintptr_t)a;
+        int64_t *pb = (int64_t *)(uintptr_t)b;
+        for (uint32_t i = 0; i + 1u < fa; i++) {
+            int64_t x = enter_field(&pa[i], threads), y = enter_field(&pb[i], threads);
+            int c = val_compare_raw(x, y, total, depth + 1, steps);
+            leave_field(x, threads);
+            leave_field(y, threads);
+            if (c != 0)
+                return c;
         }
-
-        const ArcHeader *ha = (const ArcHeader *)(uintptr_t)a - 1;
-        const ArcHeader *hb = (const ArcHeader *)(uintptr_t)b - 1;
-        uint16_t ta = ha->tag == ARC_TAG_ARRAY || (ha->tag == ARC_TAG_FLOAT_ARRAY && ha->byte_size == 0) ? 0 : ha->tag;
-        uint16_t tb = hb->tag == ARC_TAG_ARRAY || (hb->tag == ARC_TAG_FLOAT_ARRAY && hb->byte_size == 0) ? 0 : hb->tag;
-        /* A partial application also represents an OCaml function. */
-        if ((ta == ARC_TAG_CLOSURE || ta == ARC_TAG_PAP) &&
-            (tb == ARC_TAG_CLOSURE || tb == ARC_TAG_PAP)) {
-            raise_invalid_arg_imm(g_inv_arg_fn_str.str);
-            return 1;
-        }
-        if (ta != tb)
-            return (ta < tb) ? -1 : 1;
-
-        if (ta == (uint16_t)ARC_TAG_STRING)
-            return bytes_compare_raw(a, b);
-        if (ta == (uint16_t)ARC_TAG_FLOAT)
-            return compare_f64_raw(unbox_float(a), unbox_float(b), total);
-        if (ta == (uint16_t)ARC_TAG_FLOAT_ARRAY) {
-            return compare_float_arrays_raw(
-                a, b, ha->byte_size / 8u, hb->byte_size / 8u, total);
-        }
-        if (ta == (uint16_t)ARC_TAG_CUSTOM) {
-            if (ha->reserved != hb->reserved)
-                return (ha->reserved < hb->reserved) ? -1 : 1;
-            if (ha->reserved == ARC_CUSTOM_FOREIGN) {
-                const struct custom_operations *left = Custom_ops_val(a);
-                const struct custom_operations *right = Custom_ops_val(b);
-                if (left != right) {
-                    int order = strcmp(left->identifier, right->identifier);
-                    if (order != 0)
-                        return order;
-                }
-                if (left->compare != NULL)
-                    return left->compare(a, b);
-            }
-            if (ha->reserved == ARC_CUSTOM_BIGARRAY)
-                return ba_compare((void *)(uintptr_t)a, (void *)(uintptr_t)b, total);
-            if (is_boxed_integer(ha->reserved)) {
-                int64_t va = unbox_custom_i64(a);
-                int64_t vb = unbox_custom_i64(b);
-                return (va < vb) ? -1 : (va > vb ? 1 : 0);
-            }
-            raise_invalid_arg_imm(g_inv_arg_fn_str.str);
-            return 1;
-        }
-
-        /* Objects and extension constructors compare by their unique OID,
-           without following method tables or potentially cyclic fields. */
-        if (ta == 248u && ha->byte_size >= 16 && hb->byte_size >= 16) {
-            int64_t x = ((const int64_t *)(uintptr_t)a)[1];
-            int64_t y = ((const int64_t *)(uintptr_t)b)[1];
-            return x < y ? -1 : x > y ? 1 : 0;
-        }
-
-        if (ta == (uint16_t)ARC_TAG_ARRAY || ta == 248u || ta < 245u) {
-            uint32_t fa = ha->byte_size / 8u;
-            uint32_t fb = hb->byte_size / 8u;
-            if (fa != fb)
-                return (fa < fb) ? -1 : 1;
-            if (fa == 0u)
-                return 0;
-            if (depth >= COMPARE_MAX_DEPTH) {
-                raise_invalid_arg_imm(g_inv_arg_cyc_str.str);
-                return 1;
-            }
-            const int64_t *pa = (const int64_t *)(uintptr_t)a;
-            const int64_t *pb = (const int64_t *)(uintptr_t)b;
-            for (uint32_t i = 0; i + 1u < fa; i++) {
-                int c = val_compare_raw(pa[i], pb[i], total, depth + 1, steps);
-                if (c != 0)
-                    return c;
-            }
-            /* Tail-iterate on the last field so long lists compare in O(1) stack. */
-            a = pa[fa - 1u];
-            b = pb[fb - 1u];
-            continue;
-        }
-
-        /* Runtime handles compare by identity. */
-        uintptr_t ua = (uintptr_t)a;
-        uintptr_t ub = (uintptr_t)b;
-        return ua < ub ? -1 : ua > ub ? 1 : 0;
+        /* Tail-iterate on the last field so long lists compare in O(1) stack. */
+        next[0] = enter_field(&pa[fa - 1u], threads);
+        next[1] = enter_field(&pb[fb - 1u], threads);
+        return CMP_TAIL;
     }
+
+    /* Runtime handles compare by identity. */
+    uintptr_t ua = (uintptr_t)a;
+    uintptr_t ub = (uintptr_t)b;
+    return ua < ub ? -1 : ua > ub ? 1 : 0;
+}
+
+static inline __attribute__((always_inline)) int compare_values(
+    int64_t a, int64_t b, int total, int depth, int64_t *steps, const bool threads)
+{
+    int64_t held[2] = { 1, 1 }, next[2] = { 1, 1 };
+    for (;;) {
+        int order = compare_blocks(a, b, total, depth, steps, threads, next);
+        leave_field(held[0], threads);
+        leave_field(held[1], threads);
+        if (order != CMP_TAIL)
+            return order;
+        a = held[0] = next[0];
+        b = held[1] = next[1];
+    }
+}
+
+static __attribute__((noinline)) int compare_shared_values(
+    int64_t a, int64_t b, int total, int depth, int64_t *steps)
+{
+    return compare_values(a, b, total, depth, steps, true);
+}
+
+static int val_compare_raw(int64_t a, int64_t b, int total, int depth, int64_t *steps)
+{
+    if (arc_has_threads())
+        return compare_shared_values(a, b, total, depth, steps);
+    return compare_values(a, b, total, depth, steps, false);
 }
 
 static int val_compare(int64_t a, int64_t b, int total)
 {
+    /* Tagging preserves signed order. Two immediates cannot be forwarding
+     * pointers or invoke a custom comparison, even at a polymorphic call. */
+    if ((a & b & 1) != 0)
+        return (a > b) - (a < b);
     int64_t steps = COMPARE_MAX_STEPS;
     return val_compare_raw(a, b, total, 0, &steps);
 }
@@ -950,6 +1019,7 @@ int64_t caml_hash(int64_t count_val, int64_t limit_val,
         sz = 256;
     uint32_t h = (uint32_t)(seed_val >> 1);
 
+    bool threads = arc_has_threads();
     int64_t queue[256];
     int64_t rd = 0;
     int64_t wr = 1;
@@ -963,7 +1033,7 @@ int64_t caml_hash(int64_t count_val, int64_t limit_val,
             num--;
         } else {
             const ArcHeader *hdr = (const ArcHeader *)(uintptr_t)v - 1;
-            uint16_t tag = hdr->tag;
+            uint16_t tag = arc_load_tag(hdr);
             if (tag == (uint16_t)ARC_TAG_STRING) {
                 h = hash_mix_string(h, v);
                 num--;
@@ -987,7 +1057,7 @@ int64_t caml_hash(int64_t count_val, int64_t limit_val,
                 while (steps > 0) {
                     v = ((const int64_t *)(uintptr_t)v)[0];
                     if ((v & 1) != 0 ||
-                        ((const ArcHeader *)(uintptr_t)v - 1)->tag != (uint16_t)ARC_TAG_FORWARD) {
+                        arc_load_tag((const ArcHeader *)(uintptr_t)v - 1) != (uint16_t)ARC_TAG_FORWARD) {
                         ok = 1;
                         break;
                     }
@@ -1018,11 +1088,11 @@ int64_t caml_hash(int64_t count_val, int64_t limit_val,
             } else if (tag == (uint16_t)ARC_TAG_ARRAY || tag < 245u) {
                 uint32_t wosize = hdr->byte_size / 8u;
                 h = hash_mix32(h, (wosize << 10) | (uint32_t)(tag == ARC_TAG_ARRAY ? 0 : tag));
-                const int64_t *fields = (const int64_t *)(uintptr_t)v;
+                int64_t *fields = (int64_t *)(uintptr_t)v;
                 for (uint32_t i = 0u; i < wosize; i++) {
                     if (wr >= sz)
                         break;
-                    queue[wr++] = fields[i];
+                    queue[wr++] = enter_field(&fields[i], threads);
                 }
             } else if (tag == (uint16_t)ARC_TAG_CLOSURE) {
                 const ArcClosure *c = (const ArcClosure *)(uintptr_t)v;
@@ -1031,14 +1101,14 @@ int64_t caml_hash(int64_t count_val, int64_t limit_val,
                 num--;
             } else if (tag == (uint16_t)ARC_TAG_LAZY ||
                        tag == (uint16_t)ARC_TAG_FORCING) {
-                uint32_t otag = (tag == (uint16_t)ARC_TAG_LAZY) ? 246u : 249u;
+                uint32_t otag = (tag == (uint16_t)ARC_TAG_LAZY) ? 246u : 244u;
                 uint32_t wosize = hdr->byte_size / 8u;
                 h = hash_mix32(h, (wosize << 10) | otag);
-                const int64_t *fields = (const int64_t *)(uintptr_t)v;
+                int64_t *fields = (int64_t *)(uintptr_t)v;
                 for (uint32_t i = 0u; i < wosize; i++) {
                     if (wr >= sz)
                         break;
-                    queue[wr++] = fields[i];
+                    queue[wr++] = enter_field(&fields[i], threads);
                 }
             } else {
                 /* Abstract/Channel/Other: do nothing */
@@ -1046,6 +1116,8 @@ int64_t caml_hash(int64_t count_val, int64_t limit_val,
         }
     }
 
+    for (int64_t i = 1; i < wr; i++)
+        leave_field(queue[i], threads);
     h = hash_final_mix(h);
     return tag_int((int64_t)(h & 0x3fffffffu));
 }
@@ -1159,7 +1231,7 @@ void ocamlcc_run_at_exit(void)
 #ifndef OCAMLCC_FREESTANDING
 /* Without Printexc in the linked units there is no registered handler.
  * These immortal blocks use the Known_location layout in Codegen_ctx. */
-static void print_uncaught_trace(void)
+static void print_uncaught_trace(FILE *out)
 {
     FiberShadowStack *trace = &arc_fiber_current()->trace;
     for (uint64_t *entry = trace->base; entry != trace->next; ++entry) {
@@ -1168,12 +1240,12 @@ static void print_uncaught_trace(void)
         const char *action = site[0] != 1
             ? (first ? "Raised at" : "Re-raised at")
             : (first ? "Raised by primitive operation at" : "Called from");
-        fprintf(stderr, "%s %s in file \"%s\", line%s %d", action,
+        fprintf(out, "%s %s in file \"%s\", line%s %d", action,
                 (const char *)(uintptr_t)site[8], (const char *)(uintptr_t)site[1],
                 site[2] == site[5] ? "" : "s", (int)(site[2] >> 1));
         if (site[2] != site[5])
-            fprintf(stderr, "-%d", (int)(site[5] >> 1));
-        fprintf(stderr, ", characters %d-%d\n", (int)(site[3] >> 1), (int)(site[6] >> 1));
+            fprintf(out, "-%d", (int)(site[5] >> 1));
+        fprintf(out, ", characters %d-%d\n", (int)(site[3] >> 1), (int)(site[6] >> 1));
     }
 }
 #endif
@@ -1194,8 +1266,20 @@ _Noreturn void ocamlcc_uncaught_exception(void)
     } else {
         char message[512];
         ocamlcc_format_exn(exn, message, sizeof(message));
+        /* As in stock OCaml, buffered output comes before the message.
+         * A hook can raise and reset the trace, so format it first. */
+        char *trace = NULL;
+        size_t trace_len = 0;
+        FILE *out = open_memstream(&trace, &trace_len);
+        if (out != NULL) {
+            print_uncaught_trace(out);
+            fclose(out);
+        }
+        ocamlcc_run_at_exit();
         fprintf(stderr, "Fatal error: exception %s\n", message);
-        print_uncaught_trace();
+        if (trace != NULL)
+            fwrite(trace, 1, trace_len, stderr);
+        free(trace);
         arc_release_val(exn);
     }
     exit(2);
@@ -1226,34 +1310,21 @@ static inline void mark_obj_pointer_store(int64_t obj_val, int64_t new_val)
 
 /* ---- Atomics ---- */
 
-/* Readers must retain a heap value before any writer can detach it.
- * Keep destruction outside this lock. Integer fetch-add owns no pointers. */
-static ArcSpinLock atomic_field_lock;
+/* Integer fetch-add owns no pointers, so it needs no slot lock. */
 
 int64_t caml_atomic_load_field(int64_t obj_val, int64_t idx_val)
 {
-    int64_t idx = idx_val >> 1;
-    _Atomic int64_t *slot = ((_Atomic int64_t *)(uintptr_t)obj_val) + idx;
-    arc_lock(&atomic_field_lock);
-    int64_t v = atomic_load_explicit(slot, memory_order_acquire);
-    arc_retain_val(v);
-    arc_unlock(&atomic_field_lock);
-    return v;
+    return arc_load_slot((int64_t *)(uintptr_t)obj_val + (idx_val >> 1));
 }
 
 int64_t caml_atomic_cas_field(int64_t obj_val, int64_t idx_val,
                               int64_t expected_val, int64_t desired_val)
 {
-    int64_t idx = idx_val >> 1;
-    _Atomic int64_t *slot = ((_Atomic int64_t *)(uintptr_t)obj_val) + idx;
     arc_retain_val(desired_val);
-    int64_t cur = expected_val;
-    arc_lock(&atomic_field_lock);
     /* Publish the scan bit before any successful pointer store. */
     mark_obj_pointer_store(obj_val, desired_val);
-    int changed = atomic_compare_exchange_strong_explicit(
-        slot, &cur, desired_val, memory_order_acq_rel, memory_order_acquire);
-    arc_unlock(&atomic_field_lock);
+    bool changed = arc_compare_exchange_slot(
+        (int64_t *)(uintptr_t)obj_val + (idx_val >> 1), expected_val, desired_val);
     arc_release_val(changed ? expected_val : desired_val);
     return changed ? 3 : 1;
 }
@@ -1261,14 +1332,9 @@ int64_t caml_atomic_cas_field(int64_t obj_val, int64_t idx_val,
 int64_t caml_atomic_exchange_field(int64_t obj_val, int64_t idx_val,
                                    int64_t desired_val)
 {
-    int64_t idx = idx_val >> 1;
-    _Atomic int64_t *slot = ((_Atomic int64_t *)(uintptr_t)obj_val) + idx;
     arc_retain_val(desired_val);
-    arc_lock(&atomic_field_lock);
     mark_obj_pointer_store(obj_val, desired_val);
-    int64_t old = atomic_exchange_explicit(slot, desired_val, memory_order_acq_rel);
-    arc_unlock(&atomic_field_lock);
-    return old;
+    return arc_exchange_slot((int64_t *)(uintptr_t)obj_val + (idx_val >> 1), desired_val);
 }
 
 int64_t caml_atomic_fetch_add_field(int64_t obj_val, int64_t idx_val,
@@ -1345,8 +1411,11 @@ int64_t ocamlcc_raw_fd_write(int64_t fd_val, int64_t buf_val,
         int fd = (int)(fd_val >> 1);
         while (len > 0) {
             int64_t n = pal_fd_write(fd, buffer, len);
-            if (n < 0)
-                return syscall_unit(-1);
+            if (n <= 0) {
+                /* A nonempty write must advance the cursor or stop. */
+                raise_sys_error_errno(n < 0 ? errno : EIO);
+                return 1;
+            }
             buffer += n;
             len -= (size_t)n;
         }
@@ -1411,7 +1480,7 @@ static uint16_t ocaml_object_tag(uint16_t tag)
     case ARC_TAG_ARRAY: return 0;
     case ARC_TAG_PAP: return ARC_TAG_CLOSURE;
     case ARC_TAG_LAZY: return 246;
-    case ARC_TAG_FORCING: return 249;
+    case ARC_TAG_FORCING: return 244;
     case ARC_TAG_FORWARD: return 250;
     default: return tag;
     }
@@ -1422,7 +1491,7 @@ int64_t caml_obj_tag(int64_t v)
     if (!is_heap_ptr(v))
         return tag_int(1000); /* Int_tag */
     const ArcHeader *hdr = (const ArcHeader *)(uintptr_t)v - 1;
-    return tag_int(ocaml_object_tag(hdr->tag));
+    return tag_int(ocaml_object_tag(arc_load_tag(hdr)));
 }
 
 int64_t caml_hexstring_of_float(int64_t f_val, int64_t prec_val, int64_t sign_val)
@@ -1781,6 +1850,7 @@ static void *thread_worker(void *p)
 int64_t caml_ml_thread_spawn(int64_t fn)
 {
     pthread_once(&initial_thread_once, record_initial_thread);
+    arc_threads_begin();
     OcamlccThreadCtx *ctx = malloc(sizeof *ctx);
     if (ctx == NULL)
         pal_abort();
@@ -1938,22 +2008,14 @@ int64_t caml_ml_cpu_count(int64_t unit)
 
 int64_t caml_obj_field(int64_t obj_val, int64_t idx_val)
 {
-    int64_t idx = idx_val >> 1;
-    const int64_t *fields = (const int64_t *)(uintptr_t)obj_val;
-    int64_t v = fields[idx];
-    arc_retain_val(v);
-    return v;
+    return arc_load_slot((int64_t *)(uintptr_t)obj_val + (idx_val >> 1));
 }
 
 int64_t caml_obj_set_field(int64_t obj_val, int64_t idx_val, int64_t new_val)
 {
-    int64_t idx = idx_val >> 1;
-    int64_t *fields = (int64_t *)(uintptr_t)obj_val;
-    int64_t old_v = fields[idx];
     arc_retain_val(new_val);
     mark_obj_pointer_store(obj_val, new_val);
-    fields[idx] = new_val;
-    arc_release_val(old_v);
+    ocamlcc_store_shared((int64_t *)(uintptr_t)obj_val + (idx_val >> 1), new_val);
     return 1;
 }
 
@@ -1965,7 +2027,7 @@ int64_t caml_obj_set_field(int64_t obj_val, int64_t idx_val, int64_t new_val)
 static inline uint16_t map_ocaml_tag_to_arc(int64_t ocaml_tag)
 {
     if (ocaml_tag == 246) return (uint16_t)ARC_TAG_LAZY;
-    if (ocaml_tag == 249) return (uint16_t)ARC_TAG_FORCING;
+    if (ocaml_tag == 244) return (uint16_t)ARC_TAG_FORCING;
     if (ocaml_tag == 250) return (uint16_t)ARC_TAG_FORWARD;
     return (uint16_t)ocaml_tag;
 }
@@ -1985,16 +2047,16 @@ int64_t caml_lazy_update_to_forcing(int64_t blk_val)
     if (!is_heap_ptr(blk_val))
         return tag_int(1);
     ArcHeader *hdr = (ArcHeader *)(uintptr_t)blk_val - 1;
-    if (hdr->tag != (uint16_t)ARC_TAG_LAZY)
-        return tag_int(1);
-    hdr->tag = (uint16_t)ARC_TAG_FORCING;
-    return tag_int(0);
+    uint16_t lazy = ARC_TAG_LAZY;
+    /* Only one thread may take the closure. */
+    return tag_int(!__atomic_compare_exchange_n(&hdr->tag, &lazy, (uint16_t)ARC_TAG_FORCING, false,
+                                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
 }
 
 static int64_t set_lazy_tag(int64_t blk_val, uint16_t tag)
 {
     if (is_heap_ptr(blk_val))
-        (((ArcHeader *)(uintptr_t)blk_val) - 1)->tag = tag;
+        __atomic_store_n(&((ArcHeader *)(uintptr_t)blk_val - 1)->tag, tag, __ATOMIC_RELEASE);
     return 1;
 }
 
@@ -2040,7 +2102,7 @@ int64_t dup_with_tag(int64_t v, int override_tag, uint16_t new_atag)
     if (!is_heap_ptr(v))
         return v;
     const ArcHeader *hdr = (const ArcHeader *)(uintptr_t)v - 1;
-    uint16_t src_tag = hdr->tag;
+    uint16_t src_tag = arc_load_tag(hdr);
 
     if (src_tag == (uint16_t)ARC_TAG_STRING)
         return copy_bytes((const void *)(uintptr_t)v, hdr->reserved);
@@ -2069,6 +2131,12 @@ int64_t dup_with_tag(int64_t v, int override_tag, uint16_t new_atag)
         uint16_t scan = tag == ARC_TAG_ARRAY ? (uint16_t)(pointers != 0u)
             : (count > UINT16_MAX ? UINT16_MAX : (uint16_t)count);
         dst = alloc_object(tag, scan, hdr->byte_size);
+    }
+    if (arc_has_threads() && src_tag != ARC_TAG_FLOAT_ARRAY &&
+        src_tag != ARC_TAG_CLOSURE && src_tag != ARC_TAG_PAP) {
+        int64_t pointer = copy_shared_words(dst, (int64_t *)(uintptr_t)v, hdr->byte_size / 8u);
+        mark_obj_pointer_store((int64_t)(uintptr_t)dst, pointer);
+        return (int64_t)(uintptr_t)dst;
     }
     if (hdr->byte_size > 0u)
         pal_memcpy(dst, (const void *)(uintptr_t)v, hdr->byte_size);
@@ -2111,6 +2179,7 @@ int64_t caml_obj_add_offset(int64_t v, int64_t off_val)
 
 typedef struct ReachableWords {
     CCVec work;
+    CCVec held; /* owned, because another thread can detach them */
     ArcPointerSet visited;
 } ReachableWords;
 
@@ -2125,6 +2194,11 @@ static void rw_push_val(int64_t val, void *ctx)
         ccvec_push(&walk->work, hdr);
 }
 
+static uint64_t reachable_block_words(uint32_t byte_size)
+{
+    return ((uint64_t)byte_size + sizeof(ArcHeader) + 7u) / 8u;
+}
+
 int64_t caml_obj_reachable_words(int64_t v)
 {
     ReachableWords walk = {0};
@@ -2132,15 +2206,30 @@ int64_t caml_obj_reachable_words(int64_t v)
     uint64_t words = 0u;
     while (walk.work.len > 0u) {
         ArcHeader *cur = walk.work.data[--walk.work.len];
-        words += (uint64_t)((cur->byte_size + 7u) / 8u + 2u);
-        if (cur->tag == ARC_TAG_CUSTOM && cur->reserved == ARC_CUSTOM_BIGARRAY) {
+        uint16_t cur_tag = arc_load_tag(cur);
+        words += reachable_block_words(cur->byte_size);
+        if (cur_tag == ARC_TAG_CUSTOM && cur->reserved == ARC_CUSTOM_BIGARRAY) {
             ArcBigarray *array = (ArcBigarray *)(cur + 1);
             rw_push_val((int64_t)(uintptr_t)array->backing, &walk);
-        } else if (cur->tag != ARC_TAG_FIBER) {
+        } else if (arc_has_threads() && cur_tag != ARC_TAG_PAP && cur_tag != ARC_TAG_FIBER) {
+            ArcWordChildren children = arc_word_children(cur, cur + 1);
+            for (uint32_t i = 0; i < children.count; i++) {
+                int64_t child = ocamlcc_load_shared((int64_t *)&children.words[i]);
+                size_t queued = walk.work.len;
+                rw_push_val(child, &walk);
+                if (walk.work.len != queued)
+                    ccvec_push(&walk.held, (ArcHeader *)(uintptr_t)child - 1);
+                else
+                    arc_release_val(child);
+            }
+        } else if (cur_tag != ARC_TAG_FIBER) {
             cc_visit_children(cur, rw_push_val, &walk);
         }
     }
 
+    for (size_t i = 0; i < walk.held.len; i++)
+        arc_release(walk.held.data[i] + 1);
+    ccvec_free(&walk.held);
     ccvec_free(&walk.work);
     if (walk.visited.keys != NULL)
         pal_page_free(walk.visited.keys, walk.visited.capacity * sizeof(uintptr_t));
@@ -2291,6 +2380,12 @@ int64_t caml_get_continuation_callstack(int64_t cont, int64_t n)
 
 /* Thin object-introspection helpers for pure OCaml Marshal */
 
+int64_t ocamlcc_has_threads(int64_t unit)
+{
+    (void)unit;
+    return tag_int(arc_has_threads());
+}
+
 int64_t ocamlcc_ptr_id(int64_t v)
 {
     if (!is_heap_ptr(v))
@@ -2303,7 +2398,7 @@ int64_t ocamlcc_marshal_kind(int64_t v)
     if (!is_heap_ptr(v))
         return tag_int(-1);
     const ArcHeader *h = (const ArcHeader *)(uintptr_t)v - 1;
-    uint16_t tag = h->tag;
+    uint16_t tag = arc_load_tag(h);
     if (tag == (uint16_t)ARC_TAG_CUSTOM) {
         if (h->reserved == ARC_CUSTOM_INT32) return tag_int(300);
         if (h->reserved == ARC_CUSTOM_INT64) return tag_int(301);
