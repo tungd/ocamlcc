@@ -6,6 +6,9 @@ val native_scalar : Primitive.native_repr -> scalar_rep option
    are separate regions and are entered explicitly by their callers. *)
 val map_arms : (aexpr -> aexpr) -> ('key * aexpr) list -> ('key * aexpr) list
 val map_switch_cases : (aexpr -> aexpr) -> switch_cases -> switch_cases
+
+(* Evaluate for effect only. A result of any type dies where it is produced. *)
+val discard_result : aexpr -> aexpr
 val constant_of_atom : atom -> const_item option
 
 val fold_children : ?stop:('a -> bool) -> ('a -> aexpr -> 'a) -> 'a -> aexpr -> 'a

@@ -9,6 +9,22 @@ let map_switch_cases visit cases =
                blocks = map_arms visit cases.blocks;
                fail = Option.map visit cases.fail }
 
+let rec discard_result = function
+  | Halt _ -> Halt Unit
+  | Let (id, ce, body) -> Let (id, ce, discard_result body)
+  | MutLet (id, ce, body) -> MutLet (id, ce, discard_result body)
+  | LetJoin (id, rhs, body) -> LetJoin (id, rhs, discard_result body)
+  | LetRec (defs, body) -> LetRec (defs, discard_result body)
+  | If (test, yes, no) -> If (test, discard_result yes, discard_result no)
+  | Switch (value, ({ result_rep = None; _ } as cases)) ->
+      Switch (value, map_switch_cases discard_result cases)
+  | StringSwitch (value, cases, fail) ->
+      StringSwitch (value, map_arms discard_result cases, Option.map discard_result fail)
+  | StaticCatch (body, label, params, handler, None) ->
+      StaticCatch (discard_result body, label, params, discard_result handler, None)
+  | TryWith (body, exn, handler) -> TryWith (discard_result body, exn, discard_result handler)
+  | expr -> expr
+
 let constant_of_atom = function
   | Int n -> Some (C_int n)
   | Unit -> Some (C_int 0)

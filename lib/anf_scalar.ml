@@ -377,63 +377,62 @@ let direct_scalar_call target args =
       Some (DirectScalarApp (target, sym, sig_, args), sig_.return_rep)
   | _ -> None
 
-let call_uses_only_double_param ?(before_specialization = false) id expr =
-  let exception Boxed_use in
-  let check_atoms s = if Ident.Set.mem id s then raise Boxed_use in
+(* Scalar chains stop at joins. Across a whole function an immutable double
+   can still stay raw if every use is numeric. A boxed use on any path,
+   including a closure capture, disqualifies the binding on all paths. *)
+let unboxed_doubles ?(before_specialization = false) initial expr =
+  let candidates = ref initial in
+  let exclude ids = candidates := Ident.Set.diff !candidates ids in
+  let exclude_atom value = exclude (Variables.atom Ident.Set.empty value) in
   let scalar_operand rep = function
-    | Boxed_scalar (Var v) when Ident.same v id && rep = Double_scalar -> Raw_scalar id
+    | Boxed_scalar (Var v) when rep = Double_scalar -> Raw_scalar v
     | operand -> operand
   in
-  let rec check_aexpr expr =
+  let rec visit expr =
     (match expr with
-    | Halt value | Raise (_, _, value) | If (value, _, _) | ScalarIf (_, value, _, _)
-    | Switch (value, _) | StringSwitch (value, _, _) ->
-        check_atoms (Variables.atom Ident.Set.empty value)
-    | HaltScalar v -> check_atoms (Ident.Set.singleton v)
-    | StaticRaise (_, args) -> List.iter (fun a -> check_atoms (Variables.atom Ident.Set.empty a)) args
-    | For (_, first, last, _, _) ->
-        check_atoms (Variables.atom Ident.Set.empty first);
-        check_atoms (Variables.atom Ident.Set.empty last)
-    | Let (_, ce, _) | MutLet (_, ce, _) ->
-        let ce = match ce with
-          | DirectApp (target, args) when before_specialization ->
-              Option.fold ~none:ce ~some:fst (direct_scalar_call target args)
-          | _ -> ce
-        in
-        let ce' = map_scalar_operands ~float_fields:true ~byte_stores:false scalar_operand ce in
-        check_atoms (Variables.computation ~include_raw:false free_vars Ident.Set.empty ce')
-    | LetRec (defs, _) ->
-        List.iter (fun (rb : rec_binding) -> check_atoms (free_vars rb.def.body)) defs
-    | _ -> ());
-    iter_children check_aexpr expr
+     | Let (id, BoxScalar (Double_scalar, _), _) when not before_specialization ->
+         candidates := Ident.Set.add id !candidates
+     | _ -> ());
+    if not (Ident.Set.is_empty !candidates) then (
+      match expr with
+      | Halt value | Raise (_, _, value) | If (value, _, _) | ScalarIf (_, value, _, _)
+      | Switch (value, _) | StringSwitch (value, _, _) -> exclude_atom value
+      | HaltScalar v -> candidates := Ident.Set.remove v !candidates
+      | StaticRaise (_, args) -> List.iter exclude_atom args
+      | For (_, first, last, _, _) -> exclude_atom first; exclude_atom last
+      | Let (_, ce, _) | MutLet (_, ce, _) ->
+          let ce = match ce with
+            | DirectApp (target, args) when before_specialization ->
+                Option.fold ~none:ce ~some:fst (direct_scalar_call target args)
+            | _ -> ce
+          in
+          let ce = map_scalar_operands ~float_fields:true ~byte_stores:false scalar_operand ce in
+          exclude (Variables.computation ~include_raw:false free_vars Ident.Set.empty ce)
+      | LetRec (defs, _) ->
+          List.iter (fun (rb : rec_binding) -> exclude (function_free_vars rb.def)) defs
+      | _ -> ());
+    if not before_specialization || not (Ident.Set.is_empty !candidates) then
+      iter_children visit expr
   in
-  try check_aexpr expr; true with Boxed_use -> false
+  visit expr;
+  !candidates
 
-let replace_double_params ids expr =
+let replace_doubles ids expr =
   if Ident.Set.is_empty ids then expr
   else
     let scalar_operand rep = function
-      | Boxed_scalar (Var v) when Ident.Set.mem v ids && rep = Double_scalar -> Raw_scalar v
+      | Boxed_scalar (Var v) when rep = Double_scalar && Ident.Set.mem v ids -> Raw_scalar v
       | operand -> operand
     in
-    let rewrite_ce ce = map_scalar_operands ~float_fields:true ~byte_stores:false scalar_operand ce in
-    let rec walk = function
-      | Let (id, ce, body) -> Let (id, rewrite_ce ce, walk body)
-      | MutLet (id, ce, body) -> MutLet (id, rewrite_ce ce, walk body)
-      | LetJoin (id, rhs, body) -> LetJoin (id, walk rhs, walk body)
-      | If (cond, yes, no) -> If (cond, walk yes, walk no)
-      | ScalarIf (rep, cond, yes, no) -> ScalarIf (rep, cond, walk yes, walk no)
-      | Switch (v, cases) -> Switch (v, map_switch_cases walk cases)
-      | StringSwitch (v, cases, fail) ->
-          StringSwitch (v, map_arms walk cases, Option.map walk fail)
-      | StaticCatch (body, label, params, handler, rep) ->
-          StaticCatch (walk body, label, params, walk handler, rep)
-      | While (cond, body) -> While (walk cond, walk body)
-      | For (id, first, last, dir, body) -> For (id, first, last, dir, walk body)
-      | TryWith (body, exn, handler) -> TryWith (walk body, exn, walk handler)
-      | expr -> expr
+    let rewrite = map_scalar_operands ~float_fields:true ~byte_stores:false scalar_operand in
+    let rec walk ~tail = function
+      | Let (id, BoxScalar (Double_scalar, value), body) when Ident.Set.mem id ids ->
+          Let (id, rewrite (ScalarValue (Double_scalar, value)), walk ~tail body)
+      | Let (id, ce, body) -> Let (id, rewrite ce, walk ~tail body)
+      | MutLet (id, ce, body) -> MutLet (id, rewrite ce, walk ~tail body)
+      | expr -> map_loop_children walk ~tail expr
     in
-    walk expr
+    walk ~tail:false expr
 
 let analyze_fun_uses ~is_pure fn arity expr =
   let calls = ref [] and escapes = ref false in
@@ -617,20 +616,15 @@ and specialize_scalar_def ?(numeric_results = fun () -> false) env lf =
     | Some rep -> specialize_scalar_arm rep [] body
     | None -> body
   in
-  let param_reps =
-    List.map (fun (pid, kind) ->
-      if kind = Lambda.Pfloatval && call_uses_only_double_param pid body then
-        Some Double_scalar
-      else None) lf.params
-  in
+  let doubles = List.fold_left (fun ids (id, kind) ->
+    if kind = Lambda.Pfloatval then Ident.Set.add id ids else ids)
+    Ident.Set.empty lf.params in
+  let unboxed = unboxed_doubles doubles body in
+  let param_reps = List.map (fun (pid, _) ->
+    if Ident.Set.mem pid unboxed then Some Double_scalar else None) lf.params in
   if not (List.exists Option.is_some param_reps || Option.is_some return_rep) then None
   else
-    let unboxed_ids =
-      List.fold_left2 (fun acc (pid, _) rep ->
-        match rep with Some Double_scalar -> Ident.Set.add pid acc | _ -> acc)
-        Ident.Set.empty lf.params param_reps
-    in
-    let body = replace_double_params unboxed_ids body in
+    let body = replace_doubles unboxed body in
     let scalar_params =
       List.filter_map (fun ((pid, _), rep) -> Option.map (fun r -> pid, r) rep)
         (List.combine lf.params param_reps)
@@ -658,7 +652,9 @@ and specialize_let_chain env bindings = function
       if in_place then
         let numeric_results () =
           List.for_all (function
-            | Some (result, next) -> call_uses_only_double_param ~before_specialization:true result next
+            | Some (result, next) ->
+                let result_id = Ident.Set.singleton result in
+                Ident.Set.mem result (unboxed_doubles ~before_specialization:true result_id next)
             | None -> false) calls
         in
         match specialize_scalar_def ~numeric_results env lf with
@@ -745,7 +741,12 @@ and specialize_let_chain env bindings = function
       else List.fold_left (fun body (id, binding) -> bind_scalar_chain id binding body) tail bindings
 
 and specialize_scalar_function env lf =
-  with_entry_poll { lf with body = specialize_scalar_bindings env lf.body }
+  let body = specialize_scalar_bindings env lf.body in
+  let body =
+    if env.enable_scalar_workers then replace_doubles (unboxed_doubles Ident.Set.empty body) body
+    else body
+  in
+  with_entry_poll { lf with body }
 
 let run ?(exported = []) ?(enable_scalar_workers = false) program =
   let exported_workers = ref Ident.Map.empty in

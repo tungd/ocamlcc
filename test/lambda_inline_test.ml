@@ -166,7 +166,7 @@ let () =
   let il = il.ssa in
   let first = function_body il "first" in
   forbid first "ocamlcc_Inline_provider.pair";
-  forbid first "call extern $arc_alloc(";
+  forbid first "call extern $arc_alloc";
   require il "call extern $ocamlcc_init_Inline_provider(";
   require (function_body il "opaque") "ocamlcc_Inline_provider.pair";
   let forwarded = compile (Pipeline.compile_source

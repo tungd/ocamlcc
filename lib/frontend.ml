@@ -60,13 +60,14 @@ let error_msg exn =
       | Location.Error err -> render err
       | _ -> fallback ())
 
-let with_flags ~include_dirs ~emit_cmi ~nopervasives ~nostdlib
+let with_flags ~include_dirs ~emit_cmi ~nopervasives ~nostdlib ?interface_cmi
     ?(hidden_include_dirs = []) ?(no_alias_deps = false) ?(nolabels = false)
     ?(open_modules = []) f =
   let flags = Misc.[
     R (Clflags.include_dirs, include_dirs);
     R (Clflags.hidden_include_dirs, hidden_include_dirs);
     R (Clflags.dont_write_files, not emit_cmi);
+    R (Clflags.cmi_file, interface_cmi);
     R (Clflags.nopervasives, nopervasives);
     R (Clflags.no_std_include, nostdlib);
     R (Clflags.no_alias_deps, no_alias_deps);
@@ -150,13 +151,13 @@ let with_interface_env ?(include_dirs = []) ?hidden_include_dirs ?(nostdlib = fa
         Ok (f env parsetree)))
   with exn -> Error { msg = error_msg exn }
 
-let with_implementation ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?(emit_cmi = false)
+let with_implementation ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_prefix ?interface_cmi ?(emit_cmi = false)
     ?(nopervasives = false) ?(nostdlib = false) ?(no_alias_deps = false)
     ?(nolabels = false) ?(open_modules = [])
     ?source_file ~filename ~modname source visit =
   let source_file = Option.value ~default:filename source_file in
   try
-    with_flags ~include_dirs ?hidden_include_dirs ~emit_cmi ~nopervasives ~nostdlib ~no_alias_deps
+    with_flags ~include_dirs ?hidden_include_dirs ?interface_cmi ~emit_cmi ~nopervasives ~nostdlib ~no_alias_deps
       ~nolabels ~open_modules
       (with_parsed_env Parse.implementation ~filename ~source ast (fun parsetree env ->
         Compile_profile.mark modname "parsed";
@@ -170,11 +171,11 @@ let with_implementation ?ast ?(include_dirs = []) ?hidden_include_dirs ?output_p
         Ok (visit unit_info impl)))
   with exn -> Error { msg = error_msg exn }
 
-let compile_unit ?ast ?include_dirs ?hidden_include_dirs ?output_prefix ?(emit_cmi = false)
+let compile_unit ?ast ?include_dirs ?hidden_include_dirs ?output_prefix ?interface_cmi ?(emit_cmi = false)
     ?nopervasives ?nostdlib ?no_alias_deps ?nolabels ?open_modules ~resolve_imports
     ?source_file ~filename ~modname source =
   let source_file = Option.value ~default:filename source_file in
-  with_implementation ?ast ?include_dirs ?hidden_include_dirs ?output_prefix ~emit_cmi
+  with_implementation ?ast ?include_dirs ?hidden_include_dirs ?output_prefix ?interface_cmi ~emit_cmi
     ?nopervasives ?nostdlib ?no_alias_deps ?nolabels ?open_modules ~source_file
     ~filename ~modname source (fun unit_info impl ->
         let program, nonsuspending_externals =
@@ -190,13 +191,13 @@ let compile_unit ?ast ?include_dirs ?hidden_include_dirs ?output_prefix ?(emit_c
           | path -> Some path
           | exception Not_found -> None
         in
-        let interface =
-          if Sys.file_exists (Filename.remove_extension source_file ^ ".mli") then
-            find_cmi modname
-          else if emit_cmi then
-            let path = Unit_info.Artifact.filename (Unit_info.cmi unit_info) in
-            if Sys.file_exists path then Some path else None
-          else None
+        let interface = match interface_cmi with
+          | Some _ as path -> path
+          | None when Sys.file_exists (Unit_info.mli_from_source unit_info) -> find_cmi modname
+          | None when emit_cmi ->
+              let path = Unit_info.Artifact.filename (Unit_info.cmi unit_info) in
+              if Sys.file_exists path then Some path else None
+          | None -> None
         in
         let cmis =
           if resolve_imports then

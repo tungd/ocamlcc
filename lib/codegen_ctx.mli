@@ -116,6 +116,21 @@ val jump_static_handler : t -> int -> (unit -> Qbe_il.t list) -> unit
 val compact_arc : t -> bool
 val with_compact_arc : t -> (unit -> 'a) -> 'a
 val emit_arc_if_heap : t -> [ `Retain | `Release ] -> Qbe_il.t -> unit
+
+val load_mutable : t -> Qbe_il.t -> Qbe_il.t
+(** Load a mutable field or array slot and retain the value. *)
+
+val store_mutable : t -> Qbe_il.t -> Qbe_il.t -> unit
+(** [store_mutable b addr value] takes the reference in [value] and releases
+    the one that was at [addr]. *)
+
+val load_loan : t -> Qbe_il.t -> Qbe_il.t * Qbe_il.t
+(** Load a mutable field for reads that end before it can be overwritten.
+    The second result is for {!release_loan}, after the last read. *)
+
+val release_loan : t -> Qbe_il.t -> unit
+val with_loan : t -> Ident.t -> Qbe_il.t -> (unit -> 'a) -> 'a
+val loan_reference : t -> Ident.t -> Qbe_il.t option
 val mark_heap : t -> Qbe_il.t -> Qbe_il.t
 val with_known_heap : t -> Qbe_il.t -> (unit -> 'a) -> 'a
 val known_heap_slot : t -> Ident.t -> bool

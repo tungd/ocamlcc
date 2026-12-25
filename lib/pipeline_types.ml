@@ -8,6 +8,7 @@ module Request = struct
     hidden_include_dirs : string list;
     stdlib_dir : string option;
     output_prefix : string option;
+    interface_cmi : string option;
     emit_cmi : bool;
     nopervasives : bool;
     nostdlib : bool;
@@ -25,7 +26,7 @@ module Request = struct
 
   let create ~filename ~modname =
     { filename; modname; include_dirs = []; hidden_include_dirs = []; stdlib_dir = None;
-      output_prefix = None; emit_cmi = false; nopervasives = false;
+      output_prefix = None; interface_cmi = None; emit_cmi = false; nopervasives = false;
       nostdlib = false; no_alias_deps = false; nolabels = false;
       open_modules = []; emit_entry = true;
       target = Target.detect_host_target (); mode = Build_mode.Release; debug_info = false;

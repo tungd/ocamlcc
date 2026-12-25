@@ -41,6 +41,21 @@ val mutlet_is_imm :
 val borrow_flags : Anf.lfunction -> Ident.Set.t -> bool list
 val read_only_parameters :
   borrowed:(Ident.t -> bool list option) -> Anf.lfunction -> Ident.Set.t
+val local_record_parameter : Anf.lfunction -> Ident.Set.t
+(** A local path can read a single caller-owned record without a transfer.
+    Calls to this entry must keep its owner on the caller's shadow stack. *)
+module Descent : sig
+  type t = private {
+    worker : Anf.rec_binding;
+    borrowed : Ident.Set.t;
+    entry : Anf.rec_binding;
+  }
+
+  val plan : captures:(Ident.t * Lambda.value_kind) list -> Anf.rec_binding -> t option
+  (** Lift a traversal of immutable children into a private worker.
+      The original entry retains the backing owners for the whole call. *)
+end
+
 val recursive_borrows :
   yielding:Ident.Set.t -> borrowed:(Ident.t -> bool list option) ->
   Anf.rec_binding list -> bool list Ident.Map.t

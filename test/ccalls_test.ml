@@ -55,6 +55,8 @@ let stdlib_abis =
     ("ocamlcc_fiber_can_yield", 1, true, false);
     ("ocamlcc_fiber_sched_get", 1, false, false);
     ("ocamlcc_fiber_sched_set", 1, false, false);
+    ("ocamlcc_dls_get", 1, false, false);
+    ("ocamlcc_dls_set", 1, false, false);
     ("ocamlcc_monotonic_ns", 1, false, false);
     ("ocamlcc_poller_watch", 3, true, false);
     ("ocamlcc_poller_unwatch_waiter", 3, false, false);

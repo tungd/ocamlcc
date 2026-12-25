@@ -764,12 +764,12 @@ and conv_value env k (lam : Lambda.lambda) =
       let e = TryWith (conv_tail env body, exn_id, conv_tail env handler) in
       wrap_or_tail e k
   | Lwhile (cond, body) ->
-      seq_stmt (while_with_poll (conv_tail env cond) (conv_tail env body)) (k Unit)
+      seq_stmt (while_with_poll (conv_tail env cond) (discard_result (conv_tail env body))) (k Unit)
   | Lfor (id, start_e, stop_e, dir, body) ->
       record_lambda_loc env id body;
       conv_expr env start_e (fun sa ->
           conv_expr env stop_e (fun ea ->
-              seq_stmt (For (id, sa, ea, dir, with_counted_loop_poll id sa (conv_tail env body))) (k Unit)))
+              seq_stmt (For (id, sa, ea, dir, with_counted_loop_poll id sa (discard_result (conv_tail env body)))) (k Unit)))
   | Lapply _ | Lprim _ | Lsend _ ->
       let id = Ident.create_local "anf" in
       conv_simple env id lam (fun () -> k (Var id))

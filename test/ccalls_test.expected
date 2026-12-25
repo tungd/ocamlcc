@@ -25,6 +25,8 @@ ocamlcc_fiber_is_main: registered
 ocamlcc_fiber_can_yield: registered
 ocamlcc_fiber_sched_get: registered
 ocamlcc_fiber_sched_set: registered
+ocamlcc_dls_get: registered
+ocamlcc_dls_set: registered
 ocamlcc_monotonic_ns: registered
 ocamlcc_poller_watch: registered
 ocamlcc_poller_unwatch_waiter: registered

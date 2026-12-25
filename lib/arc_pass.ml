@@ -1,9 +1,9 @@
 (* Perceus ARC dup / drop / reuse + zero-leak exception middle-end pass.
 
    Ownership contract:
-   - Every [Let]-bound variable and ordinary function parameter starts owned.
-     A private borrowed entry leaves ownership of its read-only arguments
-     with the caller.
+   - Ordinary bindings and function parameters start owned. A borrowed
+     entry leaves ownership with the caller, retaining on transfer. If
+     suspension is possible the caller must shadow the backing reference.
    - Pure global functions ([has_closure = false]), tagged immediates
      ([int], [char], [unit]), and static string/const blocks never require
      retain or release.
@@ -31,6 +31,8 @@ type borrowed_entry = {
   borrow : bool list;
 }
 
+type descent = Disabled | Discover | In_path of borrowed_entry
+
 type borrow_plan =
   | Borrowed_app of Ident.t * (bool * Anf.atom) list
   | Borrowed_scalar_app of Ident.t * Anf.scalar_signature * (bool * Anf.scalar_arg) list
@@ -42,6 +44,8 @@ module Scope = struct
     frame_borrowed : Ident.Set.t;
     view_owners : Ident.Set.t Ident.Map.t;
     slot_snapshots : Ident.t Ident.Map.t;
+    (* Owned values that die with the owners of the field they came from. *)
+    loans : Ident.Set.t Ident.Map.t;
     imm : Ident.Set.t;
     muts : Ident.Set.t;
     (* These slots are still owned by the continuation after a join or loop. *)
@@ -51,7 +55,7 @@ module Scope = struct
   let empty =
     { owned = Ident.Set.empty; borrowed = Ident.Set.empty;
       frame_borrowed = Ident.Set.empty; view_owners = Ident.Map.empty;
-      slot_snapshots = Ident.Map.empty; imm = Ident.Set.empty;
+      slot_snapshots = Ident.Map.empty; loans = Ident.Map.empty; imm = Ident.Set.empty;
       muts = Ident.Set.empty; no_release_muts = Ident.Set.empty }
 end
 
@@ -100,7 +104,9 @@ type state = {
   scope : Scope.t;
   exn : Exn_frame.t;
   borrowed_entries : borrowed_entry Ident.Map.t;
+  descent : descent;
   exported_workers : (Ident.t, borrowed_entry) Hashtbl.t;
+  borrowed_params : (Ident.t, bool list) Hashtbl.t;
 }
 
 let is_borrowed (env : state) (id : Ident.t) : bool =
@@ -137,10 +143,14 @@ let specialize_ownership env = function
 let borrowed_flags env id =
   Option.map (fun entry -> entry.borrow) (Ident.Map.find_opt id env.borrowed_entries)
 
+let export_borrow env id =
+  Ident.Set.mem id env.facts.exported && not (Ident.Set.mem id env.facts.yielding)
+
 let add_borrowed_entry env id borrow =
   let worker = Ident.create_local (Ident.name id ^ "_borrowed") in
   let entry = { worker; borrow } in
-  if Ident.Set.mem id env.facts.exported then Hashtbl.replace env.exported_workers id entry;
+  Hashtbl.replace env.borrowed_params worker borrow;
+  if export_borrow env id then Hashtbl.replace env.exported_workers id entry;
   let facts = Program_facts.with_worker ~original:id ~worker ~arity:(List.length borrow) env.facts in
   worker,
   { env with facts; borrowed_entries = Ident.Map.add id entry env.borrowed_entries }
@@ -149,17 +159,29 @@ let can_borrow_arguments env =
   Arc_views.can_borrow_arguments ~is_immediate:(is_imm_atom env)
     ~is_borrowed:(is_borrowed env)
 
+let can_use_entry env live entry args =
+  if not (Ident.Set.mem entry.worker env.facts.yielding) then
+    can_borrow_arguments env live entry.borrow args
+  else
+    (* emit_shadowed_call covers exactly these two kinds of local owners.
+       Never lend a mutable projection or a borrow from another frame. *)
+    match args with
+    | [Anf.Var id] when not (has_no_owner env id) && not (Ident.Map.mem id env.scope.loans) ->
+        Ident.Set.mem id env.scope.frame_borrowed ||
+        (Ident.Set.mem id env.scope.owned && Ident.Set.mem id live)
+    | _ -> false
+
 let borrowed_call env live = function
   | Anf.App (Var fn, args) -> (
       match Ident.Map.find_opt fn env.borrowed_entries with
-      | Some entry when can_borrow_arguments env live entry.borrow args ->
+      | Some entry when can_use_entry env live entry args ->
           Some (Borrowed_app (entry.worker, List.combine entry.borrow args))
       | _ -> None)
   | Anf.ScalarApp (fn, sig_, sargs) -> (
       match Ident.Map.find_opt fn env.borrowed_entries with
       | Some entry ->
           let boxed = List.map (function Anf.Boxed_arg a -> a | Scalar_arg _ -> Anf.Unit) sargs in
-          if can_borrow_arguments env live entry.borrow boxed then
+          if can_use_entry env live entry boxed then
             Some (Borrowed_scalar_app (entry.worker, sig_, List.combine entry.borrow sargs))
           else None
       | None -> None)
@@ -233,25 +255,58 @@ let handler_live_vars (env : state) (e : Anf.aexpr) : Ident.Set.t =
     ids Ident.Set.empty
 
 let keep_view_owners env vars =
-  if Ident.Map.is_empty env.scope.view_owners then vars
-  else
-    Ident.Set.fold (fun id live ->
-      match Ident.Map.find_opt id env.scope.view_owners with
-      | Some owners -> Ident.Set.union owners live
-      | None -> live) vars vars
+  let add_owners lent =
+    if Ident.Map.is_empty lent then Fun.id
+    else
+      Ident.Set.fold (fun id live ->
+        match Ident.Map.find_opt id lent with
+        | Some owners -> Ident.Set.union owners live
+        | None -> live) vars in
+  add_owners env.scope.view_owners (add_owners env.scope.loans vars)
+
+let is_loan env = function
+  | Anf.Var id -> Ident.Map.mem id env.scope.loans
+  | _ -> false
 
 let live_with_handlers (env : state) (e : Anf.aexpr) : Ident.Set.t =
   keep_view_owners env (Ident.Set.union (Anf.free_vars e) (handler_live_vars env e))
 
-let rec emit_drops_list (vars : Ident.t list) (cont : Anf.aexpr) : Anf.aexpr =
+(* A directly owned record can lend its immutable fields. Keep the load at
+   its original point and let prepare_consumed retain the value only on a
+   path that takes ownership. Keep a record already needed later, or
+   defer choosing between children until a branch. Straight-line sibling
+   projections alone should not keep a record across a rebuilding call. *)
+let can_lend_field env id owner body =
+  let rec after_projections = function
+    | Anf.Let (_, (Field _ | FloatField _), next) -> after_projections next
+    | expr -> expr
+  in
+  let rec selected = function
+    | Anf.Let (_, _, next) -> selected next
+    (* When the child is itself the next matched node, releasing it
+       separately can supply a second reuse token for a reconstruction. *)
+    | If (test, yes, no) when not (Ident.Set.mem id (atom_vars test)) ->
+        Ident.Set.mem id (Anf.free_vars yes) <> Ident.Set.mem id (Anf.free_vars no)
+    | _ -> false
+  in
+  match owner with
+  | Anf.Var base when Ident.Set.mem base env.scope.borrowed -> true
+  | Anf.Var base when Ident.Set.mem base env.scope.owned ->
+      let next = after_projections body in
+      Ident.Set.mem base (live_with_handlers env next) || selected next
+  | _ -> false
+
+let rec emit_drops_list env (vars : Ident.t list) (cont : Anf.aexpr) : Anf.aexpr =
   match vars with
   | [] -> cont
+  (* The field still refers to a loan, so its storage is never free here. *)
+  | v :: rest when is_loan env (Var v) -> Anf.Release (v, emit_drops_list env rest cont)
   | v :: rest -> (
       let tok = Ident.create_local "reuse" in
       match Arc_views.inject_reuse tok cont with
       | Some cont' ->
-          emit_drops_list rest (Anf.DropReuse (v, tok, cont'))
-      | None -> Anf.Release (v, emit_drops_list rest cont))
+          emit_drops_list env rest (Anf.DropReuse (v, tok, cont'))
+      | None -> Anf.Release (v, emit_drops_list env rest cont))
 
 let emit_drops (env : state) (vars : Ident.Set.t) (cont : Anf.aexpr) : Anf.aexpr =
   let to_drop =
@@ -260,7 +315,7 @@ let emit_drops (env : state) (vars : Ident.Set.t) (cont : Anf.aexpr) : Anf.aexpr
       vars
     |> Ident.Set.elements
   in
-  emit_drops_list to_drop cont
+  emit_drops_list env to_drop cont
 
 let emit_plain_drops (env : state) (vars : Ident.Set.t) (cont : Anf.aexpr) :
     Anf.aexpr =
@@ -399,11 +454,10 @@ module Binding = struct
   type t = Value | Mutable of { immediate : bool }
 end
 
-let capture_atoms env ~exclude (lf : Anf.lfunction) =
+let capture_ids env ~exclude (lf : Anf.lfunction) =
   Anf.parameter_free_vars lf
   |> Ident.Set.filter (fun id -> not (Ident.Set.mem id exclude || Ident.Set.mem id env.facts.pure))
   |> Ident.Set.elements
-  |> List.map (fun id -> Anf.Var id)
 
 (* Keep the recursive dispatcher's frame small when the compiler builds itself.
    Parser-generated ANF can contain hundreds of nested static catches. *)
@@ -420,17 +474,26 @@ let rec transform_aexpr (env : state) (e : Anf.aexpr) : Anf.aexpr =
   | Let (id, Fun lf, body) -> transform_fun_binding env id lf body
   | Let (id, (Field (index, ((Immutable_field | Mutable_field) as kind),
                      ((Var _ | BorrowedField _) as owner)) as ce), body) -> (
-      let stable = kind = Immutable_field in
+      (* A field of a loan can change as soon as the loan can. *)
+      let stable = kind = Immutable_field && not (is_loan env owner) in
       match Arc_views.fuse_field_read ~can_borrow:(can_borrow_arguments env)
         ~borrowed_flags:(borrowed_flags env) ~yielding:env.facts.yielding
         ~is_owned:(fun id -> Ident.Set.mem id env.scope.owned) ~stable id index owner body with
-      | Some fused -> transform_aexpr env fused
-      | None when stable && Arc_views.field_is_read_only_in_loop id body ->
+      | Some fused when stable -> transform_aexpr env fused
+      | Some _ ->
+          let owners = keep_view_owners env (atom_vars owner) in
+          let loans = Ident.Map.add id owners env.scope.loans in
+          transform_binding { env with scope = { env.scope with loans } } Binding.Value id
+            (Anf.Field (index, Loaned_field, owner)) body
+      | None when stable && (can_lend_field env id owner body ||
+                             Arc_views.field_is_read_only_in_loop id body) ->
           transform_view env id (Anf.BorrowedField (index, owner)) body
       | None -> transform_binding env Binding.Value id ce body)
   | Let (id, Atom ((MutVar slot | BorrowedField (_, MutVar slot)) as source), body)
     when Ident.Set.mem slot env.scope.muts && Arc_views.read_only_slot_snapshot slot id body ->
       transform_view env id source body
+  | Let (id, Ccall ("caml_compare", [Var x; Var y]), Halt (Var r)) when Ident.same id r ->
+      transform_compare env id x y
   | Let (id, ce, body) -> transform_binding env Binding.Value id ce body
   | MutLet (id, ce, body) ->
       let immediate = mutlet_is_imm env id ce body in
@@ -469,6 +532,22 @@ let rec transform_aexpr (env : state) (e : Anf.aexpr) : Anf.aexpr =
   | While (cond, body) -> transform_while env cond body
   | For (idx, s, e, dir, body) -> transform_for env idx s e dir body
 
+and[@inline never] transform_compare env id x y =
+  (* First-class [compare] often receives two tagged keys. In that
+     branch neither argument needs releasing and comparison cannot
+     raise. Keep the ordinary path for mixed values and heap objects. *)
+  let slow = transform_binding env Binding.Value id
+      (Ccall ("caml_compare", [Var x; Var y])) (Halt (Var id)) in
+  let imm = Ident.Set.add x (Ident.Set.add y env.scope.imm) in
+  let result = Ident.create_local "order" in
+  let fast = transform_binding {env with scope = {env.scope with imm}}
+      Binding.Value result (Binop (Compare_ints, Var x, Var y)) (Halt (Var result)) in
+  let left = Ident.create_local "left_int" and right = Ident.create_local "right_int"
+  and both = Ident.create_local "both_int" in
+  Let (left, Unop (Isint, Var x),
+    Let (right, Unop (Isint, Var y),
+      Let (both, Binop (And, Var left, Var right), If (Var both, fast, slow))))
+
 and[@inline never] transform_halt env a =
   prepare_consumed env ~borrowed_also:Ident.Set.empty
     ~live_after:Ident.Set.empty [ a ] (fun remaining_owned atoms' ->
@@ -500,27 +579,27 @@ and[@inline never] transform_raise env kind site a =
 and[@inline never] transform_fun_binding env id lf body =
   if Ident.Set.mem id env.facts.pure then
     let lf' = transform_fun env ~self_id:None ~has_closure:false lf in
-    let read_only =
-      if Ident.Set.mem id env.facts.yielding then Ident.Set.empty
+    let borrowed_params =
+      if Ident.Set.mem id env.facts.yielding then local_record_parameter lf
       else read_only_parameters ~borrowed:(borrowed_flags env) lf
     in
     let body' =
-      if Ident.Set.is_empty read_only then transform_aexpr env body
+      if Ident.Set.is_empty borrowed_params then transform_aexpr env body
       else
-        let worker, env_body = add_borrowed_entry env id (borrow_flags lf read_only) in
+        let worker, env_body = add_borrowed_entry env id (borrow_flags lf borrowed_params) in
         let body' = transform_aexpr env_body body in
-        let exported = Ident.Set.mem id env.facts.exported in
+        let exported = export_borrow env id in
         if exported || Ident.Set.mem worker (Anf.free_vars body') then
           let worker_def =
             transform_fun env ~self_id:None ~has_closure:false
-              ~borrowed_params:read_only { lf with private_entry = not exported }
+              ~borrowed_params { lf with private_entry = not exported }
           in
           Let (worker, Fun worker_def, body')
         else body'
     in
     Let (id, Fun lf', body')
   else
-    let cap_atoms = capture_atoms env ~exclude:Ident.Set.empty lf in
+    let cap_atoms = capture_ids env ~exclude:Ident.Set.empty lf |> List.map (fun id -> Anf.Var id) in
     let lf' = transform_fun env ~self_id:None ~has_closure:true lf in
     transform_closure_alloc env ~binders:(Ident.Set.singleton id) cap_atoms body
       (fun rest -> Anf.Let (id, Fun lf', rest))
@@ -536,19 +615,43 @@ and[@inline never] transform_recursive_group env bindings body =
       (fun (rb : Anf.rec_binding) -> Ident.Set.mem rb.id env.facts.pure)
       bindings
   in
-  if all_pure then
-    transform_pure_group env bindings body
-  else
-    let all_cap_atoms = List.concat_map (fun (rb : Anf.rec_binding) ->
-      capture_atoms env ~exclude:rec_ids rb.def) bindings in
-    let bindings' =
-      List.map (fun (rb : Anf.rec_binding) ->
-        { rb with
-          def = transform_fun env ~self_id:(Some rb.id) ~has_closure:true rb.def })
-        bindings
-    in
-    transform_closure_alloc env ~binders:rec_ids all_cap_atoms body
-      (fun rest -> Anf.LetRec (bindings', rest))
+  let captures = if all_pure then [] else
+    List.concat_map (fun (rb : Anf.rec_binding) -> capture_ids env ~exclude:rec_ids rb.def) bindings
+  in
+  let args = List.map (fun id -> Anf.Var id) captures in
+  let closure bindings =
+    if all_pure then Anf.LetRec (bindings, transform_aexpr env body)
+    else transform_closure_alloc env ~binders:rec_ids args body
+        (fun rest -> Anf.LetRec (bindings, rest))
+  in
+  let descent =
+    match env.descent, bindings with
+    | Discover, [rb] when not all_pure ||
+                (Ident.Set.mem rb.id env.facts.yielding && List.length rb.def.params > 1) ->
+        let captures = List.map (fun id ->
+          id, (if has_no_owner env id then Lambda.Pintval else Pgenval)) captures in
+        Descent.plan ~captures rb
+    | _ -> None
+  in
+  match descent with
+  | None when all_pure -> transform_pure_group env bindings body
+  | None ->
+      closure (List.map (fun (rb : Anf.rec_binding) ->
+        { rb with def = transform_fun env ~self_id:(Some rb.id) ~has_closure:true rb.def })
+        bindings)
+  | Some { worker = path; borrowed; entry } ->
+      let borrow = borrow_flags path.def borrowed in
+      Hashtbl.replace env.borrowed_params path.id borrow;
+      let facts = Program_facts.with_worker ~original:entry.id ~worker:path.id
+          ~arity:(List.length borrow) env.facts in
+      let local = { env with facts; descent = In_path { worker = path.id; borrow } } in
+      let def = transform_fun local ~self_id:(Some path.id) ~has_closure:false
+          ~borrowed_params:borrowed path.def in
+      (* Shadow the owning entry's closure and roots if the worker can
+         suspend, and run the ordinary ARC cleanup on either return path. *)
+      let wrapper = transform_fun local ~self_id:(Some entry.id) ~has_closure:(not all_pure)
+          entry.def in
+      Anf.LetRec ([{ path with def }], closure [{ entry with def = wrapper }])
 
 and transform_closure_alloc env ~binders captures body emit_closure =
   let base_live = Ident.Set.diff (live_with_handlers env body) binders in
@@ -726,9 +829,13 @@ and[@inline never] transform_binding env (binding : Binding.t) id ce body =
     | ce -> ce
   in
   let borrow =
-    match binding with
-    | Mutable _ -> None
-    | Value ->
+    match binding, env.descent, ce with
+    | Mutable _, _, _ -> None
+    | Value, In_path entry, Anf.App (Var id, args) when Ident.same id entry.worker ->
+        (* Only the owning wrapper and the checked immutable projections
+           invoke this private entry. Never fall back to a consuming call. *)
+        Some (Borrowed_app (id, List.combine entry.borrow args))
+    | Value, _, _ ->
         Option.bind (borrowed_call env base_live_body ce) (fun plan ->
           let flags, args = match plan with
             | Borrowed_app (_, pairs) -> List.split pairs
@@ -818,7 +925,7 @@ and transform_pure_group env (bindings : Anf.rec_binding list) body =
                 if borrow then Ident.Set.add param acc else acc)
               Ident.Set.empty rb.def.params flags
           in
-          env, (worker, params, { rb.def with private_entry = not (Ident.Set.mem rb.id env.facts.exported) }) :: workers)
+          env, (worker, params, { rb.def with private_entry = not (export_borrow env rb.id) }) :: workers)
       (env, []) bindings
   in
   let bindings =
@@ -908,18 +1015,21 @@ and rebuild_cexpr (ce : Anf.cexpr) (atoms' : Anf.atom list) : Anf.cexpr =
   | StoreModuleSlot (id, _), [ value ] -> StoreModuleSlot (id, value)
   | _ -> ce
 
-let run_with_effects ?(exported = []) (prog : Anf.program) =
+let run_with_effects ?(exported = []) ?(borrow_paths = true) (prog : Anf.program) =
   let facts = Program_facts.analyze ~exported prog in
-  let exported_workers = Hashtbl.create 16 in
+  let exported_workers = Hashtbl.create 16 and borrowed_params = Hashtbl.create 16 in
   let init_env =
     { facts; scope = Scope.empty; exn = Exn_frame.root;
-      borrowed_entries = Ident.Map.empty; exported_workers }
+      borrowed_entries = Ident.Map.empty;
+      descent = (if borrow_paths then Discover else Disabled); exported_workers;
+      borrowed_params }
   in
   let code = transform_aexpr init_env prog.code in
   let workers id =
     Option.map (fun entry -> entry.worker, entry.borrow)
       (Hashtbl.find_opt exported_workers id)
   in
-  { prog with code }, Program_facts.effects facts, workers
+  { prog with code }, Program_facts.effects facts, workers,
+  Ident.Map.of_seq (Hashtbl.to_seq borrowed_params)
 
-let run prog = let prog, _, _ = run_with_effects prog in prog
+let run prog = let prog, _, _, _ = run_with_effects prog in prog

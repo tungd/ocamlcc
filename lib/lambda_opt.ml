@@ -570,7 +570,7 @@ let replace_local_aggregates code =
    dispatcher closure. Its environment stays borrowed across transitions.
    First-class uses outside the group call it through wrappers of the original
    arities, each owning the dispatcher independently. *)
-let lift_recursive_calls ~separate_groups program =
+let lift_recursive_calls ~separate_groups ~slots program =
   let open Lambda in
   let free_fun def = free_variables (Lfunction def) in
   let rec visit mutable_ids static = function
@@ -721,7 +721,8 @@ let lift_recursive_calls ~separate_groups program =
         in
         Lletrec ([ { id = dispatcher; def } ], body)
   in
-  visit Ident.Set.empty Ident.Set.empty program
+  let static = Ident.Map.fold (fun id _ ids -> Ident.Set.add id ids) slots Ident.Set.empty in
+  visit Ident.Set.empty static program
 
 (* An immutable alias of a known stdlib selector still names that selector.
    Rewrite saturated applications only; the original binding remains available
@@ -1346,21 +1347,21 @@ let optimize ?(optimize = true) ?(int_bits = 63) ?(byte_access = fun _ -> None)
   in
   let code =
     let code = code |> flatten_let_rhs |> resolve_module_projections |> drop_unused_alias_lets in
-    let code =
-      if optimize then
-        code |> promote_local_refs |> Lambda_captures.project |> replace_local_aggregates
-        |> Bounds.remove_redundant_checks ~int_bits ~is_array_initializer ~byte_access
-        |> Lambda_loop_loads.run
-      else code
-    in
-    lift_recursive_calls ~separate_groups:optimize code
+    if optimize then
+      code |> promote_local_refs |> Lambda_captures.project |> replace_local_aggregates
+      |> Bounds.remove_redundant_checks ~int_bits ~is_array_initializer ~byte_access
+      |> Lambda_loop_loads.run
+    else code
   in
-  let code, scalars = specialize_mutable_slots ~optimize ~byte_access code in
   let code, exported, inline_initializers =
     let imports = if optimize && collect_exports && int_bits = 63 then imports else fun _ -> None in
     exported_functions ~imports ~inline_initializers code in
+  (* Identify module roots before lifting. They already have stable storage,
+     so neither they nor functions closed over them need a dispatcher argument. *)
+  let slots = module_captures (module_bindings code) exported in
+  let code = lift_recursive_calls ~separate_groups:optimize ~slots code in
+  let code, scalars = specialize_mutable_slots ~optimize ~byte_access code in
   let bindings = module_bindings code in
-  let slots = module_captures bindings exported in
   let inline_bodies, export_ids =
     if collect_exports then
       (if optimize then inline_export_bodies bindings exported else Ident.Map.empty), exported

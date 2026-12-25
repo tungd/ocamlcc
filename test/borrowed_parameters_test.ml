@@ -23,6 +23,13 @@ let function_body il name =
   let last = Str.search_forward (Str.regexp_string "\n}") il first in
   String.sub il first (last - first)
 
+(* Ownership traffic with one thread. A loan holds a reference only while
+   other threads exist. *)
+let is_owning body =
+  let body = Str.global_replace
+    (Str.regexp "call extern \\$arc_release_val(l %loan_ref\\.[0-9]+)") "" body in
+  List.exists (fun sub -> contains ~sub body) ["arc_retain"; "arc_release"; "atincw "; "atdecw "]
+
 let () =
   let il = compile {|
     external length : string -> int = "%string_length"
@@ -49,6 +56,26 @@ let () =
   |} in
   forbid unsafe "$ocamlcc_Borrow_params.use_borrowed(";
   require (function_body unsafe "twice") "call extern $arc_fiber_push"
+
+let () =
+  let il = compile {|
+    type reader = { mutable ready : bool; mutable value : int }
+    external refill : reader -> unit = "opaque_refill"
+    let rec next r =
+      if r.ready then r.value else (refill r; next r)
+    let read r = let x = next r in x, r.value
+    let finish r = next r
+    type source = { mutable input : reader }
+    let project s = let x = next s.input in x, s.input
+  |} in
+  let read = function_body il "read" in
+  require read "call $ocamlcc_Borrow_params.next_borrowed(";
+  require read "call extern $arc_fiber_push(";
+  require read "call extern $arc_fiber_pop(";
+  forbid read "atincw ";
+  forbid il "export function l $ocamlcc_Borrow_params.next_borrowed";
+  forbid (function_body il "finish") "next_borrowed(";
+  forbid (function_body il "project") "next_borrowed("
 
 let () =
   let il = compile {|
@@ -103,8 +130,7 @@ let () =
   |} in
   List.iter (fun name ->
     let body = function_body il name in
-    if contains ~sub:"arc_retain" body || contains ~sub:"arc_release" body
-       || contains ~sub:"atincw " body || contains ~sub:"atdecw " body then
+    if is_owning body then
       failwith (name ^ ": owning array projection\n" ^ body)) ["row_borrowed"; "write_row_borrowed"];
   require (function_body il "read_after_call") "atincw "
 
@@ -123,8 +149,7 @@ let () =
   let worker = function_body il "write_borrowed" in
   require worker "storew";
   require worker "ocamlcc_raise_invalid_arg_oob";
-  if contains ~sub:"arc_retain" worker || contains ~sub:"arc_release" worker
-     || contains ~sub:"atincw " worker || contains ~sub:"atdecw " worker then
+  if is_owning worker then
     failwith ("owning byte-field projection\n" ^ worker)
 
 let () =
@@ -396,3 +421,98 @@ let () =
   in
   if count_sub "loadw extern $ocamlcc_automatic_finalizer_raised" 0 0 > 1 then
     failwith "expected pure-tail Finalizer_raise elision in check_borrowed"
+
+let () =
+  let il = compile {|
+    external ( == ) : 'a -> 'a -> bool = "%eq"
+    type tree = Leaf | Node of tree * string * tree
+    let make test =
+      let rec descend key tree =
+        match tree with
+        | Leaf -> Node (Leaf, key, Leaf)
+        | Node (l, k, r) ->
+            if test key k then
+              let next = descend key l in
+              if next == l then tree else Node (next, k, r)
+            else
+              let next = descend key r in
+              if next == r then tree else Node (l, k, next)
+      in descend
+    type cell = { mutable link : cell; key : string }
+    let mutable_path test =
+      let rec follow cell =
+        if test cell.key then cell else
+          let next = follow cell.link in
+          if next == cell then cell else next
+      in follow
+    let escape observe =
+      let rec visit tree =
+        match tree with
+        | Leaf -> Leaf
+        | Node (l, _, _) ->
+            observe visit;
+            let next = visit l in
+            if next == l then tree else next
+      in visit
+  |} in
+  let call = "call $ocamlcc_Borrow_params.descend_path(" in
+  let owner = function_body il "descend" in
+  require owner call;
+  require owner "arc_fiber_push2(";
+  require owner "arc_fiber_pop(";
+  let path = function_body il "descend_path" in
+  require path call;
+  forbid path "call $ocamlcc_Borrow_params.descend(";
+  forbid il "export function l $ocamlcc_Borrow_params.descend_path(";
+  forbid il "follow_path";
+  forbid il "visit_path"
+
+let () =
+  let il = compile {|
+    type tree = Leaf | Node of tree * string * tree
+    let rec fold f tree acc =
+      match tree with
+      | Leaf -> acc
+      | Node (l, key, r) ->
+          let left = fold f l acc in
+          fold f r (f key left)
+    let rec seek choose = function
+      | Leaf -> Leaf
+      | Node (l, key, r) -> if choose key then seek choose l else seek choose r
+    let rec select choose = function
+      | Leaf -> Leaf
+      | Node (l, key, r) -> select choose (if choose key then l else r)
+    let rec skip choose = function
+      | Leaf -> Leaf
+      | Node (l, key, _) as t -> if choose key then t else skip choose l
+    let rec nested choose = function
+      | Leaf -> Leaf
+      | Node (l, key, r) ->
+          let[@inline never] check x = choose x in
+          if check key then nested choose l else nested choose r
+    let rec different_parent choose other = function
+      | Leaf -> Leaf
+      | Node (l, key, _) ->
+          if choose key then different_parent choose other l
+          else different_parent choose other other
+  |} in
+  let entry = function_body il "fold" in
+  require entry "call extern $ocamlcc_arc_is_shared(";
+  require entry "call $ocamlcc_Borrow_params.fold_path(";
+  require entry "arc_fiber_push2(";
+  require entry "call extern $ocamlcc_Borrow_params.fold(";
+  let path = function_body il "fold_path" in
+  require path "call $ocamlcc_Borrow_params.fold_path(";
+  forbid path "arc_fiber_push";
+  forbid path "ocamlcc_arc_is_shared";
+  forbid path "arc_take_fields";
+  List.iter (fun name ->
+    require (function_body il name) "call extern $ocamlcc_arc_is_shared(";
+    let worker = function_body il (name ^ "_path") in
+    forbid worker "ocamlcc_arc_is_shared";
+    forbid worker "arc_take_fields";
+    forbid worker ("call $ocamlcc_Borrow_params." ^ name ^ "_path("))
+    ["select"; "seek"];
+  forbid il "skip_path";
+  forbid il "nested_path";
+  forbid il "different_parent_path"

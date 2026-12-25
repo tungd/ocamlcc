@@ -313,6 +313,19 @@ let () =
           let a = helper (local_scale x) in
           let b = helper (local_scale (x +. 2.)) in
           a +. b
+        let[@inline never] branched x =
+          let u = x /. 1.5 in
+          let v = if u < 0. then -.helper (-.u) else helper u in
+          0.5 *. (1. +. v)
+        let[@inline never] spanning_for x n =
+          let y = x +. 1. in
+          let acc = ref 0. in
+          for i = 0 to n do acc := !acc +. y *. float_of_int i done;
+          !acc *. y
+        let[@inline never] branch_escape (sink : float option ref) x =
+          let y = x +. 1. in
+          if y < 0. then sink := Some y;
+          y *. y
         let[@inline never] publish_double (sink : float option ref) x =
           let result = x +. 1. in
           sink := Some result;
@@ -337,6 +350,15 @@ let () =
     let pub_fn = fn_block_re "export function d \\$ocamlcc_Fprovider\\.pub_double_scalar__" provider.ssa in
     if contains pub_fn "$ocamlcc_alloc_float(" then
       failwith "exported pub_double_scalar should not allocate float box";
+    let worker name =
+      fn_block_re ("export function d \\$ocamlcc_Fprovider\\." ^ name ^ "_scalar__") provider.ssa
+    in
+    List.iter (fun name ->
+      if contains (worker name) "$ocamlcc_alloc_float(" then
+        failwith (name ^ ": scalar-only local crosses control flow in a box"))
+      ["branched"; "spanning_for"];
+    if not (contains (worker "branch_escape") "$ocamlcc_alloc_float(") then
+      failwith "the float escaping on one path needs a box";
     List.iter (fun name ->
       if contains provider.ssa ("export function d $ocamlcc_Fprovider." ^ name ^ "_scalar__") then
         failwith (name ^ ": must return the existing float box"))

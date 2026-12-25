@@ -34,6 +34,7 @@ val with_implementation :
   ?include_dirs:string list ->
   ?hidden_include_dirs:string list ->
   ?output_prefix:string ->
+  ?interface_cmi:string ->
   ?emit_cmi:bool ->
   ?nopervasives:bool ->
   ?nostdlib:bool ->
@@ -46,13 +47,16 @@ val with_implementation :
   string ->
   (Unit_info.t -> Typedtree.implementation -> 'a) ->
   ('a, error) result
-(** Visit the typed unit before Lambda lowering, with its environment active. *)
+(** Visit the typed unit before Lambda lowering, with its environment active.
+    [interface_cmi] selects the interface from the build graph, even when its
+    source is in another directory or uses different filename casing. *)
 
 val compile_unit :
   ?ast:Parsetree.structure ->
   ?include_dirs:string list ->
   ?hidden_include_dirs:string list ->
   ?output_prefix:string ->
+  ?interface_cmi:string ->
   ?emit_cmi:bool ->
   ?nopervasives:bool ->
   ?nostdlib:bool ->
