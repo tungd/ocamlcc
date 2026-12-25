@@ -46,6 +46,9 @@ type t = {
   loc : Location.t;
 }
 
+val collect : filename:string -> string -> t list * (Location.t * string) list
+(** Return the valid clauses and independent errors in source order. *)
+
 val parse : filename:string -> string -> (t list, string) result
 (** Read and typecheck [(*@ ... *)] contracts in OCaml interface source. *)
 

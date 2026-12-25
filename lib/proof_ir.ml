@@ -286,6 +286,21 @@ let finish t result =
 
 let arbitrary_int t label = input t label Int
 
+(* Earlier iterations of a loop may have stored to these arrays. The region
+   and alias checks cover every store, so a write clause frames the others. *)
+let forget_writes t =
+  List.iter (fun name ->
+    let written = match t.spec.writes with
+      | Some (w : Contracts.name_set_clause) -> List.mem name w.names
+      | None -> true in
+    if written then begin
+      let region = Hashtbl.find t.regions name in
+      let data = fresh t in
+      bprintf t.program "(declare-const %s (Array %s %s))\n"
+        data (bv t.bits) (typ t region.element);
+      region.cur_data <- data
+    end) t.region_order
+
 let prove t loc kind guard condition =
   check t loc kind guard (scalar loc Bool condition)
 

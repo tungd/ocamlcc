@@ -1,37 +1,71 @@
 open Result.Syntax
 
-type outcome = Proved | Counterexample of (string * string) list | Unknown of string
-type t = {
-  solver : string;
-  timeout_ms : int;
-  cache : string;
-  manifest : string;
-  fingerprint : string;
-  export : string option;
-}
+type outcome = Proved | Counterexample of (string * string) list | Inconsistent | Unknown of string
+module Cache = struct
+  type t = {
+    shared : string;
+    manifest : string option;
+    fingerprint : string;
+    export : string option;
+  }
 
-let create ~root ~timeout_ms ~export =
-  let requested = Option.value ~default:"z3" (Sys.getenv_opt "OCC_Z3") in
-  let path = if Filename.is_implicit requested then Sys_util.find_in_path requested
-    else Some requested in
-  match path with
+  let create ~root ~cache ~solver ~export =
+    let verifier = Sys_util.realpath_or_self (Sys_util.executable_path ()) in
+    let workspace = Option.value ~default:"occ" root in
+    let+ solver_hash, verifier_hash =
+      Digest_index.with_index ~cache ~workspace ~verify:false (fun index ->
+        let* solver_hash = Digest_index.file index solver in
+        let+ verifier_hash = Digest_index.file index verifier in
+        solver_hash, verifier_hash) in
+    let fingerprint = Sha256.to_hex solver_hash ^ Sha256.to_hex verifier_hash in
+    let shared = Filename.concat cache "proof" in
+    let manifest = Option.map (fun dir -> Filename.concat dir ".ocpkg/cache/proof/manifest.txt") root in
+    { shared; manifest; fingerprint; export }
+end
+
+type t = { solver : string; timeout_ms : int; cache : Cache.t option }
+
+let default_timeout_ms = 10_000
+
+let executable () =
+  let path =
+    match Sys.getenv_opt "OCC_Z3" with
+    | Some exe -> if Filename.is_implicit exe then Sys_util.find_in_path exe else Some exe
+    | None ->
+        match Sys_util.find_in_path "z3" with
+        | Some _ as exe -> exe
+        | None ->
+            (* A toolchain may carry its own solver. Resolve the actual
+               executable directory, never search the project for code. *)
+            let compiler = Sys_util.realpath_or_self (Sys_util.executable_path ()) in
+            Some (Filename.concat (Filename.dirname compiler) "z3")
+  in
+  Option.bind path (fun exe ->
+    try
+      Unix.access exe [Unix.X_OK];
+      if (Unix.stat exe).st_kind = Unix.S_REG then Some (Unix.realpath exe) else None
+    with Unix.Unix_error _ -> None)
+
+let session ~root ~cache ~timeout_ms ~export =
+  match executable () with
   | None -> Error "cannot locate Z3 (set OCC_Z3 to the path of the z3 executable)"
   | Some _ when timeout_ms <= 0 -> Error "the proof timeout must be positive"
   | Some solver ->
       Sys_util.io_result (fun () ->
-        Unix.access solver [Unix.X_OK];
-        let solver = Sys_util.realpath_or_self (Sys_util.absolute_path solver) in
-        let verifier = Sys_util.realpath_or_self (Sys_util.executable_path ()) in
-        let* cache = Target.cache_dir () in
-        let+ solver_hash, verifier_hash =
-          Digest_index.with_index ~cache ~workspace:root ~verify:false (fun index ->
-            let* solver_hash = Digest_index.file index solver in
-            let+ verifier_hash = Digest_index.file index verifier in
-            solver_hash, verifier_hash) in
-        let fingerprint = Sha256.to_hex solver_hash ^ Sha256.to_hex verifier_hash in
-        let shared = Filename.concat cache "proof" in
-        let manifest = Filename.concat root ".ocpkg/cache/proof/manifest.txt" in
-        {solver; timeout_ms; cache = shared; manifest; fingerprint; export})
+        let+ cache = match cache with
+          | None -> Ok None
+          | Some cache ->
+              let+ index = Cache.create ~root ~cache ~solver ~export in
+              Some index
+        in
+        {solver; timeout_ms; cache})
+
+let create ~root ~timeout_ms ~export =
+  let* cache = Target.cache_dir () in
+  session ~root:(Some root) ~cache:(Some cache) ~timeout_ms ~export
+
+let for_compiler ~cache =
+  session ~root:None ~cache ~timeout_ms:default_timeout_ms ~export:None
 
 let rec retry f =
   match f () with
@@ -159,27 +193,36 @@ let record_manifest manifest ~key ~name =
     Sys_util.write_atomic manifest updated
   end
 
-let solve t ~name ~inputs ~smt =
+let solve ?(feasibility=false) t ~name ~inputs ~smt =
   Sys_util.io_result (fun () ->
     let script = smt ^ "\n(check-sat)\n" in
-    let key = Sha256.to_hex (Sha256.string (t.fingerprint ^ script)) in
-    Option.iter (export_script ~key ~name ~inputs ~script) t.export;
-    Sys_util.mkdir_p t.cache;
-    let path = Filename.concat t.cache (key ^ ".proved") in
-    let receipt = "unsat\n" ^ key ^ "\n" in
-    let cached =
-      match Unix.lstat path with
-      | exception Unix.Unix_error (Unix.ENOENT, _, _) -> false
-      | stat -> stat.st_kind = Unix.S_REG && Sys_util.read_file path = receipt
-    in
-    if cached then begin
-      record_manifest t.manifest ~key ~name;
-      Ok (Proved, true)
-    end else
+    let query () =
       let+ verdict = run t inputs script in
-      (match verdict with
-       | Proved ->
-           Sys_util.write_atomic path receipt;
-           record_manifest t.manifest ~key ~name
-       | Counterexample _ | Unknown _ -> ());
-      verdict, false)
+      match verdict with
+      | Counterexample _ when feasibility -> Proved
+      | Proved when feasibility -> Inconsistent
+      | _ -> verdict
+    in
+    match t.cache with
+    | None -> let+ verdict = query () in verdict, false
+    | Some cache ->
+        (* The same formula can be a counterexample query or a check that
+           the assumptions admit a model. Never reuse one for the other. *)
+        let expected = if feasibility then "sat" else "unsat" in
+        let key = Sha256.to_hex (Sha256.string (cache.fingerprint ^ expected ^ "\000" ^ script)) in
+        Option.iter (export_script ~key ~name ~inputs ~script) cache.export;
+        Sys_util.mkdir_p cache.shared;
+        let path = Filename.concat cache.shared (key ^ ".proved") in
+        let receipt = expected ^ "\n" ^ key ^ "\n" in
+        let cached =
+          match Unix.lstat path with
+          | exception Unix.Unix_error (Unix.ENOENT, _, _) -> false
+          | stat -> stat.st_kind = Unix.S_REG && Sys_util.read_file path = receipt
+        in
+        let+ verdict = if cached then Ok Proved else query () in
+        (match verdict with
+         | Proved ->
+             if not cached then Sys_util.write_atomic path receipt;
+             Option.iter (record_manifest ~key ~name) cache.manifest
+         | Counterexample _ | Inconsistent | Unknown _ -> ());
+        verdict, cached)

@@ -32,9 +32,9 @@ type env_entry =
   | Thunk of env_entry Ident.Map.t * function_param list * function_body
 
 and aval =
-  | Handle of int
+  | Handles of int list  (* one handle on every returning path *)
   | Tuple of aval list
-  | Closure_handles of int list
+  | Possible_handles of int list  (* conditional aliases or closure captures *)
   | Unknown
 
 type unit_fn = {
@@ -153,24 +153,55 @@ let join_opt_state a b =
   | Some sa, Some sb -> Some (join_state sa sb)
 
 let rec handles_in_aval = function
-  | Handle h -> [h]
+  | Handles hs | Possible_handles hs -> hs
   | Tuple items -> List.concat_map handles_in_aval items
-  | Closure_handles hs -> hs
   | Unknown -> []
 
-let rec join_aval a b =
+let rec uncertain = function
+  | Possible_handles (_ :: _) -> true
+  | Tuple items -> List.exists uncertain items
+  | _ -> false
+
+let rec join_aval left right a b =
+  (* A choice of two fresh descriptors can be returned or closed. A
+     choice between two descriptors already live on both paths cannot
+     discharge both obligations. Keep possible aliases for escape checks. *)
+  let accounts_for st hs h = List.mem h hs || not (IntMap.mem h st) in
+  let union xs ys = List.sort_uniq Int.compare (xs @ ys) in
   match a, b with
-  | Handle x, Handle y when x = y -> Handle x
-  | Handle x, Handle y -> Closure_handles [x; y]
-  | Closure_handles xs, Closure_handles ys -> Closure_handles (xs @ ys)
-  | Closure_handles xs, Handle h | Handle h, Closure_handles xs -> Closure_handles (h :: xs)
+  | Handles xs, Handles ys
+    when List.for_all (accounts_for left xs) ys && List.for_all (accounts_for right ys) xs ->
+      Handles (union xs ys)
   | Tuple xs, Tuple ys when List.length xs = List.length ys ->
-      Tuple (List.map2 join_aval xs ys)
+      Tuple (List.map2 (join_aval left right) xs ys)
   | _ ->
-      match handles_in_aval a @ handles_in_aval b with
+      match union (handles_in_aval a) (handles_in_aval b) with
       | [] -> Unknown
-      | [h] -> Handle h
-      | hs -> Closure_handles hs
+      | hs -> Possible_handles hs
+
+let join_branches (n1, ex1, v1) (n2, ex2, v2) =
+  (* Raising does not contribute a result. A returning scalar does. *)
+  let value = match n1, n2 with
+    | None, _ -> v2
+    | _, None -> v1
+    | Some left, Some right -> join_aval left right v1 v2
+  in
+  join_opt_state n1 n2, join_opt_state ex1 ex2, value
+
+(* The raw Unix open primitive returns either a descriptor or -errno.
+   Calling it alone cannot establish ownership. Recognize the typed sign
+   test on its own result, including zero on the success path. *)
+let checks_open_status id open_fn guard =
+  let primitive name = function
+    | { exp_desc = Texp_ident (_, _, { val_kind = Val_prim p; _ }); _ } ->
+        p.prim_name = name
+    | _ -> false
+  in
+  match guard.exp_desc with
+  | Texp_apply (lt, [_, Arg { exp_desc = Texp_ident (Path.Pident tested, _, _); _ };
+                     _, Arg { exp_desc = Texp_constant (Const_int 0); _ }]) ->
+      Ident.same id tested && primitive "arc_unix_openfile" open_fn && primitive "%lessthan" lt
+  | _ -> false
 
 let analyze_fn t (fn : unit_fn) =
   let next_hid = ref 0 in
@@ -308,6 +339,19 @@ let analyze_fn t (fn : unit_fn) =
         (Some st, None, lookup_val env id)
     | Texp_ident _ | Texp_constant _ ->
         (Some st, None, Unknown)
+    | Texp_let (Nonrecursive,
+        [{ vb_pat = { pat_desc = Tpat_var (id, name, _); _ } as pat;
+           vb_expr = { exp_desc = Texp_apply (open_fn, ([_, Arg _; _, Arg _; _, Arg _] as args)); _ };
+           _ }],
+        { exp_desc = Texp_ifthenelse (guard, failure, Some success); _ })
+      when checks_open_status id open_fn guard ->
+        let opened = eval_apply ~checked_open:true ~hint:None env st open_fn args loc_label in
+        merge_step opened (fun st ->
+          let failed = eval ~allow_handle_closure (bind_pattern env pat Unknown) st failure in
+          let h = fresh_handle name.txt Owned in
+          let passed = eval ~allow_handle_closure (bind_pattern env pat (Handles [h]))
+              (IntMap.add h Open st) success in
+          join_branches failed passed)
     | Texp_let (Nonrecursive, bindings, body) ->
         let rec step cur_env res = function
           | [] ->
@@ -344,16 +388,13 @@ let analyze_fn t (fn : unit_fn) =
         let res1 = eval ~allow_handle_closure:false env st first in
         merge_step res1 (fun s -> eval ~allow_handle_closure env s second)
     | Texp_ifthenelse (cond, yes, no_opt) ->
-        let (nc, exc, _) = eval ~allow_handle_closure:false env st cond in
-        (match nc with
-         | None -> (None, exc, Unknown)
-         | Some sc ->
-             let (ny, exy, vy) = eval ~allow_handle_closure env sc yes in
-             let (nn, exn, vn) = match no_opt with
-               | Some no -> eval ~allow_handle_closure env sc no
-               | None -> (Some sc, None, Unknown)
-             in
-             (join_opt_state ny nn, join_opt_state exc (join_opt_state exy exn), join_aval vy vn))
+        merge_step (eval ~allow_handle_closure:false env st cond) (fun sc ->
+          let taken = eval ~allow_handle_closure env sc yes in
+          let other = match no_opt with
+            | Some no -> eval ~allow_handle_closure env sc no
+            | None -> (Some sc, None, Unknown)
+          in
+          join_branches taken other)
     | Texp_match (subj, cases, [], _) ->
         let (ns, exs, vs) = eval ~allow_handle_closure:false env st subj in
         (match ns with
@@ -371,19 +412,15 @@ let analyze_fn t (fn : unit_fn) =
         (match exb with
          | None -> (nb, None, vb)
          | Some se ->
-             let norm_acc = ref nb and ex_acc = ref None and val_acc = ref vb in
              let catch_all = ref false in
-             List.iter (fun (case : value case) ->
+             let n, ex, v = List.fold_left (fun acc (case : value case) ->
                (match case.c_lhs.pat_desc, case.c_guard with
                 | (Tpat_var _ | Tpat_any), None -> catch_all := true
                 | _ -> ());
                let cenv = bind_pattern env case.c_lhs Unknown in
-               let (nc, exc, vc) = eval ~allow_handle_closure cenv se case.c_rhs in
-               norm_acc := join_opt_state !norm_acc nc;
-               ex_acc := join_opt_state !ex_acc exc;
-               val_acc := join_aval !val_acc vc) cases;
-             let final_ex = if !catch_all then !ex_acc else join_opt_state (Some se) !ex_acc in
-             (!norm_acc, final_ex, !val_acc))
+               join_branches acc (eval ~allow_handle_closure cenv se case.c_rhs))
+               (nb, None, vb) cases in
+             (n, (if !catch_all then ex else join_opt_state (Some se) ex), v))
     | Texp_tuple es ->
         eval_list ~allow_handle_closure env st (List.map snd es) (fun vs -> Tuple vs)
     | Texp_construct (_, c, args) ->
@@ -439,7 +476,7 @@ let analyze_fn t (fn : unit_fn) =
         let free_handles = free_handles_in_body env st fbody in
         if not allow_handle_closure then
           List.iter (fun h -> add_error ("resource " ^ label_of h ^ " escapes via closure")) free_handles;
-        (Some st, None, Closure_handles free_handles)
+        (Some st, None, Possible_handles free_handles)
     | Texp_apply (fn_expr, raw_args) ->
         eval_apply ~hint:None env st fn_expr raw_args loc_label
     | _ ->
@@ -467,14 +504,10 @@ let analyze_fn t (fn : unit_fn) =
     loop st None [] exprs
 
   and eval_cases ~allow_handle_closure env st ex_in subj_val (cases : value case list) =
-    let norm_acc = ref None and ex_acc = ref ex_in and val_acc = ref Unknown in
-    List.iter (fun (case : value case) ->
+    List.fold_left (fun acc (case : value case) ->
       let cenv = bind_pattern env case.c_lhs subj_val in
-      let (n, ex, v) = eval ~allow_handle_closure cenv st case.c_rhs in
-      norm_acc := join_opt_state !norm_acc n;
-      ex_acc := join_opt_state !ex_acc ex;
-      val_acc := join_aval !val_acc v) cases;
-    (!norm_acc, !ex_acc, !val_acc)
+      join_branches acc (eval ~allow_handle_closure cenv st case.c_rhs))
+      (None, ex_in, Unknown) cases
 
   and run_thunk env st arg_expr =
     match arg_expr.exp_desc with
@@ -491,8 +524,12 @@ let analyze_fn t (fn : unit_fn) =
         add_error "unresolved Fun.protect callback";
         (Some st, Some st, Unknown)
 
-  and eval_apply ~hint env st fn_expr raw_args loc_label =
+  and eval_apply ?(checked_open=false) ~hint env st fn_expr raw_args loc_label =
     let display, prim, sig_opt = lookup_sig fn_expr in
+    if prim = Some "arc_unix_openfile" && not checked_open then begin
+      touched := true;
+      add_error "unchecked arc_unix_openfile result can leak a descriptor"
+    end;
     if is_fun_protect display then begin
       let fin_opt = ref None and work_opt = ref None in
       List.iter (function
@@ -550,6 +587,8 @@ let analyze_fn t (fn : unit_fn) =
                 | Some s -> List.assoc_opt idx s.param_roles
                 | None -> None
               in
+              if role_opt = Some Closes && uncertain v then
+                add_error ("cannot establish which resource is closed by " ^ display);
               List.iter (fun h ->
                 match role_opt with
                 | Some Borrows -> check_borrow !next_st h
@@ -581,7 +620,7 @@ let analyze_fn t (fn : unit_fn) =
                   let lbl = Option.value ~default:(loc_label ()) hint in
                   let hid = fresh_handle lbl Owned in
                   next_st := IntMap.add hid Open !next_st;
-                  Handle hid
+                  Handles [hid]
               | _ -> Unknown
             in
             (Some !next_st, ex_after, ret_v)
@@ -642,7 +681,7 @@ let analyze_fn t (fn : unit_fn) =
              let kind = match role with Closes -> Must_close_param | Borrows -> Borrowed_param | Opens -> Owned in
              let hid = fresh_handle lbl kind in
              init_st := IntMap.add hid Open !init_st;
-             init_env := bind_pattern !init_env pat (Handle hid)
+             init_env := bind_pattern !init_env pat (Handles [hid])
          | None ->
              init_env := bind_pattern !init_env pat Unknown)
     | Tparam_optional_default _ -> ()) fn.params;
@@ -658,8 +697,9 @@ let analyze_fn t (fn : unit_fn) =
   let returned_handles = handles_in_aval ret_val in
   if not opens_result then
     List.iter (fun h -> add_error ("resource " ^ label_of h ^ " escapes via return")) returned_handles
-  else if returned_handles = [] then
-    add_error "contract opens {result} but returned value is not an open resource";
+  else if returned_handles = [] || uncertain ret_val
+          || List.exists (fun h -> kind_of h <> Owned) returned_handles then
+    add_error "contract opens {result} but not every return provides an owned resource";
 
   (* Verify exit states for every tracked handle. *)
   for h = 0 to !next_hid - 1 do

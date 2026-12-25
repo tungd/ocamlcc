@@ -31,7 +31,8 @@ let expect results sym want_status want_sub =
   match Resource_analysis.find results sym with
   | None -> failwith ("missing resource summary for " ^ sym)
   | Some r ->
-      assert (r.status = want_status);
+      if r.status <> want_status then
+        failwith (Printf.sprintf "%s expected %s, got %s (%s)" sym want_status r.status r.reason);
       if want_sub <> "" then assert (has_sub ~sub:want_sub r.reason)
 
 let () =
@@ -42,6 +43,36 @@ let () =
     val ok_try : string -> string
     val ok_open : string -> in_channel
     (*@ h = ok_open p opens {h} *)
+    val checked_open : string -> int
+    (*@ fd = checked_open p opens {fd} *)
+    val wrong_guard : string -> int
+    (*@ fd = wrong_guard p opens {fd} *)
+    val wrong_status : string -> int -> int
+    (*@ fd = wrong_status p n opens {fd} *)
+    val returns_error : string -> int
+    (*@ fd = returns_error p opens {fd} *)
+    val lost_descriptor : string -> int
+    (*@ fd = lost_descriptor p opens {fd} *)
+    val partial_return : bool -> string -> int
+    (*@ fd = partial_return flag p opens {fd} *)
+    val catch_invalid : string -> int
+    (*@ fd = catch_invalid p opens {fd} *)
+    val borrowed_fallback : int -> string -> int
+    (*@ fd = borrowed_fallback old p borrows {old} opens {fd} *)
+    val open_either : bool -> string -> string -> int
+    (*@ fd = open_either flag a b opens {fd} *)
+    val partial_close : bool -> string -> unit
+    (*@ u = partial_close flag p borrows {} *)
+    val unchecked_open : string -> unit
+    (*@ u = unchecked_open p borrows {} *)
+    val close_one_of_two : bool -> int -> int -> unit
+    (*@ u = close_one_of_two flag a b closes {a, b} *)
+    val close_either : bool -> string -> string -> unit
+    (*@ u = close_either flag a b borrows {} *)
+    val close_on_success : string -> unit
+    (*@ u = close_on_success p borrows {} *)
+    val leak_on_success : string -> unit
+    (*@ u = leak_on_success p borrows {} *)
     val ok_borrow : in_channel -> string
     (*@ s = ok_borrow h borrows {h} *)
     val ok_close : in_channel -> unit
@@ -77,6 +108,47 @@ let () =
         raise exn
 
     let ok_open p = open_in p
+    external raw_open : string -> int -> int -> int = "arc_unix_openfile"
+    external raw_close : int -> int = "arc_unix_close"
+    let checked_open p =
+      let fd = raw_open p 0 0 in
+      if fd < 0 then raise (Failure p) else fd
+    let wrong_guard p =
+      let fd = raw_open p 0 0 in
+      if fd <= 0 then raise (Failure p) else fd
+    let wrong_status p n =
+      let fd = raw_open p 0 0 in
+      if n < 0 then raise (Failure p) else fd
+    let returns_error p =
+      let fd = raw_open p 0 0 in
+      if fd < 0 then 0 else fd
+    let lost_descriptor p =
+      let fd = raw_open p 0 0 in
+      if fd < 0 then raise (Failure p) else 0
+    let partial_return flag p =
+      let fd = raw_open p 0 0 in
+      if fd < 0 then raise (Failure p) else if flag then fd else 0
+    let catch_invalid p =
+      try checked_open p with _ -> 0
+    let borrowed_fallback old p =
+      let fd = raw_open p 0 0 in
+      if fd < 0 then old else fd
+    let open_either flag a b =
+      if flag then checked_open a else checked_open b
+    let partial_close flag p =
+      let fd = raw_open p 0 0 in
+      if fd < 0 then () else ignore (raw_close (if flag then fd else 0))
+    let unchecked_open p = ignore (raw_open p 0 0)
+    let close_one_of_two flag a b =
+      ignore (raw_close (match flag with true -> a | false -> b))
+    let close_either flag a b =
+      ignore (raw_close (match flag with true -> checked_open a | false -> checked_open b))
+    let close_on_success p =
+      let fd = raw_open p 0 0 in
+      if fd < 0 then () else ignore (raw_close fd)
+    let leak_on_success p =
+      let fd = raw_open p 0 0 in
+      if fd < 0 then () else ()
     let ok_borrow h = input_line h
     let ok_close h = close_in h
     let ok_transfer p =
@@ -128,6 +200,16 @@ let () =
   expect results "Demo.ok_protect" "proved" "";
   expect results "Demo.ok_try" "proved" "";
   expect results "Demo.ok_open" "proved" "";
+  expect results "Demo.checked_open" "proved" "";
+  expect results "Demo.open_either" "proved" "";
+  expect results "Demo.close_either" "proved" "";
+  expect results "Demo.close_one_of_two" "conflict" "cannot establish which resource";
+  expect results "Demo.unchecked_open" "conflict" "unchecked";
+  expect results "Demo.close_on_success" "proved" "";
+  expect results "Demo.leak_on_success" "conflict" "unclosed resource";
+  List.iter (fun name -> expect results ("Demo." ^ name) "conflict" "")
+    ["wrong_guard"; "wrong_status"; "returns_error"; "lost_descriptor";
+     "partial_return"; "catch_invalid"; "borrowed_fallback"; "partial_close"];
   expect results "Demo.ok_borrow" "proved" "";
   expect results "Demo.ok_close" "proved" "";
   expect results "Demo.ok_transfer" "proved" "";

@@ -26,5 +26,8 @@ val finish : t -> value -> obligation list
 
 (** Local induction variables are independent of the initial call. *)
 val arbitrary_int : t -> string -> value
+val forget_writes : t -> unit
+(** Give every array the function may write unconstrained contents. *)
+
 val prove : t -> Location.t -> string -> value -> value -> unit
 val restrict : t -> value -> bool -> unit

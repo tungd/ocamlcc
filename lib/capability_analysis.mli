@@ -22,7 +22,9 @@ val add_import : t -> canonical:string -> display:string -> summary -> unit
 
 type results
 
-val solve : t -> results
+val solve : ?fingerprints:bool -> t -> results
+(** Skip transitive body hashes with [~fingerprints:false] when the consumer
+    only needs summaries. [definition_fingerprint] then returns [None]. *)
 val find : results -> string -> summary option
 val module_init : results -> string -> summary option
 val native_externals : results -> string -> string list
