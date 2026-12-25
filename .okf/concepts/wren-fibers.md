@@ -5,8 +5,8 @@ description: Cooperative concurrency — shadow-stack fibers with static yield-e
 tags: [fibers, concurrency, runtime, phase-3]
 status: stable
 generated:
-  by: codex/1
-  at: 2026-11-28T10:59:06Z
+  by: codex/gpt-6
+  at: 2026-12-19T21:02:18Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -23,6 +23,10 @@ sources:
   - id: stdlib-fiber
     resource: ../stdlib/stdlib__fiber.ml
     title: OCaml cooperative fiber scheduler, timers, and I/O waiter queue
+  - id: timer-rules
+    resource: tests/worker_proofs.smt2
+  - id: timer-regression
+    resource: tests/fiber_wait.sh
   - id: lib-arc-pass
     resource: ../lib/arc_pass.ml
     title: Yield-effect inference and ShadowPush/ShadowPop pass
@@ -171,6 +175,20 @@ idle timer. The regression checks queue order and confirms an available
 descriptor stays pending until an ordinary scheduler call polls it.
 
 ## Main-fiber sleep
+
+Sleeping tasks use `Pqueue.MakeMin` ordered by monotonic deadline. If the
+poll returns late, the scheduler wakes the earliest expired task first.
+The old list reversed the pending timers on every pass. A regression
+parks three tasks and delays the poll until all three are due. They used
+to wake in order `321` and now wake in order `123`.[^timer-regression]
+
+`test_worker_proofs` models saturating the deadline before multiplication
+would overflow and rounding the remaining time up to a bounded millisecond
+delay. It assumes a monotonic clock and leaves the queue implementation
+outside the proof.[^timer-rules]
+
+[^timer-regression]: `tests/fiber_wait.sh`, test_expired_timers.
+[^timer-rules]: `tests/worker_proofs.smt2`, fiber-poll-delay.
 
 A main-fiber `sleep_ms` supplies its monotonic deadline to every scheduler
 step. The scheduler combines it with the deadlines of sleeping tasks and

@@ -5,8 +5,8 @@ description: Pinned OCaml sources, ARC overlays, and native upstream test execut
 tags: [stdlib, compatibility, testing, arc]
 status: stable
 generated:
-  by: codex/1
-  at: 2026-12-03T11:52:42Z
+  by: codex/gpt-6
+  at: 2026-12-19T20:00:45Z
 sources:
   - id: runner
     resource: tools/stdlib_compat.py
@@ -22,6 +22,10 @@ sources:
     resource: stdlib/camlinternalMarshal.ml
   - id: channel-runtime
     resource: stdlib/camlinternalChannel.ml
+  - id: domain-overlay
+    resource: stdlib/overlay/domain.ml
+  - id: domain-regression
+    resource: tests/stdlib/domain_local/main.ml
   - id: sys-runtime
     resource: stdlib/camlinternalSys.ml
   - id: api-regressions
@@ -34,6 +38,10 @@ sources:
     resource: stdlib/camlinternalIntFmt.ml
   - id: bulk-ops
     resource: stdlib/camlinternalBulkOps.ml
+  - id: slice-contracts
+    resource: stdlib/camlinternalSlice.mli
+  - id: library-proofs
+    resource: docs/library-proofs.md
   - id: runtime-tests
     resource: tests/stdlib_runtime.c
   - id: systhreads
@@ -75,7 +83,7 @@ the Python importer, which checks the commit for both sparse clones and
 `--from-git` checkouts when a pin is set.[^upstream]
 
 The default Ninja build selects the ARC overlay ahead of the pinned upstream
-sources, compiles 79 modules with `occ` and QBE, and publishes the host archive
+sources, compiles 80 modules with `occ` and QBE, and publishes the host archive
 and the source bundle. `Stdlib_build` compiles that same bundle when the driver
 needs target objects or a host archive is unavailable. `Stdlib.Fiber` and the
 `Camlinternal` helpers are part of the overlay. `CamlinternalPrimitives`
@@ -111,6 +119,7 @@ The native primitives perform simple filesystem, descriptor, math, and
 pthread calls directly. Channel reads and writes still share the PAL
 descriptor calls with fibers. The primitives map syscall failures to
 `Sys_error` and keep the ARC mutator transition around blocking sync calls.
+When a nonempty write returns zero, the raw write loop stops with `EIO`.
 The early channel and callback modules use the same mutex guard from
 `CamlinternalPrimitives`. The guard releases the mutex when the operation
 returns or raises. Input and output seeks share the descriptor seek code.
@@ -220,8 +229,18 @@ and explicit environments, and fork, session creation, exec, and reap.
 
 `stdlib/camlinternalIntFmt.ml` (`--nopervasives`, compiled right after `CamlinternalFormatBasics`) implements integer parsing and formatting (`format_int`, `format_int32`, `format_int64`, `format_nativeint`, `parse_int`, `parse_int32`, `parse_int64`, `parse_nativeint`) in pure OCaml, replacing the C `caml_*format*` / `caml_*_of_string` implementations previously in `runtime/builtins.c`/`runtime/arc.c`. It handles 63-bit signed decimal bounds (`[-(1<<62), (1<<62)-1]`), signed/unsigned base-prefixed literals (`"-0x30"`, `"0x7fffffffffffffff"` -> `-1`, magnitude `<= INT64_MAX`, sign-extending bit 62) matching `Misc.Int_literal_converter.int`, 32/64-bit parsing, and `%[flags][width][.prec][l|ll|L|n][d|i|u|x|X|o]` formatting.[^int-fmt]
 
+`CamlinternalSlice` supplies checked range arithmetic for bulk operations,
+channels, Marshal, domain-local storage and the [Unix and HTTP ports](package-catalog.md#library-contracts).
+`ninja -j1 test_library_proofs` checks the typed definitions of `valid`, `take`
+and `grow` against their contracts at 31 and 63 bits. The same target checks
+selected C expressions and separate models of the loops that use these
+operations.[^slice-contracts][^library-proofs]
+
+[^slice-contracts]: `stdlib/camlinternalSlice.mli`
+[^library-proofs]: `docs/library-proofs.md` explains the model assumptions and mutation tests.
+
 `stdlib/camlinternalBulkOps.ml` compiles with `--nopervasives` after
-`CamlinternalIntFmt`. It checks byte and string slices in OCaml, then calls
+`CamlinternalSlice`. It checks byte and string slices in OCaml, then calls
 the runtime's overlap-safe move or byte fill. An unsafe string view can alias
 its byte destination. Bytes and strings share unsigned lexicographic order
 through the same native comparison loop used by structural comparison.
@@ -308,7 +327,7 @@ and shared sub/slice/reshape/layout views. `runtime/primitives.c` includes
 indexing and select their storage and ABI types together. C callers can retain a
 subview with its data and dimensions across collection. The public interface
 is documented in [memory views](/concepts/memory-views.md).
-The native stdlib build compiles all 79 modules, including Fiber. `stdlib/camlinternalSys.ml` (`--nopervasives`, compiled right after `CamlinternalMarshal`) implements the `Callback` named-value table (calling the 1-line `ocamlcc_set_at_exit_fn` hook for `"Pervasives.do_at_exit"`), [native backtrace capture and replay](exception-backtraces.md) through runtime primitives, and `Sys` config/warnings/temp-dir/executable-name helpers over `ocamlcc_sys_is_win32`, `caml_sys_argv`, and `caml_sys_getenv_opt` (`runtime_variant`/`parameters` and 22 C stubs removed from `runtime/arc.c` & `lib/ccalls.ml`). `stdlib/camlinternalChannel.ml` (`--nopervasives`, compiled right after `CamlinternalBulkOps` and before `CamlinternalMarshal`) implements buffered `in_channel` and `out_channel` (4096-byte `bytes` buffers, weak array registry for `out_channels_list ()` / `flush_all ()`, unbuffered mode, 64-bit `LargeFile` seeks/lengths, `input_scan_line`, binary 32-bit ints, and Bigarray 1D `char` slice transfers) over thin POSIX fd shims (`ocamlcc_raw_fd_{read,write,lseek,size,close,isatty}`, `ocamlcc_stdio_flush`, and `ocamlcc_ba_{to_bytes,of_bytes_slice}`), removing `OcamlccChannel`, `ARC_TAG_CHANNEL`, and all `caml_ml_*` channel functions from `runtime/arc.c` and `runtime/arc.h`. `stdlib/camlinternalMarshal.ml` (`--nopervasives`, compiled right after `CamlinternalChannel`) implements Marshal in pure OCaml over `CamlinternalChannel` and tiny object/bigarray metadata helpers (`ocamlcc_ptr_id`,
+`stdlib/camlinternalSys.ml` (`--nopervasives`, compiled right after `CamlinternalMarshal`) implements the `Callback` named-value table (calling the 1-line `ocamlcc_set_at_exit_fn` hook for `"Pervasives.do_at_exit"`), [native backtrace capture and replay](exception-backtraces.md) through runtime primitives, and `Sys` config/warnings/temp-dir/executable-name helpers over `ocamlcc_sys_is_win32`, `caml_sys_argv`, and `caml_sys_getenv_opt` (`runtime_variant`/`parameters` and 22 C stubs removed from `runtime/arc.c` & `lib/ccalls.ml`). `stdlib/camlinternalChannel.ml` (`--nopervasives`, compiled right after `CamlinternalBulkOps` and before `CamlinternalMarshal`) implements buffered `in_channel` and `out_channel` (4096-byte `bytes` buffers, weak array registry for `out_channels_list ()` / `flush_all ()`, unbuffered mode, 64-bit `LargeFile` seeks/lengths, `input_scan_line`, binary 32-bit ints, and Bigarray 1D `char` slice transfers) over thin POSIX fd shims (`ocamlcc_raw_fd_{read,write,lseek,size,close,isatty}`, `ocamlcc_stdio_flush`, and `ocamlcc_ba_{to_bytes,of_bytes_slice}`), removing `OcamlccChannel`, `ARC_TAG_CHANNEL`, and all `caml_ml_*` channel functions from `runtime/arc.c` and `runtime/arc.h`. `stdlib/camlinternalMarshal.ml` (`--nopervasives`, compiled right after `CamlinternalChannel`) implements Marshal in pure OCaml over `CamlinternalChannel` and tiny object/bigarray metadata helpers (`ocamlcc_ptr_id`,
 `ocamlcc_marshal_kind`, `ocamlcc_ba_info`/`read_bytes`/`of_bytes`), supporting
 uncompressed standard streams (`0x8495a6be`/`0x8495a6bf`, relative sharing
 distances) and optional OCaml-hook-backed compressed streams (`0x8495a6bd` with
@@ -352,6 +371,49 @@ signed or unsigned type.[^numeric-format]
 Malformed formats and results that exceed the primitive's output buffer return
 an empty OCaml string.[^runtime] The native and sanitizer suites exercise the
 five primitive entry points with valid and rejected inputs.[^runtime-tests]
+
+# Domain-local state and Format (2026-12-20, macOS arm64 / OCaml 5.5.0)
+
+Each native domain runs on an OS thread. Its fibers use one thread-local
+array of DLS slots, separate from the scheduler root. Split functions run in
+the parent. The child installs their results before user code and runs its
+own exit hooks in reverse registration order, including on exceptions.
+The overlay reserves a live index before spawning and returns it on failure
+or exit. The main domain keeps index zero.[^domain-overlay]
+
+Previously all workers shared a key's value, including mutable Format state,
+and domain exit callbacks were registered for process exit. After isolating
+the formatters, the shared output channel still lost records. Buffered output,
+flush and close now use the channel's own mutex. The regression checks
+four simultaneous workers and all 256 output records.[^domain-regression]
+
+The overlay built all 80 modules and passed all 27 local API regressions.
+The upstream standalone result went from 69/77 to 72/77. Only
+`lib-format/domains.ml`, `mc_pr586_par.ml` and `mc_pr586_par2.ml` changed.
+All three now pass. The 42 skips comprise 11 expect tests, 28 multifile,
+directive or C-stub tests and three other files.[^runner]
+
+| Remaining upstream test | Observed difference |
+| --- | --- |
+| `lib-marshal/fuzzy.ml` | Uses `Marshal.Closures`. Functional-value serialization raises `Invalid_argument`. |
+| `lib-obj/reachable_words.ml` | Reachability counts the two-word ARC header on each visited heap block. |
+| `lib-obj/reachable_words_bug.ml` | A ten-element array occupies 12 words. Upstream expects 11. |
+| `lib-obj/with_tag.ml` | Tag assertions pass. The constructor and ref allocation checks measure 4 and 6 words. Upstream expects 0 and 2. |
+| `lib-sys/opaque.ml` | Unboxing and lifetime output match. The dead pair uses 4 words. Upstream expects 3. |
+
+[^domain-overlay]: `stdlib/overlay/domain.ml` and the two roots in `runtime/fiber.c`.
+[^domain-regression]: `tests/stdlib/domain_local/main.ml` exercises activation, splitting, indexing, exit hooks and shared output.
+
+# Library verification (2026-12-19, macOS arm64 / OCaml 5.5.0)
+
+The overlay built all 80 modules and passed all 26 repository API
+regressions. The upstream comparison ran against the new library and a
+control with the previous 79-module library and raw-write loop. Both
+passed 69 of 77 standalone tests and skipped 42 files. The same eight
+tests failed in each run, covering Format domains and parallel formatters,
+Marshal fuzzy closure serialization, Obj reachability and tags, and Sys
+opaque. The runner's exit code records completion of the matrix. Check
+`build/stdlib_compat/report.md` for each individual outcome.
 
 # Verified coverage (2026-11-17, macOS arm64 / OCaml 5.5.0)
 

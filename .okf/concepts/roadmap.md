@@ -1,19 +1,19 @@
 ---
 type: Concept
 title: Roadmap
-description: Priorities for safety, token efficiency, predictable memory and disk use, with current evidence and planned verification work.
+description: Priorities for safety, token efficiency, predictable memory and disk use, with verification coverage and diagnostics.
 tags: [roadmap, tooling, formal-verification, runtime]
 status: stable
 generated:
-  by: codex/1
-  at: 2026-12-15T06:00:35Z
+  by: codex/gpt-6
+  at: 2026-12-19T20:14:40Z
 sources:
   - id: disk-plan
     resource: ../../docs/disk-usage-plan.md
     title: Worktree disk use and shared artifact lifetime
   - id: verification-plan
     resource: ../../docs/verification-plan.md
-    title: Proposed capability checks, library contracts and resource accounting
+    title: Capability checks, library contracts and resource accounting
   - id: semantic-tooling
     resource: ../../docs/semantic-tooling.md
     title: Typed navigation
@@ -29,6 +29,9 @@ sources:
   - id: proof-solver
     resource: ../../docs/proof-solver.md
     title: SMT and Lean replay
+  - id: proof-diagnostics
+    resource: ../../lib/proof_diagnostics.ml
+    title: Compiler verification policy and diagnostics
   - id: verified-compilation
     resource: ../../docs/verified-compilation.md
     title: Bounds certificates and preservation
@@ -38,6 +41,9 @@ sources:
   - id: ownership-proofs
     resource: ../../docs/ownership-proofs.md
     title: ARC rules
+  - id: library-proofs
+    resource: ../../docs/library-proofs.md
+    title: Standard library, runtimes and Unix ports
   - id: design-doc
     resource: ../../docs/design.md
     title: OCamlCC design and verification architecture
@@ -66,7 +72,7 @@ efficiency and modest disk use across worktrees over peak throughput.
 Keep execution fast enough for the application and let developers adopt
 contracts one module at a time.
 
-## Next work
+## Current coverage
 
 The plan in `docs/verification-plan.md` connects these
 goals to specific changes and regression cases.[^verification-plan]
@@ -132,13 +138,27 @@ compact review, storage reuse, and resource accounting.
 | 2 | Typed navigation[^semantic-tooling], constructor and field references, compact summaries (`--compact`), expression holes and suggestions. | `ocpkg_queries test_host_semantic_index_test` |
 | 3 | Git revision review[^semantic-review] compares signatures, contracts, exception, suspension and capability changes, callers and tests. | `ocpkg_review test_host_semantic_review_test` |
 | 5 | Interface contracts[^contracts] (inline `.mli`, third-party `.mlc` packs, catalog coverage, `needs`, `writes`, `opens`/`borrows`/`closes`) feed runtime checks, semantic review and proof generation. | `ocpkg_contracts ocpkg_library_contracts ocpkg_contract_coverage test_host_contracts_test test_host_library_contracts_test` |
-| 6 | Typed verification[^verification] checks capabilities, descriptor lifetimes (`Resource_analysis`), summary caching, and target-specific scalar/region/alias checks (`Proof_lower`, Z3 when `OCC_Z3` is set), plus ARC application memory profiling. | `ocpkg_capabilities ocpkg_summary_cache ocpkg_resources ocpkg_memory_profile test_host_proof_region_test test_host_resource_analysis_test ocpkg_prove` |
+| 6 | Typed verification[^verification] checks capabilities, descriptor lifetimes (`Resource_analysis`), summary caching, and target-specific scalar/region/alias checks (`Proof_lower`, Z3), plus ARC application memory profiling. | `ocpkg_verification ocpkg_capabilities ocpkg_summary_cache ocpkg_resources ocpkg_memory_profile test_host_proof_region_test test_host_resource_analysis_test ocpkg_prove` |
 | 7 | Local assertions, induction for tail-recursive loops, proof reuse and SMT and Lean replay[^proof-solver]. | `test_host_proof_solver_test ocpkg_proof_lean` |
 | 8 | Bounds certificates and preservation[^verified-compilation], integer folds[^sccp-validation] and ARC rules[^ownership-proofs]. | `test_proofs test_lean` |
 | 9 | Worktree disk accounting, shared isolated host test runner, CoW cloning, relocatable unit/proof reuse, and safe `ocpkg prune`[^disk-plan]. | `ocpkg_worktree_reuse test_host_pkg_disk_test test_host_pkg_prune_test` |
 
-The optional proof targets use Z3 and Lean 4. Set `OCC_Z3` and `OCC_LEAN`
-to select their executables. The ordinary toolchain works without either.
+### Automatic diagnostics
+
+`ocpkg check`, root builds, runs and tests, and direct `occ` compilation
+warn on unproved declared contracts. Use `--verification error` to make
+findings fatal, including conditional assumptions. `--verification off`
+skips automatic checks. `--contracts` separately instruments calls at
+module boundaries. Unannotated functions have no contract verdict.[^proof-diagnostics]
+
+Run `ninja ocpkg_verification` for command behavior on cold and cached
+builds. Linux CI runs `test_proofs` with Z3. Capability and descriptor
+checks work without a solver. SMT obligations report `unknown` when Z3
+is unavailable. `ocpkg env` reports the solver selected by `OCC_Z3` or
+discovered on `PATH` or beside the tool. `OCC_LEAN` selects the replay tool.
+The solver cache distinguishes satisfiable preconditions from proved
+properties. A hit for one cannot answer the other. Failed, inconsistent
+and unknown results are recomputed.[^proof-solver]
 
 ## From a code change to a proof
 
@@ -186,10 +206,14 @@ assumptions a proof uses.
 - **Compiler transformations.** The compiler checks numerical certificates
   for removed bounds checks. Lean proves preservation in a pure model
   with arithmetic, branches, bindings, division and checked reads.
-- **Runtime foundations.** Z3 checks local ownership transitions for a
-  mortal object. The connection between abstract rules and concrete code,
-  concurrent interleavings, native code generation and the complete runtime
-  remain outside these proofs.
+- **Libraries and runtimes.** `ninja -j1 test_library_proofs` runs Z3 on
+  typed [standard library](stdlib-compatibility.md) and [package tool](package-catalog.md#package-proofs)
+  arithmetic and selected C expressions in ARC, the embedded runtime,
+  `arc-unix` and the HTTP ports. `test_owned_proofs` also checks the pinned
+  LSQUIC packet number and varint helpers.
+  Loop invariants and ownership transitions use separate handwritten
+  models. The checks assume valid input states and syscall conventions.
+  They leave concurrency and native code generation outside the proof.[^library-proofs]
 
 # Original compiler milestones
 
@@ -306,8 +330,10 @@ the same fixture. [Bootstrap verification](self-hosting.md#embedded-c-verificati
 [^verified-compilation]: `docs/verified-compilation.md`
 [^sccp-validation]: `docs/sccp-validation.md`
 [^ownership-proofs]: `docs/ownership-proofs.md`
+[^library-proofs]: `docs/library-proofs.md`
 [^disk-plan]: `docs/disk-usage-plan.md` records the storage baseline and planned comparisons.
-[^verification-plan]: `docs/verification-plan.md` describes the proposed work.
+[^verification-plan]: `docs/verification-plan.md` records implementation status and the original proposal.
+[^proof-diagnostics]: `lib/proof_diagnostics.ml` handles source diagnostics in checks and builds.
 [^design-doc]: `docs/design.md` §6 describes the verification architecture.
 [^bounds-test]: `test/bounds_test.ml` contains the `edge` and `plus_one` regression cases.
 [^pipeline]: `lib/pipeline.ml` selects 63-bit integers by default and 31 bits for embedded C.

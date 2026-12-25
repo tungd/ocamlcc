@@ -5,8 +5,8 @@ description: QBE 1.3 as an out-of-tree vendored source drop under vendor/qbe, bu
 tags: [qbe, vendor, build, pic]
 status: stable
 generated:
-  by: fx/0.0.20
-  at: 2026-12-18
+  by: codex/gpt-6
+  at: 2026-12-19T09:45:28Z
 sources:
   - id: qbe-upstream
     resource: https://c9x.me/compile/release/qbe-1.3.tar.xz
@@ -20,6 +20,15 @@ sources:
   - id: allocations
     resource: ../vendor/qbe/util.c
     title: Function arena and symbol interning allocations
+  - id: arm64-address
+    resource: ../../vendor/qbe/arm64/isel.c
+    title: ARM64 indexed and scaled memory operands
+  - id: arm64-pair
+    resource: ../../vendor/qbe/arm64/emit.c
+    title: ARM64 paired register saves and restores
+  - id: arm64-tests
+    resource: ../../tests/qbe_arm64_immediates.sh
+    title: ARM64 assembly checks and native execution
 ---
 
 # Schema
@@ -77,8 +86,24 @@ compensated sum.
 For 64-bit array elements the selector combines an adjacent left shift
 by three, address addition and load into one indexed `ldr`. The shifted
 offset and address must each have a single use. The allocator still sees
-both the base pointer and the index.
-`ninja test_qbe_arm64_immediates` checks both ARM64 targets.
+both the base pointer and the index. For constant field offsets, loads
+and stores can absorb a preceding single-use address addition. The
+offset must be a nonnegative multiple of the access width and fit in
+12 bits after scaling. Frame addresses and shared temporaries keep
+their original computation.[^arm64-address]
+
+When the final instruction compares an integer register with zero and
+the branch tests equality or inequality, the emitter uses `cbz` or
+`cbnz` with the original register width. Both have the same range as
+the conditional branch. Distant targets still use an inverted short
+branch around an unconditional jump.[^arm64-pair]
+
+The prologue and all exits use the same register slots. Two saved
+integers or two saved floating-point registers can share an `stp`
+or `ldp` when the lower slot is within 504 bytes of the frame pointer.
+Larger offsets and unpaired registers use the existing single-register
+path.[^arm64-pair] `ninja test_qbe_arm64_immediates` checks ARM64 ELF
+and Apple assembly, then executes the cases on a native ARM64 host.[^arm64-tests]
 
 # Call boundaries and register pressure
 
@@ -98,7 +123,8 @@ memory operand.
 
 The standalone driver and embedded library lay out allocated blocks before
 assembly emission. The entry stays first. Halt blocks, exception cleanup,
-finalizer polls, and inline ARC release slow paths go after the hot blocks.
+finalizer polls, inline ARC release slow paths, and the locked paths for
+mutable fields shared by threads (`arc_shared`) go after the hot blocks.
 The layout follows hot successors inside loops and retains reverse
 postorder in acyclic regions. Emitters choose conditional branch polarity
 from the new fall-through edge. Blocks retain their CFG edges and IDs.
@@ -188,3 +214,6 @@ relocations. (See [roadmap](/concepts/roadmap.md)).
     instead.
 [^signed-division]: `test_qbe_signed_division` inspects six assembly targets
     and verifies the signed arithmetic on the host.
+[^arm64-address]: `seloffset` and `selindex` in `vendor/qbe/arm64/isel.c`.
+[^arm64-pair]: `calleesaves` in `vendor/qbe/arm64/emit.c`.
+[^arm64-tests]: `tests/qbe_arm64_immediates.sh` exercises memory and frame offset limits.

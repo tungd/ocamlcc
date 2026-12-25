@@ -5,8 +5,8 @@ description: Static Perceus reference counting with reuse analysis, zero-leak er
 tags: [arc, memory, allocator, perceus, phase-2]
 status: stable
 generated:
-  by: codex/1
-  at: 2026-12-10T09:59:12Z
+  by: codex/gpt-6
+  at: 2026-12-19T20:00:45Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -20,12 +20,18 @@ sources:
   - id: arc-views
     resource: ../lib/arc_views.ml
     title: Local borrow and reuse transformations
+  - id: arc-check
+    resource: ../lib/arc_check.ml
+    title: Ownership check of the pass output
   - id: arc-runtime
     resource: ../runtime/arc.c
     title: ARC ownership, reuse, exceptions and finalizer dispatch
   - id: slab-runtime
     resource: ../runtime/slab.c
     title: Size-class pages and magazines
+  - id: runtime-words
+    resource: ../../tests/runtime_words.smt2
+    title: Source-based integer and slab checks
   - id: cycle-runtime
     resource: ../runtime/cycle.c
     title: Trial-deletion cycle collector
@@ -61,10 +67,57 @@ claims, and child traversal use the same reference release operation. Weak
 registration and reachability counting share a pointer set, and the
 collector's trial map uses the same pointer hash.
 
+Single-word numeric boxes use constant-size allocations in `slab.c`.
+Fresh tag-zero pairs with two scanned words pass both owned fields to
+`arc_alloc_pair`. The allocator initializes them without an extra retain.
+Unscanned pairs, other tags and reuse tokens keep the general block path.
+The subtree drop loop reads the scan count and weak-target hint together
+for ordinary blocks with a spare scan bit. Oversized payloads and runtime
+tags use their own layouts. `tests/stdlib_runtime.c` covers overflow
+pages, aliased children, reuse, weak clearing and cycle-root counters.
+
+In AddressSanitizer builds, destroying a suspended fiber clears the
+redzones of its abandoned stack immediately before unmapping it. This
+prevents a later allocation at the same address from inheriting a stack
+frame's poison. On Linux, LeakSanitizer cannot follow global references
+through the mapped slabs. The runtime registers the pointer word of each
+live pthread handle and unregisters it on the last drop, before reuse.
+On Debian ARM64, omitting both native destructors in a test link still
+reported a leaked mutex and condition variable, 96 bytes in total.
+
 ## Freestanding Slab Allocator & Thread Safety (`runtime/slab.c`)
+
+`ninja -j1 test_runtime_words` checks the length guards for byte strings
+and arrays against a 68-bit calculation covering all 64-bit lengths.
+It includes the 16-byte object header and the string terminator.
+For each 32-bit total, Z3 checks the C implementation of `size_class_for`
+using both lookup tables. Every index must be in bounds and the result
+must be the first class with enough space, or `-1` when none fits.
+The large-object path rounds up at 16 KiB, including the case where
+the rounded size no longer fits in 32 bits. The same check proves that
+the weak-target hint is stripped only below 32,768 payload words. It
+checks the individual block contribution to `Obj.reachable_words` against
+the payload plus a two-word header, rounded up after widening the byte
+count. The fiber checks cover the required slot count and each growth
+step of a shadow stack. They assume the existing stack is valid and
+exclude the allocator and memory copy.[^runtime-words]
+
+[^runtime-words]: `tests/runtime_words.py` translates selected C helpers for `tests/runtime_words.smt2`.
+
 - **Size classes and slab reclamation.** The 12 classes span 16 to 2048 bytes across 16 round-robin thread arenas (`SLAB_ARENAS = 16` in the default runtime, `1` under `OCAMLCC_FREESTANDING`), with cache-line-aligned per-(arena, class) `SlabClass` locks protecting full/partial lists, per-slab freelists, and an `empty` slab cache (`SLAB_MAX_EMPTY_PER_CLASS = 8` on host, `2` freestanding) that keeps warm zero-slot slabs available across bursts without `mmap`/`munmap` churn and is returned to PAL by `slab_trim_empty_slabs()` on explicit `ocamlcc_arc_collect`/`caml_gc_full_major`. Slabs have size and alignment of 64 KiB; `pal_page_alloc_aligned` runs outside locks and excess retired empty slabs link intrusively through `SlabPage.next` for unmapping after unlocking. The `SlabPage` header starts at its base, so `slab_free` and cross-thread returns recover both `cls` and `arena` by masking the slot address. Allocations through 256 total bytes use a table indexed by the size rounded up to 16 bytes. Slots preserve 16-byte alignment.
-- **Per-thread magazines in the default runtime.** Thread-local `SlabThreadCache` magazines use size-class-scaled capacities (`k_class_mag_cap`: 512 slots for 16–32 B, 256 for 48–64 B, 128 for 96–128 B, down to 16 slots for 1024–2048 B), including slots returned from other threads' slabs. `alloc_object()`, `arc_alloc_reuse()`, `release_subtree()`, and `slab_free_with_cache()` hoist `arc_tls_cache()` once and inline magazine hits/frees to bypass shared locks and repeated TLS lookups. A refill takes a batch from the thread's assigned `arena` under one `(arena, cls)` lock. A spill groups consecutive returns by `owner->arena` so cross-thread slots return cleanly and unmaps retired slabs after unlocking. Cached slots pin their own slab until returned and are excluded from the live-object and allocation-word counters. The pthread key destructor drains the magazines at thread exit and folds thread-local counters into the globals. The shared path handles threads that cannot create a cache and releases from later thread destructors. Native tests check reuse across slabs and reclamation after thread exit.
-- **Unified inline atomic ARC (`atincw` / `atdecw`) & unique-owner release.** Desktop and POSIX builds use a single thread-safe default runtime (`libocamlrt.a`); the legacy `--single-thread-rc` / `--inline-single-thread-rc` / `libocamlrt_st.a` profile was removed (`ef032af`). Mortal heap retains emit QBE `atincw` directly on `&hdr->refcount`. Eligible releases emit `atdecw` (checking whether the prior refcount was `1`) and branch to a cold `ocamlcc_release_dead()` helper only on final release—for objects already `CC_BUFFERED`, or non-cycle leaves (`ARC_TAG_STRING`, `ARC_TAG_FLOAT`, `ARC_TAG_FLOAT_ARRAY`, `ARC_TAG_CUSTOM`)—while first-time cycle-candidate registration and error/raise cold paths (`compact_arc`) call runtime helpers (`arc_release` / `arc_release_val`). In C runtime teardown (`release_reference`), `hdr->refcount` is loaded with `memory_order_acquire`, unique non-weak owners (`rc == 1 && !might_be_weak_target(hdr)`) bypass the atomic decrement RMW (`refcount_drop_last` also drops the redundant trailing acquire fence), and `release_subtree_slow` gates its `g_cc_active` load behind `has_cycle_edges(cur)`. Automatic finalizer and async-signal polling coalesces into a single `_Atomic uint64_t ocamlcc_poll_pending` word (bit `0` signal flag, `2` per active finalizer), while `Arc_pass.emit_shadowed_call` elides `Finalizer_raise` post-call `CheckExn` checks on pure non-faulting tail continuations whose callers already check `ocamlcc_automatic_finalizer_raised`.
+- **Per-thread magazines.** Each thread stores 2,016 pointers in one
+  array. Each pair of size classes gets half as many slots as the previous
+  pair, from 512 slots per class down to 16. On ARM64 the cache now
+  occupies 16,376 bytes, down from 49,304 at the same capacities.
+  Refilling a magazine takes recycled slots first, then reserves a run of
+  fresh slots with one bump-pointer update. A spill groups consecutive
+  returns to the same page and updates its occupancy once. A page whose
+  occupancy reaches zero needs no free-list writes.
+  Cached slots pin their pages, including across threads, and do not count
+  as live objects or allocated words. The thread destructor returns cached
+  slots to the owning arenas and merges the counters. The shared allocator
+  handles threads without a cache and late destructor calls.[^slab-runtime]
+- **Unified inline atomic ARC (`atincw` / `atdecw`) & unique-owner release.** Desktop and POSIX builds use a single thread-safe default runtime (`libocamlrt.a`); the legacy `--single-thread-rc` / `--inline-single-thread-rc` / `libocamlrt_st.a` profile was removed (`ef032af`). Mortal heap retains emit QBE `atincw` directly on `&hdr->refcount`. Eligible releases emit `atdecw` (checking whether the prior refcount was `1`) and branch to a cold `ocamlcc_release_dead()` helper only on final release—for objects already `CC_BUFFERED`, or non-cycle leaves (`ARC_TAG_STRING`, `ARC_TAG_FLOAT`, `ARC_TAG_FLOAT_ARRAY`, `ARC_TAG_CUSTOM`)—while first-time cycle-candidate registration and error/raise cold paths (`compact_arc`) call runtime helpers (`arc_release` / `arc_release_val`). In C runtime teardown (`release_reference`), `hdr->refcount` is loaded with `memory_order_acquire`, unique non-weak owners (`rc == 1 && !might_be_weak_target(hdr)`) bypass the atomic decrement RMW (`refcount_drop_last` also drops the redundant trailing acquire fence). Automatic finalizer and async-signal polling coalesces into a single `_Atomic uint64_t ocamlcc_poll_pending` word (bit `0` signal flag, `2` per active finalizer), while `Arc_pass.emit_shadowed_call` elides `Finalizer_raise` post-call `CheckExn` checks on pure non-faulting tail continuations whose callers already check `ocamlcc_automatic_finalizer_raised`.
 - **Freestanding / embedded single-thread paths (`OCAMLCC_FREESTANDING`, `runtime/embedded/`).** Non-TLS single-thread optimizations in `runtime/` (relaxed refcount stores, lock-free 1-arena slab/CC shard paths, process-owned `single_magazines`, and static `ocamlcc_exn_slot` / `FiberThreadState`) are gated solely on `-DOCAMLCC_FREESTANDING` for libc-free freestanding targets (`test_freestanding_linux`), alongside `runtime/embedded/` for MCU firmware.
 - **Atomic refcounts & counters**: `ArcHeader.refcount` is `_Atomic uint32_t`, updated via C11 `<stdatomic.h>` or QBE inline `atincw`/`atdecw` (`arc_retain`, `arc_release`, `ocamlcc_release_dead`, `arc_drop_reuse`, `drop_child_val`, `arc_alloc_array`, plus CAS-based `arc_try_retain` for weak-ref upgrades); `g_next_oo_id` is `_Atomic int64_t`. In the default threaded runtime, `live_objects`, `live_bytes`, `alloc_words`, and `reuse_hits` are stored in per-thread `SlabThreadCache` slots updated via single-writer relaxed loads/stores (zero atomic RMWs on alloc/free), folded into the globals on thread exit, and summed under `g_thread_cache_lock` by `arc_counter_snapshot()`.
 - **Large blocks**: allocations `> 2048` bytes round up to `16 KB` page alignment and release directly via `pal_page_free`.
@@ -75,7 +128,7 @@ collector's trial map uses the same pointer hash.
   slab strings, page-backed strings, and reuse at every size-class limit.
   In five paired tterm trials, default Unicode replay went from 144.53
   to 137.36 ms per payload and single-thread Unicode from 120.69 to 114.63.
-- **O(1)-stack tail drop**: `release_subtree` tail-iterates on the last dying child (`tail`) and uses a `256`-entry stack buffer plus lazy `pal_page_alloc` overflow pages (`DropPage`) for deep non-tail trees. `cc_roots_add` is invoked before `atomic_fetch_sub` when `rc > 1`, preventing any race with a concurrent final drop.
+- **O(1)-stack tail drop**: `release_subtree` tail-iterates on the last dying child (`tail`) and uses a `256`-entry stack buffer plus lazy `pal_page_alloc` overflow pages (`DropPage`) for deep non-tail trees. The first drop registers a candidate before `atomic_fetch_sub` when `rc > 1`, preventing any race with a concurrent final drop.
 
 With `OCAMLCC_FREESTANDING`, one static `single_magazines` array per size class runs without pthread TLS or allocator locking; a full process-owned magazine returns its older half in one batch so old cached slots age out as frees continue. Raw `ocamlcc_arc_collect`, `Gc.full_major`, and `Gc.compact` drain the calling thread's magazines. Returned slots can release otherwise empty slabs. On desktop/POSIX targets, threads own their own `SlabThreadCache` magazines and drain them at collection points or thread exit.[^slab-runtime]
 
@@ -106,6 +159,7 @@ terminal bytes paths still reach generic closure application.
 
 - **Ownership**: `Let`-bindings and function parameters start owned (`+1` rc); `Pure` global functions and static literals/immediates omit refcount traffic; closure captures (`env`), self-refs, and `LetJoin`/`While`/`For` outer references are **borrowed** (with `frame_borrowed` distinguished so exceptional unwinding cleans them up cleanly).
 - **Pure-defs analysis** (`Anf.pure_defs`, shared by `arc_pass` and `codegen`): a function (or whole mutual `let rec` group) whose free variables are only its own parameters plus already-collected pure functions is an immortal static function — its binding gets no refcount traffic (no `Release`, no `DropReuse`), and codegen defines it with `has_closure = false` and groups mutual tail calls into trampoline SCCs. The analysis recurses into function bodies and every branch/join region (`LetJoin` rhs, `If`, `Switch`, `TryWith`, `While`, `For`, `StaticCatch`), so non-capturing helpers nested inside other functions are static too; a spine-only walk used to own+release them, forcing codegen to synthesize an immortal `clos.N` wrapper purely to feed `arc_release_val`. Regression-tested in `test/pure_nested_test.ml` (fronted through `Frontend.compile_implementation`, asserting non-capturing funs are never `Release`d).
+- **Output check.** With `OCC_VALIDATE_ARC=1`, `Arc_check` walks every path of the pass's output and rejects leaks, double releases, reads after release, disagreeing joins and missing shadow entries.[^arc-check] `Anf.discard_result` drops the result of a loop body where it is produced, since OCaml accepts bodies of any type.
 - **Borrowed OCaml parameters.** Static functions can use an alternate entry for read-only pointer arguments. The ARC pass follows saturated forwarding to other borrowed parameters and solves recursive groups to a fixed point. Direct callers can select the worker when they already keep the arguments live. The owning entry handles closure calls and imports without a borrowed entry. Mixed calls transfer arguments in the owning positions. Unknown and potentially suspending calls keep the conservative convention.
 - **Owned projections during rebuilding.** A call followed by a reusable allocation can take ownership of a projected field when its parent would otherwise die at the call. This lets the parent release its children before recursive traversal and preserves reuse of unique list cells.
 - **Nested bindings in borrowed workers.** A nested closure disqualifies the parameters it captures. A recursive group applies the same rule to every member. A worker and its owning entry share nested static symbols. The Lambda inliner substitutes already-evaluated variable arguments with a generic representation to avoid introducing extra owners in the inlined body.
@@ -141,6 +195,39 @@ terminal bytes paths still reach generic closure application.
 - **Application shadowing.** A known partial application constructs a PAP and executes no callee body. A known over-application can use the fixed-point suspension analysis for its first saturated call. If that call can suspend, the pending arguments are shadowed before entry and popped on return or exception. The returned closure transfers into generic application. Each callee roots the owners it needs across suspension. The runtime protects pending arguments during generic over-application. [Closure ownership in tail calls](/concepts/tail-calls.md#ownership-and-control-flow) The codegen regression covers both first-call effects and the dynamic second call. The native `oapp=` probe in `examples/fiber_test.ml` checks weak reachability and zero leaked ARC objects when the first call suspends and is abandoned.
 - **Local ref promotion.** After Lambda inlining and flattening of strict right-hand sides, the compiler can replace a one-field mutable block with a stack slot. All uses must be field-0 reads, writes, or integer updates, including through immutable aliases. A closure capture or other use of the block address keeps the heap representation. Immediate slots bypass ARC and shadow roots. Pointer-capable slots retain their normal ownership and unwind cleanup. `test/local_refs_test.ml` exercises both lowered representations.
 - **In-place reuse.** `DropReuse` pairs dead unique heap blocks with downstream `AllocReuse`. Independent tokens can reach different constructors in the same branch, and a claimed constructor can also accept a fallback token. The runtime selects a matching slab size class and frees the unused token. Each outstanding token is shadowed across suspending calls and freed on unmatched branches and exceptional exits. This allows the two-cell unroll in upstream `List.map` to reuse the complete unique spine. Shared spines remain readable and map builds new cells for them.
+
+### Immutable field transfer
+
+When a function takes all fields in a prefix of an immutable record
+exactly once and immediately drops its owner, the native backend can
+combine those operations. It accepts ascending or descending loads
+with no intervening operation. `arc_take_fields` transfers the selected
+references out of a unique, ordinary scanned block without weak upgrades.
+It releases any remaining pointer fields through the usual worklist.
+If the caller requested a reuse token, it can keep the retired storage.
+Shared objects, weak targets and other layouts retain the selected
+fields before dropping the parent. Aliased fields still supply one
+reference per selected slot.[^arc-runtime]
+
+### Borrowing during recursive tree walks
+
+`Arc_analysis.Descent` checks that every full recursive call takes the
+next node from an immutable field of the corresponding parameter. A
+choice between two children can branch to two tail calls while evaluating
+the condition once. Mutable edges, partial applications, escaping recursive
+closures and calls with an unrelated next node keep their ordinary
+ownership behavior.[^arc-analysis]
+
+On the native backend, an update that already needs its parent after
+every call can use a private worker directly. For a traversal of different
+children, a sharing test selects the worker on shared roots. The unique
+case can still release nodes early or reuse their storage. The test
+is a performance hint. Even if another thread releases the last alias,
+the entry keeps its own reference. It also owns the closure captures and
+can lend a callback passed unchanged across recursion. If a call suspends,
+the owning frame protects these values on the fiber shadow stack. A
+returned child gets its own reference. The embedded C backend keeps
+its existing tail loops.[^arc-pass]
 
 ## Closure capture and reuse audit
 
@@ -196,31 +283,65 @@ free the parent before the call.
   cleanup (`compact_arc`), while the normal continuation emits inline
   `atincw`/`atdecw` reference counts.
 - **Recursive closures**: the [compiler pipeline](/concepts/compiler-pipeline.md) gives saturated recursive calls one shared dispatcher closure. Its environment owns the captures once, and optional wrappers for first-class uses in the enclosing body own that dispatcher independently. Direct tail transitions borrow the captures. The collector still covers cyclic structures and recursive groups that use sibling closures as values.
-- **Cycle collector (`ocamlcc_arc_collect`)**: opt-in Bacon-Rajan trial-deletion collector over candidate roots stored in cache-line-aligned `CCShard` vectors (`CC_SHARDS = 32` in default threaded ARC: shards `0..15` aligned 1:1 with `slab_owner(hdr)->arena` for thread-local slab affinity and shards `16..31` indexed by `arc_pointer_hash((uintptr_t)hdr >> 12)` for large non-slab blocks; `1` shard under `OCAMLCC_FREESTANDING`), while `g_cc_lock` protects `finalizers` (`g_cc_collect_lock` -> `g_cc_lock` -> `g_cc_shards[0..CC_SHARDS-1]` + `g_cc_active`), using a local `TrialMap` table so trial decrements never mutate live `ArcHeader.refcount` values concurrently; `drop_child_val` inside `release_subtree` registers surviving decremented children under their shard lock, and `cc_roots_remove` (guarded by `is_cycle_candidate_obj(hdr)` so `ArcHeader.reserved` aliasing on custom blocks/strings/leaves cannot corrupt root shards when `g_cc_active != 0`) unregisters dying candidates (including `ARC_TAG_FIBER`, fixing a dangling-root double-free on fiber drops) before `slab_free`. **`ArcHeader.reserved` is `_Atomic uint32_t`**: `release_subtree` reads `(reserved & CC_BUFFERED)` *without* holding the shard lock to skip locking on unbuffered drops, while another thread's `cc_roots_remove` may swap-move that same header from the tail of its `CCShard` and rewrite its `reserved` — with a plain `uint32_t` that was a C11 data race (UB) even though `CC_BUFFERED` itself stayed set; all collector-side accesses (`cc_roots_add`, `cc_roots_remove`, the root reset loop in `ocamlcc_arc_collect`) use relaxed atomics, and the lock-free read is `memory_order_relaxed` (advisory: `cc_roots_remove` re-checks under the shard lock, and when `g_cc_active != 0` blocks until `collect_cycles` releases all shard locks). Pinned from both sides by the ThreadSanitizer suite: `ninja tsan_test` builds the runtime with `-fsanitize=thread` and runs `tests/cc_reserved_race.c` (4 workers buffering/dropping cycle candidates against a collector thread, which TSan reported as a data race on `reserved` before the fix) plus the `mt_ffi` concurrency stress under TSan. `caml_update_dummy` likewise calls `cc_roots_remove(dhdr)` before mutating `dhdr->tag`/`dhdr->reserved`, preventing buffered dummies updated to strings or custom blocks from remaining in a root shard as dangling/aliased roots. **Concurrency boundary & FFI mutator gate**: `ocamlcc_apply1..4` and `ocamlcc_apply_n` enter/leave an OS-thread mutator gate (`arc_mutator_enter` / `arc_mutator_leave` over `g_active_mutators` + `g_cc_waiting`, while `fiber_trampoline` and internal PAP dispatch run under the current mutator so fiber stack swaps never corrupt thread mutator state); `ocamlcc_arc_collect` (serialized by `g_cc_collect_lock`) drains active FFI mutators when called from outside `ocamlcc_apply*`, or safely skips (returns `0`) when called from inside an active FFI call while other mutator threads are running, preventing AB-BA deadlocks and trial-deletion use-after-free. C hosts holding raw cycle-candidate pointers directly outside `ocamlcc_apply*` must not concurrently mutate or drop them via `arc_release_val` during collection; generated `C_bindgen` FFI shims (`lib/c_bindgen.ml`) wrap `<mod>_init`, opaque `_retain`/`_release`, and every exported `<mod>_<val>` entrypoint (covering argument marshalling, `ocamlcc_apply*`, result unmarshalling, exception release, and `arc_release_val(res)`) inside `arc_mutator_enter()` / `arc_mutator_leave()`. **Fibers are cycle candidates**: the trial treats a fiber's shadow-stack slots, entry closure, resume/suspend payload, and per-fiber exception slots as owning child edges (`cc_visit_children`), so cycles through a suspended fiber's shadow stack (`record -> fiber -> record`) are collected; queued scheduler fibers keep the scheduler's `+1` from `spawn` and survive every trial, and the [fiber runtime](/concepts/wren-fibers.md#owned-values-and-stack-teardown) owns the edge inventory and stack teardown. The dead pass records outgoing releases, which run with `slab_free` outside shard locks and `g_cc_lock`. Regression-probed by `test_fiber_shadow_cycle` in `examples/cycle_collect.ml`, `test_fiber_handler_ownership` in `tests/stdlib_runtime.c`, and concurrent collector + 8-worker cycle stress in `tests/mt_ffi_host.c`.
+- **Cycle collection.** `ocamlcc_arc_collect` performs Bacon–Rajan trial
+  deletion. The collector uses a separate `TrialMap` so trial decrements
+  leave live reference counts intact. It takes `g_cc_collect_lock`, excludes
+  competing mutators, then takes the finalizer registry lock (`g_cc_lock`)
+  and the root shards in ascending order. It releases the shard and registry
+  locks before dropping outgoing edges or returning dead objects to slabs.
+- **Foreign calls.** Generated C bindings cover initialization, retain and
+  release, argument and result conversion and exception cleanup with
+  `arc_mutator_enter` and `arc_mutator_leave`. The `ocamlcc_apply*` functions
+  enter the same gate. Fiber switches and partial applications run inside
+  the calling thread's gate. An external collector waits for active
+  mutators. A collector inside a mutator skips a conflicting trial to avoid
+  deadlock. Hosts that manipulate raw candidate pointers concurrently
+  with collection must use the gate around graph changes and releases.
+- **Fiber roots.** The collector follows shadow-stack slots, the entry
+  closure, the resume and suspend payloads and the exception slots of each
+  [fiber](/concepts/wren-fibers.md#owned-values-and-stack-teardown).
+  This lets a cycle through a suspended stack die. The scheduler keeps an
+  owning reference to a queued fiber. See `test_fiber_shadow_cycle` in
+  `examples/cycle_collect.ml`, `test_fiber_handler_ownership` in
+  `tests/stdlib_runtime.c` and the concurrent trial in `tests/mt_ffi_host.c`.
 - **Module-init slots & re-entrancy**: each compilation unit owns an `ocamlcc_global_<Mod>` slot (`0` = uninitialized, `-2` = claimed by an in-flight init, any other value = published module value). `ocamlcc_init_try_enter` CASes `0 → -2` and returns `1` to run the initializer; a `_Thread_local` active-slot stack (`tls_init_slots`, depth ≤ `OCAMLC_INIT_MAX_DEPTH = 64`) makes same-thread re-entrancy return `0` instead of spinning — mutually dependent units (`.mli`-mediated, e.g. `mut_a`/`mut_b` in `test/driver_test.ml`) recurse into each other's `ocamlcc_init_<Mod>` while the outer initializer is still running, and without this the inner call would spin forever on its own `-2` claim. A slot marked `-2` by a *different* thread is still spun on until published. `ocamlcc_init_finish` publishes the initializer result (or `0` when `ocamlcc_get_exn()` holds a raised exception, so a later initialization attempt can retry) and pops the thread-local claim.
 - **Channel I/O buffers & Bigarray raw path**: `CamlinternalChannel` (`stdlib/camlinternalChannel.ml`) implements 4096-byte buffered `in_channel` and `out_channel` over raw POSIX fd wrappers (`ocamlcc_raw_fd_{read,write,lseek,size,close,isatty}` validating `Bytes` slices against `ArcHeader.reserved`, plus `ocamlcc_stdio_flush`). `CamlinternalChannel.unsafe_input_bigarray` / `unsafe_output_bigarray` transfer chunks through `ocamlcc_ba_of_bytes_slice` / `ocamlcc_ba_to_bytes` in `runtime/bigarray.inc`, which validate the Bigarray extent with `ba_channel_range` and slice the `Bytes` buffer against its `ArcHeader.reserved` rather than probing `(ArcHeader *)a->data - 1` (since `ArcBigarray.data` is a raw PAL page or foreign C pointer with no `ArcHeader`). Regression-tested in `tests/stdlib_runtime.c` (`test_bigarray_channel_io`) and `tests/stdlib/channels/`.
 - **Weak arrays (`ARC_TAG_WEAK = 249`).** Weak registrations mark small heap targets before the weak slot can be observed. Both ARC retirement and cycle collection skip the weak lock and target hash for an unmarked small object. The hint uses the spare high bit of the atomic scan-count field, preserving the 16-byte header. The runtime reads the logical count with `arc_scan_count`. Large objects retain their full count and the existing weak-table check. Reuse clears the hint, shallow copying keeps each object's own hint, and dummy updates preserve an existing registration. Last finalizers and ordinary weak slots share registration; weak blits copy already-registered targets. Locked clearing still removes every matching slot before freeing the storage. Concurrent weak upgrades take an owned reference only while the target is alive.
 
 ### Cycle-root registration on drops
 
-The first shared drop of a cycle candidate registers it under the root
-lock. Further drops see the atomic buffered bit and bypass the lock.
-A trial excludes competing mutators before it clears the bit, and insertion
-still checks again under the lock. Retirement checks the buffered bit before
-classifying the object and uses the locked removal path when required.
+For objects in a 64 KiB slab, one bit in a 512-byte bitmap identifies
+each possible 16-byte header position. The first registration on a page
+after a trial links the page into its arena's shard under the shard lock.
+Other registrations and removals use atomic operations on the bitmap.
+Multiple threads may mark the same slot or neighboring bits. Each registrar
+holds its reference until it has marked the slot and set `CC_BUFFERED` in
+the atomic header. The last drop observes the marks and clears the slot
+before reuse. Empty pages unlink before reset or unmapping. Page return
+can take a shard lock under a size-class lock. The trial never takes
+these locks in the reverse order.[^slab-runtime]
 
-An immutable block can be part of a cycle created by a write to another block.
-If a trial first sees that cycle as reachable, the next shared drop through
-the immutable member must still register it. The native runtime test exercises
-this sequence, and the concurrent root-table stress test exercises duplicate
-drops and swap-moved root indices.
+The hosted runtime uses one shard per arena (16 in total). Freestanding
+builds use one. Separately mapped objects still use a locked vector with a
+header index in a shard selected by pointer hash. During a trial the
+collector drains each queued page into the corresponding vector, iterating
+only set bits within nonempty words. It clears each candidate's buffered
+flag before admitting other mutators. A reachable cycle through an immutable
+record may become unreachable later, so a subsequent shared drop must
+register that record again.[^cycle-runtime]
 
-Under `OCAMLCC_FREESTANDING`, the runtime can skip registering a small block whose scanned
-fields currently hold only immediates; a later drop reevaluates its contents.
-Both freestanding and default threaded builds can retire such a block directly on the final drop when it has
-no buffered root or weak registration (including when retaining its
-storage for reuse). The freestanding slow path reads collector activity with
-relaxed ordering, while the default runtime keeps its acquire load.
+Only candidates use the buffered flag. Strings store lengths and custom
+objects store kinds in the same header word. `caml_update_dummy` unregisters
+an old candidate before changing its shape and resets the word when
+switching back to an ordinary record. The native tests cover retagging,
+slot reuse, mixed page sizes and successive trials. `tests/cc_reserved_race.c`
+exercises concurrent marking and clearing, duplicate drops and moved
+large-object indices under ThreadSanitizer.
+
+In a freestanding build a shared drop can skip registration if a small
+block currently contains only immediates. A later drop checks again.
+Both variants can retire such a block directly on the last drop when it
+has no buffered root or weak registration, including for reuse.
 
 An instrumented single-thread run built lists of 1, 16, 128 and 4,096
 integer pairs. Eight shared drops per cons cell produced one root insertion
@@ -242,7 +363,7 @@ original ARC live count. These measurements cover the synthetic graphs.
 Hosted collection can also wait for active mutators and do finalizer
 discovery. The table change affects the trial itself.[^cycle-runtime]
 
-The collector also retains its `TrialMap`, sharded root vectors (capped at 128 KiB per shard across 32 shards / 4 MiB total), and four
+The collector also retains its `TrialMap`, sharded root vectors (capped at 128 KiB per shard across 16 hosted shards, 2 MiB total), and four
 `CCVec` scratch buffers across collections (capped at 4 MiB each, with oversized mappings detached
 before unlocking `g_cc_collect_lock` so `munmap` runs outside the pause).
 The scan, black, dead, and outgoing-edge buffers use the same reset and
@@ -266,6 +387,42 @@ alias behavior.
 
 A load acquires its owned reference while replacement of that slot is excluded. Exchanges transfer slot ownership to their caller, and successful compare-and-set releases the displaced reference after unlocking.
 
+## Mutable memory shared by threads
+
+Without a lock, a thread can load a pointer from a mutable field, lose the
+CPU to a thread that replaces and frees the value, then retain freed memory.
+OCaml programs with data races must stay memory safe, so plain mutable
+fields, arrays, `Atomic`, lazy values and the polymorphic primitives all
+follow the rule above.
+
+`ocamlcc_threads_started` selects the path. An executable clears it at
+startup, and `Domain.spawn` or `Thread.create` sets it for good. While it is
+zero, generated code uses plain loads and stores after one predicted branch.
+Once it is set, a pointer load takes one of 256 spinlocks chosen by slot
+address, retains the value and unlocks. Replacement takes the same lock and
+releases the old value after unlocking, so destruction stays immediate. A
+releasing thread lets a waiter go first, or a tight reader starves writers.
+
+C hosts start with the flag set. C code that hands a callback to its own
+thread in an OCaml executable calls `arc_threads_begin` first, as the
+`dispatch` port does. Entering the runtime from an unannounced thread also
+sets the flag, but cannot protect an OCaml thread that is between a load and
+its retain at that moment.
+
+`Loaned_field` marks a fused mutable load. It reads the field once, borrows
+the value with one thread and retains it with more. `Arc_check` rejects any
+use of a loan that would be unsafe while it is only borrowed.
+
+Values are not torn, but racing plain accesses have no ordering guarantee
+beyond that. An immediate store or fill that races with a pointer store to
+the same array element can leak the pointer; it cannot corrupt memory. The
+embedded C backend has one thread and no lock.
+
+`tests/shared_memory` races each kind of access and checks the live count.
+`mutable_iter` in `tests/mt_ffi_host.c` does the same from C threads under
+ASan and TSan. The TSan build replaces inline `atdecw` with an instrumented
+call, since TSan otherwise reports races that those decrements order.
+
 ## Borrowed mutable-slot snapshots
 
 A local mutable slot can lend its value to consumers such as byte operations
@@ -288,11 +445,25 @@ allocating continuation; unknown closure callbacks stay retained and inner
 still reclaims inner nodes. C primitives and native externals borrow their OCaml
 arguments under the C ABI. OCaml calls disqualify only values in owning
 argument positions. Saturated local calls can forward to another worker's
-borrowed positions. Functions that can suspend keep the owning convention.
+borrowed positions.
+
+For a local unary record function with a direct return path, a
+suspending call may use a private borrowed entry. The caller must
+keep the argument in its own frame and include it on the shadow
+stack. The worker retains the argument only where ownership transfers.
+There is no exported borrowing convention for these calls. The reader
+in `examples/fiber_test.ml` covers resumption, exceptions and abandonment.
+
+`Arc_pass.can_lend_field` keeps the load of an immutable field in place
+and tracks its directly owned parent until the final read. Only branches
+that transfer the field retain it. A child used as the next matched
+node can still supply a second reuse token when rebuilding a list.
+The `immutable-projection` rule in `tests/ownership_proofs.smt2` checks
+the local reference counts and a mutation that drops a live view's owner.
 
 A mutable field can lend its value to the immediately following projection
 or other supported local reader. This removes ownership traffic for chains
-such as `state.cursor.row`. A snapshot that survives an intervening call or
+such as `state.cursor.row` while there is one thread. A snapshot that survives an intervening call or
 store keeps its own reference.
 
 Checked `Bytes` word stores can borrow a byte field through nested projections
@@ -306,8 +477,8 @@ scan count, including after constructor reuse. Its payload size stays
 available for field access and copying. A computed Obj or atomic pointer
 store can restore the full scan count before publishing a managed field.
 Blocks with no scanned fields skip cycle-root registration and ordinary
-leaf retirement bypasses the drop worklist. Registration eligibility stays
-inline, and the lock and root-vector growth run in a separate slow path.
+leaf retirement bypasses the drop worklist. Already buffered candidates
+bypass registration. The first registration uses `cc_buffer_root`.
 
 An array allocated from immediate elements starts with a zero scan count.
 The first pointer store enables scanning before publishing the element. The
@@ -404,6 +575,7 @@ On both profiles, CSI and colon parser allocation went from 45.06 to
 matched the stock parser fixture output.
 
 [^arc-analysis]: `lib/arc_analysis.mli` exposes immutable program facts and ARC queries.
+[^arc-check]: `docs/arc-validation.md` lists the rules and assumptions.
 [^arc-views]: `lib/arc_views.mli` exposes the local view and reuse rewrites.
 [^cycle-runtime]: `collect_cycles` coordinates mutators, the trial table, and finalizer discovery.
 [^slab-runtime]: Explicit collection returns the calling thread's magazine slots to their size-class slabs.

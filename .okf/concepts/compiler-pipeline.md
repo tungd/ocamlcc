@@ -5,9 +5,17 @@ description: The four-stage architecture — official OCaml frontend, middle-end
 tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
-  by: fx/0.0.20
-  at: 2026-12-18
+  by: codex/gpt-6
+  at: 2026-12-19T15:47:43Z
 sources:
+  - id: runtime-measures
+    resource: ../../docs/runtime-performance.md
+    title: Matched native execution, compilation and parallel samples
+  - id: verification-session
+    resource: ../../lib/proof_check.ml
+    title: Shared typed verification and solver results
+  - id: descriptor-analysis
+    resource: ../../lib/resource_analysis.ml
   - id: design-doc
     resource: ../docs/design.md
     title: OCaml-QBE design document
@@ -169,6 +177,9 @@ For eligible exported float functions and non-escaping local float helpers,
 unboxed float only when its normal returns produce fresh, unpublished boxes
 or when all calls to a non-escaping local worker consume just the numeric
 value. Float parameters can still be unboxed when the result stays boxed.
+Immutable local doubles can cross branches, joins and loops without a
+box if every use is numeric. A closure capture, publication or other
+boxed use on any path preserves the original value for the whole function.
 Double-returning workers use `Cast (Double, 0L)` on exception unwind.
 `Lambda_opt` simplifies single-exit `Lstaticcatch` bindings, flattens let-RHS
 before local inlining, and folds scalar/float constants and `x ** 2.`
@@ -568,6 +579,35 @@ when transferring ownership. The slot preserves the identity of the value
 created at initialization. Locals with per-invocation captures keep their
 closure environments.
 
+`Lambda_opt` identifies these slots before lifting mutually recursive
+calls. Functions closed over module roots can use direct calls without
+passing those roots as extra dispatcher arguments.
+
+## Typed contract diagnostics
+
+`Proof_check` lowers the typed implementation against its exported
+signature. `ocpkg check` shares the typecheck. The frontend uses the
+compiled interface selected by the build graph for both typing and
+module layout. Looking only beside the implementation misses interfaces
+in separate folders or with a differently capitalized initial on Linux.
+That can expose a private helper in a public function's slot.
+Builds reuse prepared
+sources and staged interfaces, including on cache hits. The session
+follows workspace helpers for capability bounds and loads dependency
+evidence only when a capability or resource contract needs it.
+`Resource_analysis` recognizes the typed `fd < 0` test directly following
+the native [Unix open](package-catalog.md#library-contracts) binding.
+The error path owns no new descriptor. The other branch acquires an
+owner that must be closed or transferred. At a branch join, every
+returning path of an opener must provide an owned descriptor. An
+exception path contributes no return value. A fallback scalar or
+borrowed parameter fails the ownership check.[^descriptor-analysis]
+`Proof_diagnostics` prints warnings or errors. `ocpkg prove` renders
+all obligations, including those discharged successfully. See the
+[verification policy](/concepts/roadmap.md#automatic-diagnostics).
+
+[^descriptor-analysis]: `lib/resource_analysis.ml` separates the two outcomes of `arc_unix_openfile`.
+
 ## Small local calls after the inline budget
 
 The Lambda inliner can expand a saturated, explicitly hinted local call
@@ -645,7 +685,17 @@ replacement, so a caller that only projects the result can receive the fields
 at a static join without constructing the block. Persisted export summaries
 continue to carry direct-entry facts.
 
-# Proposed performance experiments
+# Native runtime measurements
+
+The 2026-12-19 M4 Pro comparison used the same source and input data
+for stock OCaml 5.5.0, the previous compiler at `684bb65` and the updated
+compiler. Each of six executable orders occurred twice. Median CPU
+time fell by 13.76–28.27% on the five broad workloads, which still
+took 1.35–2.56 times stock CPU time. Four of five individual kernels
+used less CPU than stock. See the measurement report for elapsed time,
+peak RSS, compiler settings and raw samples.[^runtime-measures]
+
+# Earlier performance experiments
 
 At `b857e6a`, five interleaved tterm replay runs on Apple M4 Pro put median
 Unicode event application at 467.17 ms per payload with ocamlcc and 39.20 ms
@@ -664,10 +714,11 @@ assertions from the stock build.
    element access. Try checking slice bounds once and emitting direct stores
    for fill or an overlap-safe copy for blit. Compare plain replay and count
    generic setter calls.
-3. **Measure small-object slab allocation and freeing.** The
-   [ARC allocator](/concepts/perceus-arc.md) locks the shared slab state on
-   small allocations and frees. Isolate that cost and compare a per-thread
-   slab cache prototype using the existing object layout and C ownership ABI.
+3. **Small-object allocation and freeing.** The current
+   [ARC allocator](/concepts/perceus-arc.md) uses per-thread magazines.
+   Shared slab locks cover refill and return of groups of slots.
+
+[^runtime-measures]: `docs/runtime-performance.md` links the samples from `tools/runtime-bench.py`.
 
 [^design-doc]: Stage structure, goals, and the exception/fiber lowering
   plans are specified in `docs/design.md` §3–§4.
