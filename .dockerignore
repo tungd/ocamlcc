@@ -1,0 +1,12 @@
+.git
+.github
+.okf
+_build
+build
+docs
+proofs
+*.install
+*.cmi
+.dune
+__pycache__
+.DS_Store

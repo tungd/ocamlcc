@@ -306,3 +306,15 @@ The [package catalog](/concepts/package-catalog.md) describes the native
 `ocpkg` workspace builder. It verifies vendored sources, uses the compiler
 pipeline for unit compilation, and invokes QBE and the target C toolchain
 directly. The host graph scans the repository's own source directories.
+
+# Debian 12 container image
+
+`Dockerfile` builds `ninja toolchain` in `ocaml/opam:debian-12-ocaml-5.5`,
+installs the relocated distribution via `tools/dist.sh --install` with
+world-readable permissions (`chmod -R a+rX`), and copies `/usr/local/` into
+`debian:bookworm-slim` alongside `build-essential`, `bzip2`, `ca-certificates`,
+`libcurl4`, `pkg-config`, and `xz-utils` (zero `opam` in the final image).
+`.github/workflows/docker.yml` smoke-tests the image as a non-root user with
+`tests/installed_driver.sh` and publishes `ghcr.io/tungd/ocamlcc:debian12-<sha>`
+(plus `debian12-<tag>` / `debian12-latest` on default refs, and an optional
+`workflow_dispatch` `rev` input for backfilling pinned revisions).
