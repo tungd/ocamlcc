@@ -6,7 +6,7 @@ status: draft
 tags: [packages, supply-chain, build-cache, compatibility]
 generated:
   by: codex/gpt-6
-  at: 2026-12-29T05:57:02Z
+  at: 2026-12-29T12:20:22Z
 sources:
   - id: disk-plan
     resource: ../../docs/disk-usage-plan.md
@@ -20,6 +20,10 @@ sources:
     resource: lib/resource_analysis.ml
   - id: handle-tests
     resource: ../../tests/ocpkg/handle_contracts.py
+  - id: sqlite-backup
+    resource: ../../packages/contracts/sqlite3/5.4.2/sqlite3.Backup.mlc
+  - id: sqlite-ownership
+    resource: ../../tests/sqlite3_ownership.py
   - id: http2-tests
     resource: ../../tests/ocpkg/http2_contracts.py
   - id: library-evidence
@@ -136,10 +140,14 @@ the source recipe identity unchanged.[^locked-contracts]
 
 An easy handle remains owned by the caller while the multi handle borrows
 it. `Sqlite3.prepare` opens a statement while borrowing the database.
-`finalize` consumes the statement. These proofs remain conditional on
-the named foreign functions, including through wrappers.[^handle-tests]
+`finalize` consumes the statement. The SQLite r2 pack also describes
+`Sqlite3.Backup.init` and `finish`. Use `Fun.protect` to finish the backup
+even on a failed copy. Both databases must stay open through cleanup.
+These proofs remain conditional on the named foreign functions, including
+through wrappers.[^sqlite-backup][^handle-tests]
 
 [^handle-tests]: `tests/ocpkg/handle_contracts.py` exercises protected cleanup and conflicts.
+[^sqlite-backup]: `packages/contracts/sqlite3/5.4.2/sqlite3.Backup.mlc` describes the backup lifetime.
 [^http2-tests]: `tests/ocpkg/http2_contracts.py` mutates the native checks and OCaml wrappers.
 [^library-evidence]: `lib/library_contracts.ml` validates submodules and imports typed evidence.
 [^unix-interface]: `packages/ports/arc-unix/unix.mli`
@@ -266,6 +274,16 @@ the database wrapper. Finalizing a cursor releases its SQLite resources.
 The same handle still supports preparing the tail and recompiling until
 the database closes. The regression reads rows repeatedly and checks the
 live ARC block count after the statements and connections have closed.
+
+The backup wrapper retains both database wrappers in scanned fields.
+`finish` invalidates the native pointer and releases both callback users.
+The regression also copies an in-memory database repeatedly and checks
+the contents and block count. `ninja test_sqlite3_ownership` checks ARC
+transfers in six getters and five backup operations against the C source.
+It runs under `test_proofs` and requires a counterexample for each
+deliberate extra retain.[^sqlite-ownership]
+
+[^sqlite-ownership]: `tests/sqlite3_ownership.py` and the scope in `docs/library-proofs.md`.
 
 # WebAuthn dependency overlay
 

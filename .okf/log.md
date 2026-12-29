@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-12-29 (codex/gpt-6) — Fixed leaked [SQLite backups](/concepts/package-catalog.md#sqlite-row-callbacks). Added backup lifetime contracts, repeated copy tests and a Clang and Z3 check of ARC transfers in getter and backup stubs.
+
 - 2026-12-29 (codex/gpt-6) — Fixed excess retains in [SQLite column reads](/concepts/package-catalog.md#sqlite-row-callbacks) and moved database and statement wrappers into ARC storage. Pinned the existing SQLite contract pack to the updated port. Added coverage for repeated reads, finalization, statement tails and recompilation.
 
 - 2026-12-29 (codex/gpt-6) — Added [direct call checks and proof changes in Git review](/concepts/roadmap.md#automatic-diagnostics), [nonempty slice proofs](/concepts/stdlib-compatibility.md) and [ownership contracts](/concepts/package-catalog.md#library-contracts) for Unix, HTTP/2, Curl and SQLite3. Checked the [worker and archive calls](/concepts/package-catalog.md#package-proofs) against the existing offset, size and digit bounds. The [self-hosted suite](/concepts/self-hosting.md) covers selected callers, library mutations and conditional native evidence.

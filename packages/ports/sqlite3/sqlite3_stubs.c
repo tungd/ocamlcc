@@ -1848,74 +1848,78 @@ value ocaml_sqlite3_changes_bc(value v_db) {
 
 /* Backup functionality */
 
-#define Sqlite3_backup_val(x) (*((sqlite3_backup **)Data_abstract_val(x)))
+/* ARC follows the first two words. The native cursor is owned until finish,
+   independently of the lifetime of the OCaml handle. */
+typedef struct {
+  value dst;
+  value src;
+  sqlite3_backup *handle;
+} backup_wrap;
+
+_Static_assert(offsetof(backup_wrap, handle) == 2 * sizeof(value),
+               "only the two database fields are scanned");
 
 value ocaml_sqlite3_backup_init(value v_dst, value v_dst_name,
-                                        value v_src, value v_src_name) {
-  value v_res = 0;
-  sqlite3_backup *res;
-  int dst_len, src_len;
-  char *dst_name, *src_name;
-
+                                value v_src, value v_src_name) {
   db_wrap *dst = Sqlite3_val(v_dst);
   db_wrap *src = Sqlite3_val(v_src);
-
-  dst_len = caml_string_length(v_dst_name) + 1;
-  dst_name = malloc(dst_len);
-  memcpy(dst_name, String_val(v_dst_name), dst_len);
-
-  src_len = caml_string_length(v_src_name) + 1;
-  src_name = malloc(src_len);
-  memcpy(src_name, String_val(v_src_name), src_len);
-
-  WITH_RUNTIME_RELEASED({
-    res = sqlite3_backup_init(dst->db, dst_name, src->db, src_name);
-    free(dst_name);
-    free(src_name);
-  });
-
-  if (NULL == res)
+  if (!dst->db || !src->db) {
+    check_db(!dst->db ? dst : src, "backup_init");
+    return Val_unit;
+  }
+  sqlite3_backup *handle = sqlite3_backup_init(
+      dst->db, String_val(v_dst_name), src->db, String_val(v_src_name));
+  if (!handle) {
     raise_sqlite3_current(dst->db, "backup_init");
+    return Val_unit;
+  }
 
-  v_res = (value)(uintptr_t)arc_alloc(Abstract_tag, 0u, 8u);
-  arc_retain_val(v_res);
-  Sqlite3_backup_val(v_res) = res;
-
-  { arc_retain_val(v_res); return v_res; }
+  atomic_fetch_add(&dst->ref_count, 1);
+  atomic_fetch_add(&src->ref_count, 1);
+  backup_wrap *b = arc_alloc(Abstract_tag, 2, sizeof(*b));
+  arc_retain_val(v_dst);
+  b->dst = v_dst;
+  arc_retain_val(v_src);
+  b->src = v_src;
+  b->handle = handle;
+  return (value)(uintptr_t)b;
 }
 
-value ocaml_sqlite3_backup_step(value v_backup, intnat pagecount) {
-  sqlite3_backup *backup = Sqlite3_backup_val(v_backup);
-  int rc;
-
-  WITH_RUNTIME_RELEASED(rc = sqlite3_backup_step(backup, pagecount));
-
-  { arc_retain_val(Val_rc(rc)); return Val_rc(rc); }
+static backup_wrap *get_backup(value v_backup, const char *loc) {
+  backup_wrap *b = Data_abstract_val(v_backup);
+  if (!b->handle) {
+    raise_sqlite3_Error("Sqlite3.%s called with finished backup", loc);
+    return NULL;
+  }
+  return b;
 }
 
 value ocaml_sqlite3_backup_step_bc(value v_backup, value v_pagecount) {
-  return ocaml_sqlite3_backup_step(v_backup, Int_val(v_pagecount));
+  backup_wrap *b = get_backup(v_backup, "backup_step");
+  if (!b) return Val_unit;
+  int rc = sqlite3_backup_step(b->handle, Int_val(v_pagecount));
+  return Val_rc(rc);
 }
 
 value ocaml_sqlite3_backup_finish(value v_backup) {
-  sqlite3_backup *backup = Sqlite3_backup_val(v_backup);
-  int rc;
-  WITH_RUNTIME_RELEASED(rc = sqlite3_backup_finish(backup));
-  { arc_retain_val(Val_rc(rc)); return Val_rc(rc); }
-}
-
-intnat ocaml_sqlite3_backup_remaining(value v_backup) {
-  return sqlite3_backup_remaining(Sqlite3_backup_val(v_backup));
+  backup_wrap *b = get_backup(v_backup, "backup_finish");
+  if (!b) return Val_unit;
+  sqlite3_backup *handle = b->handle;
+  b->handle = NULL;
+  int rc = sqlite3_backup_finish(handle);
+  release_db_user(Sqlite3_val(b->dst));
+  release_db_user(Sqlite3_val(b->src));
+  return Val_rc(rc);
 }
 
 value ocaml_sqlite3_backup_remaining_bc(value v_backup) {
-  return Val_int(ocaml_sqlite3_backup_remaining(v_backup));
-}
-
-intnat ocaml_sqlite3_backup_pagecount(value v_backup) {
-  return sqlite3_backup_pagecount(Sqlite3_backup_val(v_backup));
+  backup_wrap *b = get_backup(v_backup, "backup_remaining");
+  if (!b) return Val_unit;
+  return Val_int(sqlite3_backup_remaining(b->handle));
 }
 
 value ocaml_sqlite3_backup_pagecount_bc(value v_backup) {
-  return Val_int(ocaml_sqlite3_backup_pagecount(v_backup));
+  backup_wrap *b = get_backup(v_backup, "backup_pagecount");
+  if (!b) return Val_unit;
+  return Val_int(sqlite3_backup_pagecount(b->handle));
 }

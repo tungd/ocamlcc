@@ -1,6 +1,5 @@
 """Verify catalog contract coverage reporting on the default snapshot."""
 import json
-from pathlib import Path
 import subprocess
 import sys
 
@@ -33,7 +32,10 @@ assert {"Nghttp2.create", "Nghttp2.destroy", "Nghttp2.write_slice"} <= set(h2["i
 curl = by_name["curl"]
 assert {"Curl.init", "Curl.cleanup", "Curl.Multi.add", "Curl.Multi.cleanup"} <= set(curl["sidecar_symbols"]), curl
 sqlite = by_name["sqlite3"]
-assert {"Sqlite3.prepare", "Sqlite3.step", "Sqlite3.finalize"} <= set(sqlite["sidecar_symbols"]), sqlite
+assert {"Sqlite3.prepare", "Sqlite3.step", "Sqlite3.finalize", "Sqlite3.column_name",
+        "Sqlite3.column_decltype", "Sqlite3.bind_parameter_name", "Sqlite3.Backup.init",
+        "Sqlite3.Backup.step", "Sqlite3.Backup.finish", "Sqlite3.Backup.remaining",
+        "Sqlite3.Backup.pagecount"} <= set(sqlite["sidecar_symbols"]), sqlite
 assert "Sqlite3.db_close" not in sqlite["sidecar_symbols"], sqlite
 for pkg in (curl, sqlite):
     assert pkg["ownership"] == "vendored-third-party" and pkg["inline_clauses"] == 0, pkg

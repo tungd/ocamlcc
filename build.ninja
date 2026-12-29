@@ -462,7 +462,7 @@ build ocpkg_debug_release: run_ocpkg_test tests/ocpkg/debug_release.sh | $buildd
 build ocpkg_domainslib: run_ocpkg_test tests/ocpkg/domainslib.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
 build ocpkg_saturn_ws_deque: run_ocpkg_test tests/ocpkg/saturn_ws_deque.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
 build ocpkg_tree_sitter: run_ocpkg_test tests/ocpkg/tree_sitter.sh | tests/ocpkg/tree_sitter_smoke.ml $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
-build ocpkg_sqlite3_callbacks: run_ocpkg_test tests/ocpkg/sqlite3_callbacks.sh | tests/ocpkg/sqlite3_callbacks.ml $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap
+build ocpkg_sqlite3_callbacks: run_ocpkg_test tests/ocpkg/sqlite3_callbacks.sh | tests/ocpkg/sqlite3_callbacks.ml $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a packages/snapshots/default.snap contract_packs
 build ocpkg_path_packages: run_ocpkg_test tests/ocpkg/path_packages.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
 build ocpkg_worktree_reuse: run_ocpkg_test tests/ocpkg/worktree_reuse.sh | $builddir/bin/ocpkg $stdlibdir/libocamlstdlib.a $builddir/rt/libocamlrt.a
 build ocpkg_ppx: run_ocpkg_test tests/ocpkg/ppx.sh | toolchain
@@ -502,6 +502,7 @@ build test_bounds_proofs: check_rules tests/bounds_proofs.py | tests/bounds_proo
 build test_transfer_proofs: check_rules tests/bounds_proofs.py tests/library_proofs.smt2 | tests/ownership_proofs.py
 build test_worker_proofs: check_rules tests/ownership_proofs.py tests/worker_proofs.smt2
 build test_runtime_words: check_rules tests/runtime_words.py | tests/runtime_words.smt2 tests/c_words.py tests/ownership_proofs.py runtime/arc_internal.h runtime/arc.h runtime/primitives.c runtime/fiber.c runtime/embedded/ocamlcc_embedded.h $arc_unix/unix_stubs.c
+build test_sqlite3_ownership: check_rules tests/sqlite3_ownership.py | tests/c_words.py tests/ownership_proofs.py runtime/arc.h packages/ports/sqlite3/sqlite3.ml packages/ports/sqlite3/sqlite3_stubs.c
 build ocpkg_stdlib_proofs: check_workspace tests/ocpkg/stdlib_proofs.py | toolchain tests/ocpkg/typed_proofs.py stdlib/camlinternalSlice.ml stdlib/camlinternalSlice.mli
 build ocpkg_package_proofs: check_workspace tests/ocpkg/pkg_proofs.py | toolchain tests/ocpkg/typed_proofs.py lib/pkg_bounds.ml lib/pkg_bounds.mli
 build transport_headers: phony packages/ports/nghttp2/h2_bounds.h packages/ports/webs-http3/h3_bounds.h
@@ -515,9 +516,9 @@ build ocpkg_package_callers: check_workspace tests/ocpkg/package_callers.py | to
 build test_package_proofs: phony ocpkg_package_proofs ocpkg_package_callers test_worker_proofs test_transport_words test_transport_bounds
 build contract_packs: phony packages/contracts/index packages/contracts/eqaf/0.10/eqaf.mlc $
   packages/contracts/curl/0.10.0/curl.mlc packages/contracts/curl/0.10.0/curl.Multi.mlc $
-  packages/contracts/sqlite3/5.4.2/sqlite3.mlc
+  packages/contracts/sqlite3/5.4.2/sqlite3.mlc packages/contracts/sqlite3/5.4.2/sqlite3.Backup.mlc
 build http2_port: phony packages/ports/nghttp2/nghttp2.ml packages/ports/nghttp2/nghttp2.mli
-build test_library_proofs: phony ocpkg_stdlib_proofs test_runtime_words test_transfer_proofs test_package_proofs ocpkg_library_contracts ocpkg_handle_contracts ocpkg_http2_contracts test_host_resource_analysis_test
+build test_library_proofs: phony ocpkg_stdlib_proofs test_runtime_words test_transfer_proofs test_package_proofs test_sqlite3_ownership ocpkg_library_contracts ocpkg_handle_contracts ocpkg_http2_contracts test_host_resource_analysis_test
 
 # Optional upstream source check. The ordinary Z3 suite stays offline.
 lsquic_dir = $builddir/webs-http3/lsquic/src/liblsquic

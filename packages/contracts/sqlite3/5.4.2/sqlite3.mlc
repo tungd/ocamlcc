@@ -49,6 +49,15 @@ val column_int64 : stmt -> int -> int64
 val column_text : stmt -> int -> string
 (*@ r = column_text stmt index borrows {stmt} *)
 
+val column_name : stmt -> int -> header
+(*@ r = column_name stmt index borrows {stmt} *)
+
+val column_decltype : stmt -> int -> string option
+(*@ r = column_decltype stmt index borrows {stmt} *)
+
+val bind_parameter_name : stmt -> int -> string option
+(*@ r = bind_parameter_name stmt index borrows {stmt} *)
+
 val column_double : stmt -> int -> float
 (*@ r = column_double stmt index borrows {stmt} *)
 

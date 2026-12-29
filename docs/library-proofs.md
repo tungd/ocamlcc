@@ -23,6 +23,7 @@ an HTTP server. The regular `test_proofs` target keeps that fetch optional.
 | `ocpkg_stdlib_proofs` | Typed [CamlinternalSlice](../stdlib/camlinternalSlice.ml) and its [interface](../stdlib/camlinternalSlice.mli) | Exact slice bounds, nonempty HTTP/2 chunks, the smaller of the request and available data, and doubling capacity up to a limit. |
 | `ocpkg_package_proofs` | Typed [Pkg_bounds](../lib/pkg_bounds.ml) and its [interface](../lib/pkg_bounds.mli) | Worker and archive cursors, tar alignment, octal accumulation and PAX record ends. |
 | `test_runtime_words` | Selected C functions and allocation guards from the native and embedded runtimes and `arc-unix` | Integer tags, slice bounds, allocation sizes, shadow stack growth, tracing decisions, Unix byte counts, file offsets, error codes and embedded arithmetic. |
+| `test_sqlite3_ownership` | [SQLite C bindings](../packages/ports/sqlite3/sqlite3_stubs.c) | ARC ownership of column values, parameter names and backup handles and results. |
 | `test_transport_words` | [HTTP/2](../packages/ports/nghttp2/h2_bounds.h) and [HTTP/3](../packages/ports/webs-http3/h3_bounds.h) callback helpers | Header budgets, DATA ranges, write tails, timers and WebTransport heartbeat decoding. |
 | `test_lsquic_proofs` | [Pinned LSQUIC](../packages/ports/webs-http3/build_native.sh) and the connector decoder | Packet numbers, varint widths, tag placement and stream ID recovery from the encoded word. |
 | `test_transfer_proofs` | [Handwritten loop and ownership rules](../tests/library_proofs.smt2) | Preservation of the stated bounds, progress and ownership invariants for an arbitrary step. |
@@ -119,6 +120,41 @@ To inspect the actual SMT input, run
 The checks trust Clang, the translation and Z3. They cover the selected
 expressions. Memory validity, compiler code generation and OS behavior
 remain assumptions.
+
+### SQLite ownership
+
+Run `ninja test_sqlite3_ownership` with Clang, SQLite development headers
+and Z3. [The checker](../tests/sqlite3_ownership.py) starts at the C entry
+points for `column`, `column_text`, `column_blob`, `column_name`,
+`column_decltype`, `bind_parameter_name` and the five backup operations.
+It follows the getter wrappers, `Val_string_option` and `Val_rc` through
+Clang's syntax trees. It explores both outcomes of guards and every switch
+arm, including combinations that scalar conditions might rule out.
+
+For any heap block, the number of references acquired by allocation and
+retain must equal the number transferred to the caller and to owning
+fields reachable from the result. Each allocation has a fresh identity.
+Borrowed arguments may alias. A copied string already owns one reference,
+whereas storing a borrowed database in the backup requires a retain.
+Immediates cost no references. The test reparses a temporary C copy with
+an extra retain at each entry point and requires a counterexample for each.
+To inspect the queries, use
+`python3 tests/sqlite3_ownership.py --export build/sqlite3-ownership.smt2`.
+
+This checks acyclic result construction under the allocator, boxing,
+buffer and native helper assumptions listed in the checker. Unsupported
+operations in the selected bodies fail the check. The proof assumes
+valid memory and successful allocation. SQLite's own resources, callback
+lifetimes and exception payloads are outside its scope.
+
+The [backup contract](../packages/contracts/sqlite3/5.4.2/sqlite3.Backup.mlc)
+separately checks callers. `init` borrows the databases and opens a backup.
+`step`, `remaining` and `pagecount` borrow it. `finish` consumes it.
+Keep both databases open through cleanup. The contract language currently
+checks the individual calls and cannot enforce that cross-handle lifetime.
+Compiler diagnostics retain the native assumptions even when the ARC
+check succeeds. `ninja ocpkg_sqlite3_callbacks` exercises the actual SQLite
+library and checks live ARC blocks after repeated reads and copies.
 
 ### HTTP connectors and LSQUIC
 

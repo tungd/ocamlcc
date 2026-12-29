@@ -1,0 +1,17 @@
+(* The backup needs finish even when copying a page fails. Both databases
+   remain owned by the caller and must stay open through finish. *)
+
+val init : dst:db -> dst_name:string -> src:db -> src_name:string -> Backup.t
+(*@ b = init dst dst_name src src_name borrows {dst, src} opens {b} *)
+
+val step : Backup.t -> int -> Rc.t
+(*@ r = step b pages borrows {b} *)
+
+val remaining : Backup.t -> int
+(*@ n = remaining b borrows {b} *)
+
+val pagecount : Backup.t -> int
+(*@ n = pagecount b borrows {b} *)
+
+val finish : Backup.t -> Rc.t
+(*@ r = finish b closes {b} *)

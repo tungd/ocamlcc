@@ -12,23 +12,23 @@ let () =
          ~cb:(fun row headers -> required := (row, headers) :: !required));
     assert (!required = [([|"second"|], [|"name"|])]))
 
-let expect_prepare_error message f =
+let expect_error message f =
   match f () with
-  | _ -> failwith ("expected preparation error: " ^ message)
+  | _ -> failwith ("expected SQLite error: " ^ message)
   | exception Sqlite3.Error detail ->
       assert (String.starts_with ~prefix:message detail)
 
 let () =
   let db = Sqlite3.db_open ":memory:" in
   Fun.protect ~finally:(fun () -> assert (Sqlite3.db_close db)) (fun () ->
-    expect_prepare_error "Sqlite3.prepare:" (fun () ->
+    expect_error "Sqlite3.prepare:" (fun () ->
       Sqlite3.prepare db "SELECT * FROM missing");
-    expect_prepare_error "No code compiled" (fun () ->
+    expect_error "No code compiled" (fun () ->
       Sqlite3.prepare db " -- comment only");
     let first = Sqlite3.prepare db "SELECT 1; SELECT * FROM missing" in
     Fun.protect ~finally:(fun () -> Sqlite3.Rc.check (Sqlite3.finalize first))
       (fun () ->
-        expect_prepare_error "Sqlite3.prepare_tail:" (fun () ->
+        expect_error "Sqlite3.prepare_tail:" (fun () ->
           Sqlite3.prepare_tail first));
     let first = Sqlite3.prepare db "SELECT 1; SELECT 2" in
     Fun.protect ~finally:(fun () -> Sqlite3.Rc.check (Sqlite3.finalize first))
@@ -41,13 +41,58 @@ let () =
 
 external live : unit -> int = "ocamlcc_arc_live"
 
-let read_row () =
+let check_repeated label run =
+  run ();
+  let before = live () in
+  for _ = 1 to 100 do run () done;
+  let leaked = live () - before in
+  if leaked <> 0 then failwith (Printf.sprintf "%s leaked %d ARC blocks" label leaked)
+
+let with_db f =
   let db = Sqlite3.db_open ":memory:" in
-  Fun.protect ~finally:(fun () -> assert (Sqlite3.db_close db)) (fun () ->
-    let stmt = Sqlite3.prepare db "SELECT 'hello' AS txt, x'610062', 42, :empty" in
+  Fun.protect ~finally:(fun () -> assert (Sqlite3.db_close db)) (fun () -> f db)
+
+let copy_database src dst =
+  let open Sqlite3 in
+  let b = Backup.init ~dst ~dst_name:"main" ~src ~src_name:"main" in
+  Fun.protect ~finally:(fun () -> Rc.check (Backup.finish b)) (fun () ->
+    assert (Backup.step b (-1) = Rc.DONE);
+    assert (Backup.remaining b = 0);
+    assert (Backup.pagecount b > 0))
+
+let backup () =
+  with_db (fun src -> with_db (fun dst ->
+    Sqlite3.Rc.check (Sqlite3.exec src "CREATE TABLE sample AS SELECT 42 AS answer");
+    copy_database src dst;
+    let stmt = Sqlite3.prepare dst "SELECT answer FROM sample" in
+    Fun.protect ~finally:(fun () -> Sqlite3.Rc.check (Sqlite3.finalize stmt)) (fun () ->
+      assert (Sqlite3.step stmt = Sqlite3.Rc.ROW);
+      assert (Sqlite3.column_int stmt 0 = 42))))
+
+let () =
+  check_repeated "Backups" backup;
+  with_db (fun src -> with_db (fun dst ->
+    let open Sqlite3 in
+    expect_error "Sqlite3.backup_init:" (fun () ->
+      Backup.init ~dst ~dst_name:"main" ~src ~src_name:"missing");
+    let b = Backup.init ~dst ~dst_name:"main" ~src ~src_name:"main" in
+    Rc.check (Backup.finish b);
+    expect_error "Sqlite3.backup_step " (fun () -> Backup.step b 1);
+    expect_error "Sqlite3.backup_remaining " (fun () -> Backup.remaining b);
+    expect_error "Sqlite3.backup_pagecount " (fun () -> Backup.pagecount b);
+    expect_error "Sqlite3.backup_finish " (fun () -> Backup.finish b)))
+
+let read_row () =
+  with_db (fun db ->
+    Sqlite3.Rc.check (Sqlite3.exec db
+      "CREATE TABLE sample (name TEXT); INSERT INTO sample VALUES ('hello')");
+    let stmt = Sqlite3.prepare db
+      "SELECT name AS txt, x'610062', 42, :empty FROM sample" in
     Fun.protect ~finally:(fun () -> Sqlite3.Rc.check (Sqlite3.finalize stmt)) (fun () ->
       assert (Sqlite3.step stmt = Sqlite3.Rc.ROW);
       assert (Sqlite3.column_name stmt 0 = "txt");
+      assert (Sqlite3.column_decltype stmt 0 = Some "TEXT");
+      assert (Sqlite3.column_decltype stmt 1 = None);
       assert (Sqlite3.bind_parameter_name stmt 1 = Some ":empty");
       assert (Sqlite3.column_text stmt 0 = "hello");
       assert (Sqlite3.column_blob stmt 1 = "a\000b");
@@ -57,12 +102,7 @@ let read_row () =
       assert (Sqlite3.column_text stmt 3 = "");
       assert (Sqlite3.column stmt 3 = Sqlite3.Data.NULL)))
 
-let () =
-  read_row ();
-  let before = live () in
-  for _ = 1 to 100 do read_row () done;
-  let leaked = live () - before in
-  if leaked <> 0 then failwith (Printf.sprintf "Reading rows leaked %d ARC blocks" leaked)
+let () = check_repeated "Reading rows" read_row
 
 (* Finalize releases the prepared cursor, but not the SQL or the connection
    needed by these two documented operations. *)
@@ -91,5 +131,5 @@ let () =
   let stmt = Sqlite3.prepare db "SELECT 1; SELECT 2" in
   Sqlite3.Rc.check (Sqlite3.finalize stmt);
   assert (Sqlite3.db_close db);
-  expect_prepare_error "Sqlite3.prepare_tail" (fun () -> Sqlite3.prepare_tail stmt);
-  expect_prepare_error "Sqlite3.recompile" (fun () -> Sqlite3.recompile stmt)
+  expect_error "Sqlite3.prepare_tail" (fun () -> Sqlite3.prepare_tail stmt);
+  expect_error "Sqlite3.recompile" (fun () -> Sqlite3.recompile stmt)

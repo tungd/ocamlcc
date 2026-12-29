@@ -10,6 +10,9 @@ ARC adaptations in the stub:
   and close databases to release the SQLite resources.
 - Column getters copy borrowed SQLite buffers and transfer the resulting
   value to the caller once. The copy survives stepping or finalizing.
+- A backup owns one ARC reference to each database wrapper. Keep both
+  connections open through `Backup.finish`, including when copying fails.
+  Finishing releases the SQLite backup and invalidates the handle.
 - OCaml closures held long-term (user SQL functions, collations,
   aggregate accumulators) are retained manually with arc_retain_val
   instead of global roots.
@@ -26,6 +29,8 @@ ARC adaptations in the stub:
   values.
 
 Row callbacks receive the row and headers as separate OCaml arguments.
-The callback regression is `ninja -j1 ocpkg_sqlite3_callbacks`.
+`ninja ocpkg_sqlite3_callbacks` checks callbacks, reads and repeated backups.
+`ninja test_sqlite3_ownership` checks the ARC return convention for selected
+C stubs. The separate `sqlite3.Backup.mlc` contracts describe caller cleanup.
 
 Links the system SQLite3 library (ldflag -lsqlite3).
