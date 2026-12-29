@@ -5,8 +5,8 @@ description: Priorities for safety, token efficiency, predictable memory and dis
 tags: [roadmap, tooling, formal-verification, runtime]
 status: stable
 generated:
-  by: antigravity/1
-  at: 2026-12-25T19:00:00Z
+  by: codex/gpt-6
+  at: 2026-12-29T04:02:35Z
 sources:
   - id: disk-plan
     resource: ../../docs/disk-usage-plan.md
@@ -85,7 +85,8 @@ goals to specific changes and regression cases.[^verification-plan]
   and static descriptor/resource ownership transfer (`opens`/`borrows`/`closes`
   in `Resource_analysis`).
 - **Adoption.** Inline contracts live in first-party `.mli` files (including
-  `arc-unix/unix.mli`); sparse third-party `.mlc` packs ship via `packages/contracts/index`
+  `arc-unix/unix.mli` and `nghttp2/nghttp2.mli`). Sparse third-party `.mlc`
+  packs for Eqaf, Curl and SQLite3 ship via `packages/contracts/index`
   and `vendor/.contracts/<pkg>/`, validated against `.cmi` signatures without
   entering compiler search paths, with catalog coverage reported by
   `tools/contract-coverage.py`.
@@ -136,10 +137,10 @@ compact review, storage reuse, and resource accounting.
 | --- | --- | --- |
 | 1 | Structured diagnostics, missing match cases and [native exception backtraces](exception-backtraces.md) including replay and fiber boundaries. | `ocpkg_check test_exception_backtrace` |
 | 2 | Typed navigation[^semantic-tooling], constructor and field references, compact summaries (`--compact`), expression holes and suggestions. | `ocpkg_queries test_host_semantic_index_test` |
-| 3 | Git revision review[^semantic-review] compares signatures, contracts, exception, suspension and capability changes, callers and tests. | `ocpkg_review test_host_semantic_review_test` |
-| 5 | Interface contracts[^contracts] (inline `.mli`, third-party `.mlc` packs, catalog coverage, `needs`, `writes`, `opens`/`borrows`/`closes`) feed runtime checks, semantic review and proof generation. | `ocpkg_contracts ocpkg_library_contracts ocpkg_contract_coverage test_host_contracts_test test_host_library_contracts_test` |
+| 3 | Git revision review[^semantic-review] compares signatures, contracts, exception, suspension and capability changes, proof outcomes at both integer widths, callers and tests. | `ocpkg_review ocpkg_proof_review test_host_semantic_review_test` |
+| 5 | Interface contracts[^contracts] (inline `.mli`, third-party `.mlc` packs, catalog coverage, `needs`, `writes`, `opens`/`borrows`/`closes`) feed runtime checks, semantic review and proof generation. | `ocpkg_contracts ocpkg_library_contracts ocpkg_http2_contracts ocpkg_handle_contracts ocpkg_contract_coverage test_host_contracts_test test_host_library_contracts_test` |
 | 6 | Typed verification[^verification] checks capabilities, descriptor lifetimes (`Resource_analysis`), summary caching, and target-specific scalar/region/alias checks (`Proof_lower`, Z3), plus ARC application memory profiling. | `ocpkg_verification ocpkg_capabilities ocpkg_summary_cache ocpkg_resources ocpkg_memory_profile test_host_proof_region_test test_host_resource_analysis_test ocpkg_prove` |
-| 7 | Local assertions, induction for tail-recursive loops, proof reuse and SMT and Lean replay[^proof-solver]. | `test_host_proof_solver_test ocpkg_proof_lean` |
+| 7 | Verified helper calls, local assertions, induction for tail-recursive loops, proof reuse and SMT and Lean replay[^proof-solver]. | `ocpkg_composition ocpkg_call_sites ocpkg_imported_values ocpkg_sidecar_values test_host_proof_solver_test ocpkg_proof_lean` |
 | 8 | Bounds certificates and preservation[^verified-compilation], integer folds[^sccp-validation] and ARC rules[^ownership-proofs]. | `test_proofs test_lean` |
 | 9 | Worktree disk accounting, shared isolated host test runner, CoW cloning, relocatable unit/proof reuse, and safe `ocpkg prune`[^disk-plan]. | `ocpkg_worktree_reuse test_host_pkg_disk_test test_host_pkg_prune_test` |
 
@@ -149,7 +150,15 @@ compact review, storage reuse, and resource accounting.
 warn on unproved declared contracts. Use `--verification error` to make
 findings fatal, including conditional assumptions. `--verification off`
 skips automatic checks. `--contracts` separately instruments calls at
-module boundaries. Unannotated functions have no contract verdict.[^proof-diagnostics]
+module boundaries. Direct calls can have precondition checks even in
+an unannotated function.[^proof-diagnostics]
+
+Selecting a caller with `ocpkg prove` still checks the helpers it uses.
+A changed implementation can block an otherwise cached caller. A native
+assumption travels with the result.[^verification] `ocpkg diff HEAD`
+compares value proofs at 31 and 63 bits and static capability and resource
+verdicts once. The report includes a changed finding, source location,
+available witness, affected callers and tests.[^semantic-review]
 
 Run `ninja ocpkg_verification` for command behavior on cold and cached
 builds. Linux CI runs `test_proofs` with Z3. Capability and descriptor

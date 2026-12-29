@@ -11,6 +11,7 @@ type result = {
   status : string;
   reason : string;
   paths : string list;
+  assumptions : string list;
 }
 
 type handle_kind = Owned | Borrowed_param | Must_close_param
@@ -29,7 +30,14 @@ type state = hstate IntMap.t
 
 type env_entry =
   | Val of aval
-  | Thunk of env_entry Ident.Map.t * function_param list * function_body
+  | Thunk of {
+      captured : env_entry Ident.Map.t;
+      params : function_param list;
+      body : function_body;
+      free : int list;
+      self : Ident.t option;
+    }
+  | Loop of state * int list
 
 and aval =
   | Handles of int list  (* one handle on every returning path *)
@@ -44,11 +52,25 @@ type unit_fn = {
   contract : signature option;
 }
 
+type source = Builtin | Local | Imported of string * result
+
 type t = {
-  sigs : (string, signature) Hashtbl.t;
-  funs : (string, unit_fn) Hashtbl.t;
-  ident_to_canon : (Ident.t, string) Hashtbl.t;
+  sigs : (string, signature * source) Hashtbl.t;
+  reports : (string, result * string list) Hashtbl.t;
 }
+
+let proved = {status="proved"; reason=""; paths=[]; assumptions=[]}
+
+let conditional assumptions =
+  let assumptions = List.sort_uniq String.compare assumptions in
+  if assumptions = [] then proved
+  else {proved with status="conditional"; assumptions;
+                    reason="assuming " ^ String.concat "; " assumptions}
+
+let unsupported reason = {proved with status="unsupported"; reason}
+
+let conflict paths =
+  {proved with status="conflict"; reason=String.concat "; " paths; paths}
 
 let normalize_stdlib unit_name =
   let prefix = "Stdlib__" in
@@ -81,16 +103,16 @@ let borrows = { opens_result = false; param_roles = [0, Borrows] }
 let closes = { opens_result = false; param_roles = [0, Closes] }
 
 let primitive_signature name =
-  Option.map (function
-    | Ccalls.Opens -> opens
-    | Borrows -> borrows
-    | Closes -> closes) (Ccalls.handle name)
+  match Ccalls.handle name with
+  | Some Opens -> Some opens
+  | Some Borrows -> Some borrows
+  | Some Closes -> Some closes
+  | Some (Checked_fd _ | Checked_pointer _) | None -> None
 
 let seed_builtins sigs =
-  let add names s = List.iter (fun n -> Hashtbl.replace sigs n s) names in
+  let add names s = List.iter (fun n -> Hashtbl.replace sigs n (s, Builtin)) names in
   add [
     "Stdlib.open_in"; "Stdlib.open_in_bin"; "Stdlib.open_out"; "Stdlib.open_out_bin";
-    "Unix.openfile"; "Unix.socket";
   ] opens;
   add [
     "Stdlib.input_char"; "Stdlib.input_byte"; "Stdlib.input_line"; "Stdlib.input";
@@ -98,47 +120,26 @@ let seed_builtins sigs =
     "Stdlib.output_bytes"; "Stdlib.output"; "Stdlib.flush";
     "Stdlib.seek_in"; "Stdlib.seek_out"; "Stdlib.pos_in"; "Stdlib.pos_out";
     "Stdlib.in_channel_length"; "Stdlib.out_channel_length";
-    "Unix.read"; "Unix.write"; "Unix.single_write"; "Unix.lseek";
   ] borrows;
   add [
     "Stdlib.close_in"; "Stdlib.close_in_noerr"; "Stdlib.close_out"; "Stdlib.close_out_noerr";
-    "Unix.close";
   ] closes
 
 let create () =
   let sigs = Hashtbl.create 64 in
   seed_builtins sigs;
-  { sigs; funs = Hashtbl.create 32; ident_to_canon = Hashtbl.create 32 }
+  { sigs; reports = Hashtbl.create 32 }
 
-let add_signature t ~canonical s = Hashtbl.replace t.sigs canonical s
+let add_signature t ~canonical s = Hashtbl.replace t.sigs canonical (s, Local)
+
+let add_import t ~canonical ~cmi ~proof signature =
+  match Hashtbl.find_opt t.sigs canonical with
+  | Some (_, Local) -> ()
+  | _ -> Hashtbl.replace t.sigs canonical (signature, Imported (cmi, proof))
 
 let add_contract t ~modname (spec : Contracts.t) =
   Option.iter (fun s -> add_signature t ~canonical:(modname ^ "." ^ spec.name) s)
     (signature_of_contract spec)
-
-let add_implementation t ~modname (structure : structure) (_sg : Types.signature) =
-  let rec visit prefix items =
-    List.iter (fun item ->
-      match item.str_desc with
-      | Tstr_value (_, bindings) ->
-          List.iter (fun vb ->
-            match vb.vb_pat.pat_desc, vb.vb_expr.exp_desc with
-            | Tpat_var (id, name, _), Texp_function (params, body) ->
-                let canonical = prefix ^ "." ^ name.txt in
-                Hashtbl.replace t.ident_to_canon id canonical;
-                let contract = Hashtbl.find_opt t.sigs canonical in
-                Hashtbl.replace t.funs canonical { canonical; params; body; contract }
-            | _ -> ()) bindings
-      | Tstr_module { mb_name = { txt = Some name; _ }; mb_expr; _ } ->
-          visit_mod (prefix ^ "." ^ name) mb_expr
-      | _ -> ()) items
-  and visit_mod prefix m =
-    match m.mod_desc with
-    | Tmod_structure s -> visit prefix s.str_items
-    | Tmod_constraint (inner, _, _, _) -> visit_mod prefix inner
-    | _ -> ()
-  in
-  visit modname structure.str_items
 
 let join_hstate a b =
   match a, b with
@@ -194,22 +195,47 @@ let join_branches (n1, ex1, v1) (n2, ex2, v2) =
   in
   join_opt_state n1 n2, join_opt_state ex1 ex2, value
 
-(* The raw Unix open primitive returns either a descriptor or -errno.
-   Calling it alone cannot establish ownership. Recognize the typed sign
-   test on its own result, including zero on the success path. *)
-let checks_open_status id open_fn guard =
-  let primitive name = function
-    | { exp_desc = Texp_ident (_, _, { val_kind = Val_prim p; _ }); _ } ->
-        p.prim_name = name
-    | _ -> false
-  in
-  match guard.exp_desc with
-  | Texp_apply (lt, [_, Arg { exp_desc = Texp_ident (Path.Pident tested, _, _); _ };
-                     _, Arg { exp_desc = Texp_constant (Const_int 0); _ }]) ->
-      Ident.same id tested && primitive "arc_unix_openfile" open_fn && primitive "%lessthan" lt
+let checked_opener = function
+  | Some (Ccalls.Checked_fd _ | Checked_pointer _) -> true
   | _ -> false
 
-let analyze_fn t (fn : unit_fn) =
+let primitive = function
+  | {exp_desc=Texp_ident (_, _, {val_kind=Val_prim p; _}); _} -> Some p.prim_name
+  | _ -> None
+
+(* Check the sentinel, identity and arity together. Zero is a valid Unix
+   descriptor, whereas a null native pointer cannot convey ownership. *)
+let checks_open_status id open_fn args guard =
+  match Option.bind (primitive open_fn) Ccalls.handle, guard.exp_desc with
+  | Some role, Texp_apply (test, [_, Arg {exp_desc=Texp_ident (Path.Pident tested, _, _); _};
+                                 _, Arg {exp_desc=Texp_constant zero; _}]) ->
+      Ident.same id tested && List.for_all (function _, Arg _ -> true | _ -> false) args &&
+      (match role, primitive test, zero with
+       | Checked_fd n, Some "%lessthan", Const_int 0
+       | Checked_pointer n, Some "%equal", Const_nativeint 0n -> n = List.length args
+       | _ -> false)
+  | _ -> false
+
+(* A successful checked constructor can return its handle in a record.
+   Establish the exact typed field, with no arbitrary computation between
+   acquiring and returning it. Other records still count as escapes. *)
+let pointer_field id ~tracked = function
+  | {exp_desc=Texp_record {fields; extended_expression=None; _}; _} ->
+      let assigned = ref [] in
+      let simple = Array.for_all (function
+        | label, Overridden (_, {exp_desc=Texp_ident (Path.Pident value, _, _); _}) ->
+            if Ident.same id value then begin
+              assigned := label.Data_types.lbl_uid :: !assigned; true
+            end else not (tracked value)
+        | _, Overridden (_, {exp_desc=Texp_constant _; _}) -> true
+        | _ -> false) fields in
+      (match simple, !assigned with true, [uid] -> Some uid | _ -> None)
+  | _ -> None
+
+let analyze_fn t names helpers fields (fn : unit_fn) =
+  let inferred_fields = ref [] in
+  let pointer label = Types.Uid.Set.mem label.Data_types.lbl_uid !fields in
+  let uses = ref [] in
   let next_hid = ref 0 in
   let metas : (int, handle_meta) Hashtbl.t = Hashtbl.create 8 in
   let touched = ref (Option.is_some fn.contract) in
@@ -254,46 +280,72 @@ let analyze_fn t (fn : unit_fn) =
   let lookup_val env id =
     match Ident.Map.find_opt id env with
     | Some (Val v) -> v
-    | _ -> Unknown
+    | Some (Thunk {free; _} | Loop (_, free)) -> Possible_handles free
+    | None -> Unknown
   in
-  let resolve_callee fn_expr =
+  let captures env expression =
+    let found = ref [] in
+    let expr iter e =
+      (match e.exp_desc with
+       | Texp_ident (Path.Pident id, _, _) ->
+           found := handles_in_aval (lookup_val env id) @ !found
+       | _ -> ());
+      Tast_iterator.default_iterator.expr iter e in
+    let iter = {Tast_iterator.default_iterator with expr} in
+    iter.expr iter expression;
+    List.sort_uniq Int.compare !found
+  in
+  let lookup_sig fn_expr args =
     match fn_expr.exp_desc with
     | Texp_ident (path, _, vd) ->
-        let parts =
-          match Path.flatten path with
-          | `Ok (head, rest) ->
-              let head_name = normalize_stdlib (Ident.name head) in
-              head_name :: rest
-          | `Contains_apply -> [Path.name path]
-        in
-        let display = String.concat "." parts in
+        let path = Env.normalize_value_path None fn_expr.exp_env path in
         let prim = match vd.val_kind with Val_prim p -> Some p.prim_name | _ -> None in
-        let local_canon = match path with Path.Pident id -> Hashtbl.find_opt t.ident_to_canon id | _ -> None in
-        let alt_display =
-          if String.starts_with ~prefix:"Stdlib." display then None
-          else Some ("Stdlib." ^ display)
+        let name = match Path.flatten path with
+          | `Ok (head, parts) when Ident.persistent head ->
+              Some (String.concat "." (normalize_stdlib (Ident.name head) :: parts))
+          | `Ok (id, []) -> Ident.Map.find_opt id names
+          | _ -> None in
+        let display = Option.value ~default:("<local>." ^ Path.name path) name in
+        let signature = match Option.bind name (Hashtbl.find_opt t.sigs) with
+          | Some (signature, Imported (cmi, _)) when Frontend.matches_cmi ~symbol:display cmi ->
+              Some (signature, true)
+          | Some (signature, Local) -> Some (signature, true)
+          | Some (signature, Builtin) -> Some (signature, false)
+          | _ -> Option.map (fun s -> s, false) (Option.bind prim primitive_signature)
         in
-        (display, local_canon, prim, alt_display)
-    | _ -> ("<expr>", None, None, None)
+        let full = signature <> None && List.for_all (function _, Arg _ -> true | _ -> false) args &&
+          List.length args = List.length (fst (Frontend.split_function_type fn_expr.exp_env vd.val_type)) in
+        let roles = match signature with
+          | Some (s, dependency) when full ->
+              if dependency then uses := display :: !uses;
+              Some s
+          | _ -> None in
+        display, prim, roles
+    | _ -> "<expr>", None, None
   in
-  let lookup_sig fn_expr =
-    let display, local_canon, prim, alt_display = resolve_callee fn_expr in
-    let try_find = function Some k -> Hashtbl.find_opt t.sigs k | None -> None in
-    let sig_opt =
-      match try_find local_canon with
-      | Some _ as s -> s
-      | None ->
-          match Hashtbl.find_opt t.sigs display with
-          | Some _ as s -> s
-          | None ->
-              match try_find alt_display with
-              | Some _ as s -> s
-              | None -> Option.bind prim primitive_signature
-    in
-    display, prim, sig_opt
+  let stdlib_member fn unit_name member =
+    match fn.exp_desc with
+    | Texp_ident (path, _, _) ->
+        (match Path.flatten (Env.normalize_value_path None fn.exp_env path) with
+         | `Ok (id, parts) when Ident.persistent id ->
+             (Ident.name id = "Stdlib__" ^ unit_name && parts = [member]) ||
+             (Ident.name id = "Stdlib" && parts = [unit_name; member])
+         | _ -> false)
+    | _ -> false
   in
-  let is_fun_protect display =
-    display = "Fun.protect" || display = "Stdlib.Fun.protect"
+  (* Option.iter consumes its callback synchronously. A partial borrow
+     may be applied once or skipped. Either path preserves ownership. *)
+  let iter_borrow fn args =
+    match args with
+    | [Asttypes.Nolabel, Arg {exp_desc=Texp_apply (callback, supplied); _}; Nolabel, Arg value]
+      when stdlib_member fn "Option" "iter" ->
+        let args = supplied @ [Asttypes.Nolabel, Arg value] in
+        (match lookup_sig callback args with
+         | _, _, Some {opens_result=false; param_roles}
+           when List.for_all (fun (_, role) -> role = Borrows) param_roles ->
+             Some (callback, args)
+         | _ -> None)
+    | _ -> None
   in
   let is_noerr_or_pure display prim =
     display = "Stdlib.close_in_noerr" || display = "Stdlib.close_out_noerr"
@@ -328,7 +380,7 @@ let analyze_fn t (fn : unit_fn) =
         IntMap.add hid Closed st
     | _ -> IntMap.add hid Closed st
   in
-  let rec eval ~allow_handle_closure env st e =
+  let rec eval env st e =
     let loc_label () =
       let p = e.exp_loc.loc_start in
       Printf.sprintf "L%d" p.pos_lnum
@@ -347,25 +399,33 @@ let analyze_fn t (fn : unit_fn) =
         (Some st, None, Unknown)
     | Texp_let (Nonrecursive,
         [{ vb_pat = { pat_desc = Tpat_var (id, name, _); _ } as pat;
-           vb_expr = { exp_desc = Texp_apply (open_fn, ([_, Arg _; _, Arg _; _, Arg _] as args)); _ };
+           vb_expr = { exp_desc = Texp_apply (open_fn, args); _ };
            _ }],
         { exp_desc = Texp_ifthenelse (guard, failure, Some success); _ })
-      when checks_open_status id open_fn guard ->
+      when checks_open_status id open_fn args guard ->
         let opened = eval_apply ~checked_open:true ~hint:None env st open_fn args loc_label in
         merge_step opened (fun st ->
-          let failed = eval ~allow_handle_closure (bind_pattern env pat Unknown) st failure in
+          let failed = eval (bind_pattern env pat Unknown) st failure in
           let h = fresh_handle name.txt Owned in
-          let passed = eval ~allow_handle_closure (bind_pattern env pat (Handles [h]))
-              (IntMap.add h Open st) success in
+          let live = IntMap.add h Open st in
+          let passed =
+            let tracked id = handles_in_aval (lookup_val env id) <> [] in
+            match Option.bind (primitive open_fn) Ccalls.handle, pointer_field id ~tracked success with
+            | Some (Checked_pointer _), Some uid ->
+                inferred_fields := uid :: !inferred_fields;
+                (Some live, None, Handles [h])
+            | _ -> eval (bind_pattern env pat (Handles [h])) live success in
           join_branches failed passed)
     | Texp_let (Nonrecursive, bindings, body) ->
         let rec step cur_env res = function
           | [] ->
-              merge_step res (fun s -> eval ~allow_handle_closure cur_env s body)
+              merge_step res (fun s -> eval cur_env s body)
           | vb :: rest ->
               match vb.vb_pat.pat_desc, vb.vb_expr.exp_desc with
               | Tpat_var (id, _, _), Texp_function (params, fbody) ->
-                  let env' = Ident.Map.add id (Thunk (cur_env, params, fbody)) cur_env in
+                  let fn = Thunk {captured=cur_env; params; body=fbody; self=None;
+                                  free=captures cur_env vb.vb_expr} in
+                  let env' = Ident.Map.add id fn cur_env in
                   step env' res rest
               | _ ->
                   let res' =
@@ -373,7 +433,7 @@ let analyze_fn t (fn : unit_fn) =
                       let label_hint =
                         match vb.vb_pat.pat_desc with Tpat_var (_, nm, _) -> Some nm.txt | _ -> None
                       in
-                      let (n, ex, v) = eval_with_label ~allow_handle_closure label_hint cur_env s vb.vb_expr in
+                      let (n, ex, v) = eval_with_label label_hint cur_env s vb.vb_expr in
                       (n, ex, v))
                   in
                   let v = match res' with (_, _, v) -> v in
@@ -386,51 +446,59 @@ let analyze_fn t (fn : unit_fn) =
           List.fold_left (fun acc vb ->
             match vb.vb_pat.pat_desc, vb.vb_expr.exp_desc with
             | Tpat_var (id, _, _), Texp_function (params, fbody) ->
-                Ident.Map.add id (Thunk (env, params, fbody)) acc
-            | _ -> acc) env bindings
+                let free = captures env vb.vb_expr in
+                if free <> [] && List.length bindings > 1 then
+                  add_error "mutually recursive closures capture a resource";
+                Ident.Map.add id (Thunk {captured=env; params; body=fbody; free; self=Some id}) acc
+            | _ ->
+                if captures env vb.vb_expr <> [] then add_error "recursive value captures a resource";
+                acc) env bindings
         in
-        eval ~allow_handle_closure cur_env st body
+        eval cur_env st body
     | Texp_sequence (first, second) ->
-        let res1 = eval ~allow_handle_closure:false env st first in
-        merge_step res1 (fun s -> eval ~allow_handle_closure env s second)
+        let res1 = eval env st first in
+        merge_step res1 (fun s -> eval env s second)
+    | Texp_while (condition, body) ->
+        merge_step (eval env st condition) (fun current ->
+          if not (IntMap.equal (=) st current) then
+            add_error "resource ownership changes in a loop condition";
+          eval_loop env current body)
+    | Texp_for (_, _, first, last, _, body) ->
+        merge_step (eval env st first) (fun s ->
+          merge_step (eval env s last) (fun s -> eval_loop env s body))
+    | Texp_ifthenelse ({exp_desc=Texp_apply (test, [
+          _, Arg {exp_desc=Texp_field ({exp_desc=Texp_ident (Path.Pident id, _, _); _}, _, field); _};
+          _, Arg {exp_desc=Texp_constant (Const_nativeint 0n); _}]); _}, yes, no)
+      when pointer field && List.mem (primitive test) [Some "%equal"; Some "%notequal"] &&
+           handles_in_aval (lookup_val env id) <> [] ->
+        (* A live resource has passed its constructor's non-null check. *)
+        List.iter (check_borrow st) (handles_in_aval (lookup_val env id));
+        if primitive test = Some "%notequal" then eval env st yes
+        else (match no with Some e -> eval env st e | None -> Some st, None, Unknown)
     | Texp_ifthenelse (cond, yes, no_opt) ->
-        merge_step (eval ~allow_handle_closure:false env st cond) (fun sc ->
-          let taken = eval ~allow_handle_closure env sc yes in
+        merge_step (eval env st cond) (fun sc ->
+          let taken = eval env sc yes in
           let other = match no_opt with
-            | Some no -> eval ~allow_handle_closure env sc no
+            | Some no -> eval env sc no
             | None -> (Some sc, None, Unknown)
           in
           join_branches taken other)
     | Texp_match (subj, cases, [], _) ->
-        let (ns, exs, vs) = eval ~allow_handle_closure:false env st subj in
-        (match ns with
-         | None -> (None, exs, Unknown)
-         | Some ss ->
-             let vcases =
-               List.filter_map (fun (case : computation case) ->
-                 match split_pattern case.c_lhs with
-                 | Some pat, None -> Some { case with c_lhs = pat }
-                 | _ -> None) cases
-             in
-             eval_cases ~allow_handle_closure env ss exs vs vcases)
+        let ns, exs, vs = eval env st subj in
+        let select which =
+          List.filter_map (fun (case : computation case) ->
+            Option.map (fun pat -> {case with c_lhs=pat}) (which (split_pattern case.c_lhs))) cases in
+        let normal = match ns with
+          | None -> None, None, Unknown
+          | Some ss -> eval_cases env ss None vs (select fst) in
+        eval_handlers env normal exs (select snd)
     | Texp_try (body, cases, _) ->
-        let (nb, exb, vb) = eval ~allow_handle_closure env st body in
-        (match exb with
-         | None -> (nb, None, vb)
-         | Some se ->
-             let catch_all = ref false in
-             let n, ex, v = List.fold_left (fun acc (case : value case) ->
-               (match case.c_lhs.pat_desc, case.c_guard with
-                | (Tpat_var _ | Tpat_any), None -> catch_all := true
-                | _ -> ());
-               let cenv = bind_pattern env case.c_lhs Unknown in
-               join_branches acc (eval ~allow_handle_closure cenv se case.c_rhs))
-               (nb, None, vb) cases in
-             (n, (if !catch_all then ex else join_opt_state (Some se) ex), v))
+        let (n, ex, v) = eval env st body in
+        eval_handlers env (n, None, v) ex cases
     | Texp_tuple es ->
-        eval_list ~allow_handle_closure env st (List.map snd es) (fun vs -> Tuple vs)
+        eval_list env st (List.map snd es) (fun vs -> Tuple vs)
     | Texp_construct (_, c, args) ->
-        eval_list ~allow_handle_closure env st args (fun vs ->
+        eval_list env st args (fun vs ->
           if c.cstr_name = "Some" then Tuple vs
           else begin
             List.iter (fun v ->
@@ -442,66 +510,59 @@ let analyze_fn t (fn : unit_fn) =
         let exprs = Array.to_list fields |> List.filter_map (fun (_, ld) ->
           match ld with Overridden (_, e) -> Some e | Kept _ -> None)
         in
-        eval_list ~allow_handle_closure env st exprs (fun vs ->
+        eval_list env st exprs (fun vs ->
           List.iter (fun v ->
             List.iter (fun h -> add_error ("resource " ^ label_of h ^ " escapes via record/ref"))
               (handles_in_aval v)) vs;
           Unknown)
     | Texp_array (_, es) ->
-        eval_list ~allow_handle_closure env st es (fun vs ->
+        eval_list env st es (fun vs ->
           List.iter (fun v ->
             List.iter (fun h -> add_error ("resource " ^ label_of h ^ " escapes via array"))
               (handles_in_aval v)) vs;
           Unknown)
-    | Texp_setfield (recv, _, _, value) ->
-        let (n1, ex1, _) = eval ~allow_handle_closure:false env st recv in
+    | Texp_field (recv, _, field) ->
+        let n, ex, v = eval env st recv in
+        Option.iter (fun st -> List.iter (check_borrow st) (handles_in_aval v)) n;
+        n, ex, (if pointer field then v else Unknown)
+    | Texp_setfield (recv, _, field, value) ->
+        let (n1, ex1, receiver) = eval env st recv in
+        if pointer field then Option.iter (fun st ->
+          List.iter (fun h ->
+            match IntMap.find_opt h st, value.exp_desc with
+            | Some Closed, Texp_constant (Const_nativeint 0n) -> ()
+            | _ -> add_error ("overwrite of resource " ^ label_of h))
+            (handles_in_aval receiver)) n1;
         merge_step (n1, ex1, Unknown) (fun s ->
-          let (n2, ex2, v) = eval ~allow_handle_closure:false env s value in
+          let (n2, ex2, v) = eval env s value in
           List.iter (fun h -> add_error ("resource " ^ label_of h ^ " escapes via mutable field"))
             (handles_in_aval v);
           (n2, ex2, Unknown))
-    | Texp_function (_params, fbody) ->
-        (* Inspect free variables only when closure is not directly consumed by Fun.protect. *)
-        let captured = ref [] in
-        let rec scan_env_ids () =
-          Ident.Map.iter (fun id entry ->
-            match entry with
-            | Val v ->
-                List.iter (fun h ->
-                  if IntMap.mem h st && not (List.mem h !captured) then
-                    captured := h :: !captured) (handles_in_aval v)
-            | Thunk _ -> ()) env
-        in
-        scan_env_ids ();
-        let (n, ex, _ret) = match fbody with
-          | Tfunction_body be -> eval ~allow_handle_closure:true env st be
-          | Tfunction_cases _ -> (Some st, None, Unknown)
-        in
-        ignore (n, ex);
-        (* Conservative closure capture check via typedtree free vars of fbody. *)
-        let free_handles = free_handles_in_body env st fbody in
-        if not allow_handle_closure then
-          List.iter (fun h -> add_error ("resource " ^ label_of h ^ " escapes via closure")) free_handles;
-        (Some st, None, Possible_handles free_handles)
+    | Texp_function _ ->
+        (* Constructing a closure does not run its body. Direct local calls
+           and Fun.protect evaluate it in its captured environment below. *)
+        let free = captures env e in
+        List.iter (fun h -> add_error ("resource " ^ label_of h ^ " escapes via closure")) free;
+        (Some st, None, Possible_handles free)
     | Texp_apply (fn_expr, raw_args) ->
         eval_apply ~hint:None env st fn_expr raw_args loc_label
     | _ ->
         (Some st, None, Unknown)
 
-  and eval_with_label ~allow_handle_closure hint env st e =
+  and eval_with_label hint env st e =
     match e.exp_desc with
     | Texp_apply (fn_expr, raw_args) ->
         let loc_label () =
           match hint with Some h -> h | None -> Printf.sprintf "L%d" e.exp_loc.loc_start.pos_lnum
         in
         eval_apply ~hint env st fn_expr raw_args loc_label
-    | _ -> eval ~allow_handle_closure env st e
+    | _ -> eval env st e
 
-  and eval_list ~allow_handle_closure env st exprs wrap =
+  and eval_list env st exprs wrap =
     let rec loop cur_st ex_acc vals = function
       | [] -> (Some cur_st, ex_acc, wrap (List.rev vals))
       | e :: rest ->
-          let (n, ex, v) = eval ~allow_handle_closure env cur_st e in
+          let (n, ex, v) = eval env cur_st e in
           let ex_acc' = join_opt_state ex_acc ex in
           match n with
           | None -> (None, ex_acc', Unknown)
@@ -509,20 +570,87 @@ let analyze_fn t (fn : unit_fn) =
     in
     loop st None [] exprs
 
-  and eval_cases ~allow_handle_closure env st ex_in subj_val (cases : value case list) =
+  and eval_loop env st body =
+    let n, raised, _ = eval env st body in
+    (* The body may run zero or many times. Require the same live handles
+       on its back edge. Fresh resources may be opened and closed inside. *)
+    Option.iter (fun next ->
+      IntMap.iter (fun h state ->
+        match IntMap.find_opt h st with
+        | Some old when state = old -> ()
+        | None when state = Closed -> ()
+        | _ -> add_error ("loop changes ownership of resource " ^ label_of h)) next) n;
+    Some st, raised, Unknown
+
+  and eval_handlers env normal raised (cases : value case list) =
+    match raised with
+    | None -> normal
+    | Some s ->
+        let catches_all = List.exists (fun case ->
+          match case.c_lhs.pat_desc, case.c_guard with
+          | (Tpat_var _ | Tpat_any), None -> true
+          | _ -> false) cases in
+        let uncaught = if catches_all then None else raised in
+        join_branches normal (eval_cases env s uncaught Unknown cases)
+
+  and eval_cases env st ex_in subj_val (cases : value case list) =
     List.fold_left (fun acc (case : value case) ->
       let cenv = bind_pattern env case.c_lhs subj_val in
-      join_branches acc (eval ~allow_handle_closure cenv st case.c_rhs))
+      let branch = match case.c_guard with
+        | None -> eval cenv st case.c_rhs
+        | Some guard ->
+            let n, ex, _ = eval cenv st guard in
+            if (match n with Some s -> not (IntMap.equal (=) st s) | None -> false) then
+              add_error "resource ownership changes in a match guard";
+            (match n with
+             | None -> None, ex, Unknown
+             | Some s ->
+                 let n, raised, v = eval cenv s case.c_rhs in
+                 n, join_opt_state ex raised, v) in
+      join_branches acc branch)
       (None, ex_in, Unknown) cases
+
+  and run_local entry st args =
+    match entry with
+    | Loop (initial, _) ->
+        if not (IntMap.equal (=) initial st) then
+          add_error "resource ownership changes before recursive call";
+        if List.exists (fun v -> handles_in_aval v <> []) args then
+          add_error "recursive call passes a resource";
+        Some st, Some st, Unknown
+    | Thunk {captured; params; body; self; free}
+      when List.length params = List.length args ->
+        (* A recursive transfer loop may borrow captured handles. Check
+           the state on its back edge and exit before using this summary. *)
+        let env = match self with
+          | None -> captured
+          | Some id -> Ident.Map.add id (Loop (st, free)) captured in
+        let env = List.fold_left2 (fun env param v ->
+          match param.fp_kind with
+          | Tparam_pat pat -> bind_pattern env pat v
+          | Tparam_optional_default _ ->
+              if handles_in_aval v <> [] then add_error "optional resource argument";
+              env) env params args in
+        let n, ex, v = match body with
+          | Tfunction_body e -> eval env st e
+          | Tfunction_cases {cases; _} -> eval_cases env st None Unknown cases in
+        if self <> None then begin
+          Option.iter (fun s -> if not (IntMap.equal (=) st s) then
+            add_error "resource ownership changes in a recursive function") n;
+          if handles_in_aval v <> [] then add_error "recursive function returns a resource"
+        end;
+        n, ex, v
+    | _ ->
+        add_error "unresolved local resource callback";
+        Some st, Some st, Unknown
 
   and run_thunk env st arg_expr =
     match arg_expr.exp_desc with
     | Texp_function (_params, Tfunction_body body) ->
-        eval ~allow_handle_closure:false env st body
+        eval env st body
     | Texp_ident (Path.Pident id, _, _) ->
         (match Ident.Map.find_opt id env with
-         | Some (Thunk (fenv, _params, Tfunction_body body)) ->
-             eval ~allow_handle_closure:false fenv st body
+         | Some (Thunk _ as fn) -> run_local fn st [Unknown]
          | _ ->
              add_error "unresolved Fun.protect callback";
              (Some st, Some st, Unknown))
@@ -531,12 +659,15 @@ let analyze_fn t (fn : unit_fn) =
         (Some st, Some st, Unknown)
 
   and eval_apply ?(checked_open=false) ~hint env st fn_expr raw_args loc_label =
-    let display, prim, sig_opt = lookup_sig fn_expr in
-    if prim = Some "arc_unix_openfile" && not checked_open then begin
-      touched := true;
-      add_error "unchecked arc_unix_openfile result can leak a descriptor"
-    end;
-    if is_fun_protect display then begin
+    let display, prim, sig_opt = lookup_sig fn_expr raw_args in
+    (match prim with
+     | Some name when not checked_open && checked_opener (Ccalls.handle name) ->
+         touched := true;
+         add_error ("unchecked " ^ name ^ " result can leak a resource")
+     | _ -> ());
+    match iter_borrow fn_expr raw_args with
+    | Some (callback, args) -> eval_apply ~hint env st callback args loc_label
+    | None when stdlib_member fn_expr "Fun" "protect" -> begin
       let fin_opt = ref None and work_opt = ref None in
       List.iter (function
         | (Asttypes.Labelled "finally" | Optional "finally"), Arg e -> fin_opt := Some e
@@ -563,15 +694,35 @@ let analyze_fn t (fn : unit_fn) =
           let final_ex = join_opt_state (snd norm_after) ex_after in
           (fst norm_after, final_ex, vw)
       | _ -> (Some st, Some st, Unknown)
-    end else begin
+    end
+    | None -> begin
       let pos_args =
         List.filter_map (function (_, Arg e) -> Some e | _ -> None) raw_args
       in
-      let (n, ex, arg_tuple) = eval_list ~allow_handle_closure:false env st pos_args (fun vs -> Tuple vs) in
+      let (n, ex, arg_tuple) = eval_list env st pos_args (fun vs -> Tuple vs) in
       let arg_vals = match arg_tuple with Tuple vs -> vs | _ -> [] in
       match n with
       | None -> (None, ex, Unknown)
       | Some cur_st ->
+          let local = match fn_expr.exp_desc with
+            | Texp_ident (Path.Pident id, _, _) -> Ident.Map.find_opt id env
+            | _ -> None in
+          let helper = match fn_expr.exp_desc with
+            | Texp_ident (Path.Pident id, _, _) when sig_opt = None &&
+                List.exists (fun v -> handles_in_aval v <> []) arg_vals ->
+                Ident.Map.find_opt id helpers
+            | _ -> None in
+          match local, helper with
+          | Some ((Thunk _ | Loop _) as fn), _ ->
+              let n, raised, v = run_local fn cur_st arg_vals in
+              n, join_opt_state ex raised, v
+          | _, Some (params, body) when List.length params = List.length arg_vals ->
+              (* Earlier, direct, nonrecursive helpers can forward a handle
+                 without exposing a new public contract. *)
+              let env = List.fold_left2 bind_pattern Ident.Map.empty params arg_vals in
+              let n, raised, v = eval env cur_st body in
+              n, join_opt_state ex raised, v
+          | _ ->
           if is_raise display prim then
             (None, join_opt_state ex (Some cur_st), Unknown)
           else if display = "ref" || display = "Stdlib.ref" || prim = Some "%makemutable" then begin
@@ -632,73 +783,41 @@ let analyze_fn t (fn : unit_fn) =
             (Some !next_st, ex_after, ret_v)
     end
 
-  and free_handles_in_body env st fbody =
-    let found = ref [] in
-    let record id =
-      match Ident.Map.find_opt id env with
-      | Some (Val v) ->
-          List.iter (fun h ->
-            if IntMap.mem h st && not (List.mem h !found) then found := h :: !found)
-            (handles_in_aval v)
-      | _ -> ()
-    in
-    let rec walk_expr e =
-      match e.exp_desc with
-      | Texp_ident (Path.Pident id, _, _) -> record id
-      | Texp_let (_, vbs, b) ->
-          List.iter (fun vb -> walk_expr vb.vb_expr) vbs;
-          walk_expr b
-      | Texp_apply (f, args) ->
-          walk_expr f;
-          List.iter (function (_, Arg a) -> walk_expr a | (_, Omitted _) -> ()) args
-      | Texp_sequence (a, b) -> walk_expr a; walk_expr b
-      | Texp_ifthenelse (c, y, no) -> walk_expr c; walk_expr y; Option.iter walk_expr no
-      | Texp_tuple es -> List.iter (fun (_, x) -> walk_expr x) es
-      | Texp_array (_, es) | Texp_construct (_, _, es) -> List.iter walk_expr es
-      | Texp_match (s, cs, _, _) ->
-          walk_expr s;
-          List.iter (fun (c : computation case) -> walk_expr c.c_rhs) cs
-      | Texp_try (s, cs, _) ->
-          walk_expr s;
-          List.iter (fun (c : value case) -> walk_expr c.c_rhs) cs
-      | Texp_function (_, Tfunction_body b) -> walk_expr b
-      | Texp_function (_, Tfunction_cases { cases; _ }) ->
-          List.iter (fun c -> walk_expr c.c_rhs) cases
-      | _ -> ()
-    in
-    (match fbody with
-     | Tfunction_body b -> walk_expr b
-     | Tfunction_cases { cases; _ } -> List.iter (fun c -> walk_expr c.c_rhs) cases);
-    List.rev !found
   in
 
   (* Bind function parameters and initial resource states from contract. *)
   let init_env = ref Ident.Map.empty in
   let init_st = ref IntMap.empty in
   let param_roles = match fn.contract with Some c -> c.param_roles | None -> [] in
-  List.iteri (fun idx param ->
-    match param.fp_kind with
-    | Tparam_pat pat ->
-        (match List.assoc_opt idx param_roles with
-         | Some role ->
-             let lbl =
-               match pat.pat_desc with Tpat_var (_, nm, _) -> nm.txt | _ -> Printf.sprintf "arg%d" idx
-             in
-             let kind = match role with Closes -> Must_close_param | Borrows -> Borrowed_param | Opens -> Owned in
-             let hid = fresh_handle lbl kind in
-             init_st := IntMap.add hid Open !init_st;
-             init_env := bind_pattern !init_env pat (Handles [hid])
-         | None ->
-             init_env := bind_pattern !init_env pat Unknown)
-    | Tparam_optional_default _ -> ()) fn.params;
-
-  let (final_norm, final_ex, ret_val) =
-    match fn.body with
-    | Tfunction_body body_expr ->
-        eval ~allow_handle_closure:false !init_env !init_st body_expr
-    | Tfunction_cases { cases; _ } ->
-        eval_cases ~allow_handle_closure:false !init_env !init_st None Unknown cases
+  let parameter idx label =
+    match List.assoc_opt idx param_roles with
+    | None -> Unknown
+    | Some role ->
+        let kind = match role with Closes -> Must_close_param | Borrows -> Borrowed_param | Opens -> Owned in
+        let hid = fresh_handle label kind in
+        init_st := IntMap.add hid Open !init_st;
+        Handles [hid]
   in
+  let argument idx = Printf.sprintf "arg%d" idx in
+  List.iteri (fun idx param ->
+    let pat = match param.fp_kind with
+      | Tparam_pat pat | Tparam_optional_default (pat, _) -> pat in
+    let label = match pat.pat_desc with Tpat_var (_, name, _) -> name.txt | _ -> argument idx in
+    let v = parameter idx label in
+    init_env := bind_pattern !init_env pat v) fn.params;
+
+  let final_norm, final_ex, ret_val =
+    match fn.body with
+    | Tfunction_body body_expr -> eval !init_env !init_st body_expr
+    | Tfunction_cases { cases; _ } ->
+        (* [function ...] binds one additional argument in its cases. *)
+        let idx = List.length fn.params in
+        let v = parameter idx (argument idx) in
+        eval_cases !init_env !init_st None v cases
+  in
+  let arity = List.length fn.params + (match fn.body with Tfunction_body _ -> 0 | Tfunction_cases _ -> 1) in
+  if List.exists (fun (i, _) -> i >= arity) param_roles then
+    add_error "resource role on a partially applied function";
   let opens_result = match fn.contract with Some c -> c.opens_result | None -> false in
   let returned_handles = handles_in_aval ret_val in
   if not opens_result then
@@ -739,17 +858,96 @@ let analyze_fn t (fn : unit_fn) =
           | _ -> ()))
   done;
 
-  if not !touched then None
-  else
-    let errs = List.rev !errors in
-    if errs = [] then Some (fn.canonical, { status = "proved"; reason = ""; paths = [] })
-    else Some (fn.canonical, { status = "conflict"; reason = String.concat "; " errs; paths = errs })
+  if not !touched then None else
+  let report = if !errors = [] then proved else conflict (List.rev !errors) in
+  if report.status = "proved" && opens_result then
+    List.iter (fun uid -> fields := Types.Uid.Set.add uid !fields) !inferred_fields;
+  Some (report, List.sort_uniq String.compare !uses)
+
+(* Resolve calls while the typed unit's load path is active. Keep small
+   summaries and edges only, including for a filtered verification request. *)
+let add_implementation t ~modname (structure : structure) (_sg : Types.signature) =
+  let names = ref Ident.Map.empty and helpers = ref Ident.Map.empty in
+  let fields = ref Types.Uid.Set.empty in
+  let local canonical =
+    match Hashtbl.find_opt t.sigs canonical with Some (s, Local) -> Some s | _ -> None in
+  let rec visit prefix (tree : structure) =
+    let exported id = List.exists (function
+      | Types.Sig_value (other, _, Exported) -> Ident.same id other
+      | _ -> false) tree.str_type in
+    let register id =
+      let canonical = prefix ^ "." ^ Ident.name id in
+      names := Ident.Map.add id canonical !names;
+      canonical
+    in
+    List.iter (fun item ->
+      match item.str_desc with
+      | Tstr_value (rec_flag, bindings) ->
+          List.iter (fun vb ->
+            match vb.vb_pat.pat_desc, vb.vb_expr.exp_desc with
+            | Tpat_var (id, _, _), Texp_function (params, body) when exported id ->
+                let canonical = register id in
+                let fn = { canonical; params; body; contract=local canonical } in
+                Option.iter (Hashtbl.replace t.reports canonical) (analyze_fn t !names !helpers fields fn);
+                (match rec_flag, body, fn.contract with
+                 | Nonrecursive, Tfunction_body e, None ->
+                     let pats = List.filter_map (function
+                       | {fp_kind=Tparam_pat pat; fp_arg_label=Nolabel; _} -> Some pat
+                       | _ -> None) params in
+                     if List.length pats = List.length params then
+                       helpers := Ident.Map.add id (pats, e) !helpers
+                 | _ -> ())
+            | _ -> ()) bindings
+      | Tstr_primitive {val_id=id; val_val={val_kind=Val_prim p; _}; _} when exported id ->
+          let canonical = register id in
+          Option.iter (fun declared ->
+            let result = match primitive_signature p.prim_name with
+              | Some role when role = declared -> proved
+              | Some _ -> conflict ["contradictory resource role for " ^ p.prim_name]
+              | None when String.starts_with ~prefix:"%" p.prim_name ||
+                          checked_opener (Ccalls.handle p.prim_name) ->
+                  unsupported ("unmodeled resource primitive " ^ p.prim_name)
+              | None -> conditional [canonical ^ " -> native " ^ p.prim_name] in
+            Hashtbl.replace t.reports canonical (result, [])) (local canonical)
+      | Tstr_module { mb_name = { txt = Some name; _ }; mb_expr; _ } ->
+          visit_mod (prefix ^ "." ^ name) mb_expr
+      | _ -> ()) tree.str_items
+  and visit_mod prefix m =
+    match m.mod_desc with
+    | Tmod_structure s -> visit prefix s
+    | Tmod_constraint (inner, _, _, _) -> visit_mod prefix inner
+    | _ -> ()
+  in
+  visit modname structure
 
 let solve t =
-  Hashtbl.fold (fun _canonical fn acc ->
-    match analyze_fn t fn with
-    | Some pair -> pair :: acc
-    | None -> acc) t.funs []
+  let solved = Hashtbl.create 32 in
+  let rec resolve symbol =
+    match Hashtbl.find_opt solved symbol with
+    | Some verdict -> verdict
+    | None ->
+        match Hashtbl.find_opt t.reports symbol with
+        | None ->
+            (match Hashtbl.find_opt t.sigs symbol with
+             | Some (_, Imported (_, proof)) -> proof
+             | _ -> unsupported ("missing resource implementation for " ^ symbol))
+        | Some (verdict, []) -> verdict
+        | Some (verdict, deps) ->
+            Hashtbl.add solved symbol (unsupported ("cyclic resource contracts at " ^ symbol));
+            let merge acc callee =
+              let next = resolve callee in
+              let assumptions = List.sort_uniq String.compare (next.assumptions @ acc.assumptions) in
+              if acc.status = "conflict" then {acc with assumptions}
+              else if next.status = "conflict" || next.status = "unsupported" then
+                {next with reason=callee ^ ": " ^ next.reason; paths=callee :: next.paths; assumptions}
+              else if acc.status = "unsupported" then {acc with assumptions}
+              else conditional assumptions
+            in
+            let result = List.fold_left merge verdict deps in
+            Hashtbl.replace solved symbol result;
+            result
+  in
+  Hashtbl.fold (fun symbol _ acc -> (symbol, resolve symbol) :: acc) t.reports []
   |> List.sort (fun (a, _) (b, _) -> String.compare a b)
 
 let find results symbol = List.assoc_opt symbol results

@@ -88,6 +88,16 @@ let () =
     val escape_return : string -> in_channel
     val close_borrowed : in_channel -> unit
     (*@ u = close_borrowed h borrows {h} *)
+    val missing_case : in_channel -> unit
+    (*@ u = missing_case h closes {h} *)
+    val borrow_case : in_channel -> unit
+    (*@ u = borrow_case h borrows {h} *)
+    val close_case : in_channel -> unit
+    (*@ u = close_case h closes {h} *)
+    val borrow_loop : in_channel -> int -> unit
+    (*@ u = borrow_loop h n borrows {h} *)
+    val close_loop : in_channel -> bool -> unit
+    (*@ u = close_loop h stop borrows {h} *)
     val missing_close_param : in_channel -> unit
     (*@ u = missing_close_param h closes {h} *)
   |} {|
@@ -193,6 +203,11 @@ let () =
       ic
 
     let close_borrowed h = close_in h
+    let missing_case = function _ -> ()
+    let borrow_case = function h -> close_in h
+    let close_case = function h -> close_in h
+    let borrow_loop h n = for _i = 1 to n do ignore (input_line h) done
+    let close_loop h stop = while not stop do close_in h done
     let missing_close_param _h = ()
   |} in
   (* Non-resource pure functions produce no resource obligation. *)
@@ -222,5 +237,10 @@ let () =
   expect results "Demo.escape_closure" "conflict" "escapes via closure";
   expect results "Demo.escape_return" "conflict" "escapes via return";
   expect results "Demo.close_borrowed" "conflict" "cannot close borrowed resource";
+  expect results "Demo.missing_case" "conflict" "declared in closes is not closed";
+  expect results "Demo.borrow_case" "conflict" "cannot close borrowed resource";
+  expect results "Demo.close_case" "proved" "";
+  expect results "Demo.borrow_loop" "proved" "";
+  expect results "Demo.close_loop" "conflict" "cannot close borrowed resource";
   expect results "Demo.missing_close_param" "conflict" "declared in closes is not closed";
   print_endline "resource_analysis_test: ok"

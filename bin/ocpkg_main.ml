@@ -21,7 +21,7 @@ let usage = {|Usage: ocpkg <command>
   context SYMBOL          Show signature, documentation, definition and references
   holes [FILE]            Show expected types and candidates for [%hole]
   prove [Module.function] [--target native|embedded] [--export DIR] [--timeout-ms N] [--json]
-  diff REV                Compare public APIs, contracts, effects and callers
+  diff REV [--target native|embedded]  Compare APIs, contracts, proofs, effects and callers
   impact SYMBOL|FILE      List callers and affected tests
                           All semantic queries accept --json
   merlin                  Generate editor configuration for the locked workspace
@@ -220,12 +220,15 @@ let run = function
   | ("api" | "doc" | "context" | "definition" | "references" | "impact" | "diff" | "holes" as command) :: args ->
       let json, args = List.partition (String.equal "--json") args in
       let compact, targets = List.partition (String.equal "--compact") args in
-      let* target = match targets with
-        | [] when command = "holes" -> Ok ""
-        | [symbol] -> Ok symbol
+      let* target, bits = match targets with
+        | [] when command = "holes" -> Ok ("", None)
+        | [symbol] -> Ok (symbol, None)
+        | [rev; "--target"; ("native" | "embedded" as name)]
+        | ["--target"; ("native" | "embedded" as name); rev] when command = "diff" ->
+            Ok (rev, Some (if name = "native" then 63 else 31))
         | _ -> Error ("invalid arguments to " ^ command) in
       with_project (fun workspace ->
-        let+ output = Project_query.run workspace ~compact:(compact <> []) ~json:(json <> []) command target in
+        let+ output = Project_query.run workspace ?bits ~compact:(compact <> []) ~json:(json <> []) command target in
         print_endline output)
   | "prove" :: args -> with_project (fun workspace -> Verification.run workspace args)
   | ["merlin"] -> with_project Workspace.merlin

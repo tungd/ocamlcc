@@ -24,7 +24,19 @@ assert summary["sidecar_clause_total"] >= 1, summary
 # Order-1 roster & controls:
 arc = by_name["arc-unix"]
 assert arc["ownership"] == "first-party" and arc["inline_clauses"] >= 1, arc
-assert "Unix.gettimeofday" in arc["inline_symbols"], arc
+assert {"Unix.gettimeofday", "Unix.set_nonblock", "Unix.socket"} <= set(arc["inline_symbols"]), arc
+
+h2 = by_name["nghttp2"]
+assert h2["ownership"] == "first-party", h2
+assert {"Nghttp2.create", "Nghttp2.destroy", "Nghttp2.write_slice"} <= set(h2["inline_symbols"]), h2
+
+curl = by_name["curl"]
+assert {"Curl.init", "Curl.cleanup", "Curl.Multi.add", "Curl.Multi.cleanup"} <= set(curl["sidecar_symbols"]), curl
+sqlite = by_name["sqlite3"]
+assert {"Sqlite3.prepare", "Sqlite3.step", "Sqlite3.finalize"} <= set(sqlite["sidecar_symbols"]), sqlite
+assert "Sqlite3.db_close" not in sqlite["sidecar_symbols"], sqlite
+for pkg in (curl, sqlite):
+    assert pkg["ownership"] == "vendored-third-party" and pkg["inline_clauses"] == 0, pkg
 
 eqaf = by_name["eqaf"]
 assert eqaf["ownership"] == "vendored-third-party" and eqaf["sidecar_clauses"] >= 1, eqaf

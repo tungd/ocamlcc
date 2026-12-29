@@ -6,7 +6,7 @@ tags: [stdlib, compatibility, testing, arc]
 status: stable
 generated:
   by: codex/gpt-6
-  at: 2026-12-19T20:00:45Z
+  at: 2026-12-29T04:02:35Z
 sources:
   - id: runner
     resource: tools/stdlib_compat.py
@@ -231,8 +231,10 @@ and explicit environments, and fork, session creation, exec, and reap.
 
 `CamlinternalSlice` supplies checked range arithmetic for bulk operations,
 channels, Marshal, domain-local storage and the [Unix and HTTP ports](package-catalog.md#library-contracts).
-`ninja -j1 test_library_proofs` checks the typed definitions of `valid`, `take`
-and `grow` against their contracts at 31 and 63 bits. The same target checks
+`ninja -j1 test_library_proofs` checks the typed definitions of `valid`,
+`valid_nonempty`, `take` and `grow` against their contracts at 31 and 63 bits.
+The HTTP/2 chunk check uses the guarantee of `valid` to prove the chunk
+fits and advances the cursor. The same target checks
 selected C expressions and separate models of the loops that use these
 operations.[^slice-contracts][^library-proofs]
 

@@ -27,6 +27,15 @@ let rec marker s i =
   | None -> false
   | Some j -> (j >= 2 && s.[j-2] = '(' && s.[j-1] = '*') || marker s (j+1)
 
+let may_have_requirements text =
+  let rec search i =
+    match String.index_from_opt text i 'r' with
+    | None -> false
+    | Some j -> j + 8 <= String.length text &&
+        (String.sub text j 8 = "requires" || search (j+1))
+  in
+  marker text 0 && search 0
+
 let with_diagnostics mode action =
   let failed = ref false in
   let emit loc message =
@@ -63,15 +72,18 @@ let run config ~source_path ~interfaces visit =
         List.iter (fun (modname, path) ->
           let specs = read_interface emit ~filename:(source_path path) path in
           Proof_check.declare check ~modname specs) interfaces;
-        if not (Proof_check.has_work check) then visit None else begin
-          if Proof_check.needs_imports check then
-            (match imports check with
-             | Ok () -> ()
-             | Error msg -> emit Location.none ("Cannot verify dependency contracts: " ^ msg));
+        (match imports check with
+         | Ok () -> ()
+         | Error msg -> emit Location.none ("Cannot verify dependency contracts: " ^ msg));
+        if not (Proof_check.has_work check || Proof_check.checks_callers check) then
+          visit None
+        else begin
           let+ value = visit (Some check) in
           List.iter (fun (f : Proof_check.Finding.t) ->
-            (* A blocked check already has a diagnostic for its prerequisite. *)
-            if f.status <> "proved" && f.status <> "blocked" then
+            (* A dependency's own report can be outside this workspace.
+               Surface the failed import once, then skip dependent checks. *)
+            if f.status <> "proved" &&
+               (f.status <> "blocked" || (f.kind = "call" && f.via <> [])) then
               let detail = Proof_check.Finding.detail f in
               emit f.loc (Printf.sprintf "%s %s (%d-bit) %s%s" f.symbol f.kind bits
                 f.status (if detail = "" then "" else ": " ^ detail)))

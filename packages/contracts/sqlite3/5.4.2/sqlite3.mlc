@@ -1,0 +1,71 @@
+(* sqlite3 5.4.2, sqlite3.mli. A statement needs finalize even if step fails.
+   db_close can return false, so it has no unconditional closes clause. *)
+
+val errmsg : db -> string
+(*@ r = errmsg db borrows {db} *)
+
+val changes : db -> int
+(*@ r = changes db borrows {db} *)
+
+val last_insert_rowid : db -> int64
+(*@ r = last_insert_rowid db borrows {db} *)
+
+val busy_timeout : db -> int -> unit
+(*@ r = busy_timeout db ms borrows {db} *)
+
+val prepare : db -> string -> stmt
+(*@ r = prepare db sql borrows {db} opens {r} *)
+
+val finalize : stmt -> Rc.t
+(*@ r = finalize stmt closes {stmt} *)
+
+val step : stmt -> Rc.t
+(*@ r = step stmt borrows {stmt} *)
+
+val reset : stmt -> Rc.t
+(*@ r = reset stmt borrows {stmt} *)
+
+val clear_bindings : stmt -> Rc.t
+(*@ r = clear_bindings stmt borrows {stmt} *)
+
+val data_count : stmt -> int
+(*@ r = data_count stmt borrows {stmt} *)
+
+val column_count : stmt -> int
+(*@ r = column_count stmt borrows {stmt} *)
+
+val column : stmt -> int -> Data.t
+(*@ r = column stmt index borrows {stmt} *)
+
+val column_blob : stmt -> int -> string
+(*@ r = column_blob stmt index borrows {stmt} *)
+
+val column_int : stmt -> int -> int
+(*@ r = column_int stmt index borrows {stmt} *)
+
+val column_int64 : stmt -> int -> int64
+(*@ r = column_int64 stmt index borrows {stmt} *)
+
+val column_text : stmt -> int -> string
+(*@ r = column_text stmt index borrows {stmt} *)
+
+val column_double : stmt -> int -> float
+(*@ r = column_double stmt index borrows {stmt} *)
+
+val bind : stmt -> int -> Data.t -> Rc.t
+(*@ r = bind stmt index data borrows {stmt} *)
+
+val bind_blob : stmt -> int -> string -> Rc.t
+(*@ r = bind_blob stmt index data borrows {stmt} *)
+
+val bind_int : stmt -> int -> int -> Rc.t
+(*@ r = bind_int stmt index data borrows {stmt} *)
+
+val bind_int64 : stmt -> int -> int64 -> Rc.t
+(*@ r = bind_int64 stmt index data borrows {stmt} *)
+
+val bind_text : stmt -> int -> string -> Rc.t
+(*@ r = bind_text stmt index data borrows {stmt} *)
+
+val bind_double : stmt -> int -> float -> Rc.t
+(*@ r = bind_double stmt index data borrows {stmt} *)

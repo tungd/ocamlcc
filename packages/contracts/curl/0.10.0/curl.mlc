@@ -1,0 +1,55 @@
+(* ocurl 0.10.0, curl.mli, easy handles. The caller owns each successful init. *)
+
+val init : unit -> t
+(*@ r = init u opens {r} *)
+
+val cleanup : t -> unit
+(*@ r = cleanup h closes {h} *)
+
+val perform : t -> unit
+(*@ r = perform h borrows {h} *)
+
+val reset : t -> unit
+(*@ r = reset h borrows {h} *)
+
+val setopt : t -> curlOption -> unit
+(*@ r = setopt h option borrows {h} *)
+
+val getinfo : t -> curlInfo -> curlInfoResult
+(*@ r = getinfo h info borrows {h} *)
+
+val get_responsecode : t -> int
+(*@ r = get_responsecode h borrows {h} *)
+
+val set_url : t -> string -> unit
+(*@ r = set_url h value borrows {h} *)
+
+val set_customrequest : t -> string -> unit
+(*@ r = set_customrequest h value borrows {h} *)
+
+val set_followlocation : t -> bool -> unit
+(*@ r = set_followlocation h value borrows {h} *)
+
+val set_connecttimeout : t -> int -> unit
+(*@ r = set_connecttimeout h value borrows {h} *)
+
+val set_timeout : t -> int -> unit
+(*@ r = set_timeout h value borrows {h} *)
+
+val set_nosignal : t -> bool -> unit
+(*@ r = set_nosignal h value borrows {h} *)
+
+val set_sslverifypeer : t -> bool -> unit
+(*@ r = set_sslverifypeer h value borrows {h} *)
+
+val set_sslverifyhost : t -> curlSSLVerifyHost -> unit
+(*@ r = set_sslverifyhost h value borrows {h} *)
+
+val set_httpheader : t -> string list -> unit
+(*@ r = set_httpheader h value borrows {h} *)
+
+val set_writefunction : t -> (string -> int) -> unit
+(*@ r = set_writefunction h value borrows {h} *)
+
+val set_postfields : t -> string -> unit
+(*@ r = set_postfields h value borrows {h} *)

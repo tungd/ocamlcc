@@ -6,7 +6,7 @@ tags: [compiler, architecture, lambda, qbe]
 status: stable
 generated:
   by: codex/gpt-6
-  at: 2026-12-19T15:47:43Z
+  at: 2026-12-29T05:14:21Z
 sources:
   - id: runtime-measures
     resource: ../../docs/runtime-performance.md
@@ -14,6 +14,9 @@ sources:
   - id: verification-session
     resource: ../../lib/proof_check.ml
     title: Shared typed verification and solver results
+  - id: call-sites
+    resource: ../../lib/proof_lower.ml
+    title: Typed call-site preconditions
   - id: descriptor-analysis
     resource: ../../lib/resource_analysis.ml
   - id: design-doc
@@ -606,8 +609,24 @@ in separate folders or with a differently capitalized initial on Linux.
 That can expose a private helper in a public function's slot.
 Builds reuse prepared
 sources and staged interfaces, including on cache hits. The session
-follows workspace helpers for capability bounds and loads dependency
-evidence only when a capability or resource contract needs it.
+follows workspace helpers for capability bounds and loads package
+contracts when a caller may need them.
+
+`Proof_lower` resolves direct calls during typing. `Proof_ir` emits
+precondition checks under the current path condition, followed by a
+dependency on the callee. `Proof_check` verifies this dependency before
+solving with the callee's guarantee. Each application gets a fresh result.
+A cycle, missing body or failed check prevents reuse. A native assumption
+propagates through dependent checks. Selecting one function limits the
+report while keeping its dependencies available.[^verification-session]
+
+An unannotated caller can have precondition checks in a nested structure
+or an I/O loop. When the whole body cannot be modeled, the checker keeps
+simple immutable arguments, primitive lengths and enclosing comparisons.
+It quantifies over the remaining arguments. If this approximation cannot
+establish the precondition, the report says `unsupported` and omits the
+potentially unreachable witness.[^call-sites]
+
 `Resource_analysis` recognizes the typed `fd < 0` test directly following
 the native [Unix open](package-catalog.md#library-contracts) binding.
 The error path owns no new descriptor. The other branch acquires an
@@ -619,6 +638,8 @@ borrowed parameter fails the ownership check.[^descriptor-analysis]
 all obligations, including those discharged successfully. See the
 [verification policy](/concepts/roadmap.md#automatic-diagnostics).
 
+[^verification-session]: `lib/proof_check.ml` handles ordered proof steps and conditional results.
+[^call-sites]: `lib/proof_lower.ml` extracts direct applications and their enclosing guards.
 [^descriptor-analysis]: `lib/resource_analysis.ml` separates the two outcomes of `arc_unix_openfile`.
 
 ## Small local calls after the inline budget

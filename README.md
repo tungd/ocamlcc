@@ -133,8 +133,9 @@ lock or wait for unrelated builds.
   `effects.suspends` when available. Read `true` as possible, `false` as
   ruled out by the analysis and `null` as unknown.
 - [`diff`](docs/semantic-review.md) returns `changes` with before and after
-  values, callers and tests. An empty list means the compared properties
-  matched. The implementation can still behave differently.
+  values, callers and tests. Verification changes include target width,
+  source location, witness inputs and assumptions. Check `verification_notes`
+  for unresolved queries even when `changes` is empty.
 
 ## Example proof
 
@@ -191,8 +192,9 @@ use [`occ compile-embedded`](#usage).
 `ocpkg check`, `build`, `run`, `test` and the corresponding `occ` compilation
 commands default to `--verification warn`. Use `--verification off` to skip
 automatic checks. Capability and resource checks work without Z3. An SMT
-obligation with no solver produces an `unknown` diagnostic. Functions with
-no declared property receive no contract verdict.
+obligation with no solver produces an `unknown` diagnostic. Direct callers
+can get a diagnostic for a violated precondition even without their own
+contract. A caller can use the proven postconditions of a helper.
 
 See [verification](docs/verification.md) for the supported fragment, loop
 invariants and proof reuse, and [solver replay](docs/proof-solver.md) for
@@ -200,8 +202,9 @@ SMT-LIB export and editable Lean theorems.
 
 ## Roadmap
 
-`ocpkg diff` reports changes in contracts, capabilities, possible exceptions
-and fiber suspension. A function declaring `needs {}` now gets a warning
+`ocpkg diff` reports changes in verification results, contracts, capabilities,
+possible exceptions and fiber suspension. It checks both integer widths by
+default. Use `ocpkg diff HEAD --target embedded` for a 31-bit review. A function declaring `needs {}` now gets a warning
 if a helper starts reading the filesystem, even with an unchanged signature.
 First-party contracts live in `.mli` files. The catalog supplies optional
 `.mlc` files for third-party code. See the [implementation plan](docs/verification-plan.md)

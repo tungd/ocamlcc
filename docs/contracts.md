@@ -98,6 +98,9 @@ the standard OCaml operators independently of locally defined operators.
 
 Use [automated verification](verification.md) to check the same interface
 contracts across modeled inputs, including target-specific overflow.
+The [direct call checks](verification.md#verify-a-call) can use the
+guarantee of a helper from the same module or a dependency. Supply
+`writes {}` on a helper that reads an array without modifying it.
 
 ## Capabilities, regions, and resources
 
@@ -123,4 +126,13 @@ First-party contracts live directly in `.mli` files (including
 Third-party contract packs live separately as sparse `.mlc` files under
 `packages/contracts/` indexed by `packages/contracts/index`, verified offline
 against the dependency's compiled `.cmi` signature without entering the
-compiler module path.
+compiler module path. The filename `curl.Multi.mlc` selects the nested
+signature `Curl.Multi` in `curl.cmi`. A missing submodule, declaration or
+type match prevents importing that contract.
+
+Review the [catalog and ownership tests](library-proofs.md#handle-contracts)
+for examples of resource clauses. Native functions without a modeled role
+supply an explicit assumption when declared by a dependency contract.
+A caller that relies on one receives the same assumption, including
+through a wrapper or a protected cleanup. Misuse such as a double close
+still produces a conflict.

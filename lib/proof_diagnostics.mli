@@ -5,6 +5,8 @@ module Mode : sig
 end
 
 type t
+val may_have_requirements : string -> bool
+(** Fast negative filter on raw interface or pack source before loading a dependency. *)
 val check_interface : Mode.t -> string -> (unit, string) result
 (** Check contract syntax when compiling an interface by itself. *)
 
@@ -17,8 +19,9 @@ val run :
   interfaces:(string * string) list ->
   (Proof_check.t option -> ('a, string) result) -> ('a, string) result
 (** Each interface pairs its effective unit name with the original source path.
-    Call the visitor with [None] when verification is disabled or no contracts
-    are present. Report findings through the compiler diagnostic printer. *)
+    Call the visitor with [None] when verification is disabled or neither
+    root contracts nor imported requirements apply. Report findings through
+    the compiler diagnostic printer. *)
 
 val verify_units :
   t option -> source_path:(string -> string) ->

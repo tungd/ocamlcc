@@ -192,12 +192,9 @@ end
 module Sockaddr = struct
   type t = ADDR_UNIX of string | ADDR_INET of Inet_addr.t * int
 
-  let call operation native fd = function
-    | ADDR_UNIX path ->
-        ignore (check ~argument:path operation (native fd path (String.length path) (-1)))
-    | ADDR_INET (address, port) ->
-        if port < 0 || port > 65535 then raise (Unix_error (EINVAL, operation, ""));
-        ignore (check operation (native fd address 4 port))
+  let check_port operation port =
+    if port < 0 || port > 65535 then raise (Unix_error (EINVAL, operation, ""));
+    port
 end
 
 module Shutdown_command = struct
@@ -366,13 +363,24 @@ let inet_addr_of_string = Inet_addr.of_string
 let string_of_inet_addr = Inet_addr.to_string
 
 let socket ?(cloexec = false) domain kind protocol =
-  check "socket" (Native.socket domain kind protocol cloexec)
+  let fd = Native.socket domain kind protocol cloexec in
+  if fd < 0 then raise (Unix_error (Error.of_number (-fd), "socket", "")) else fd
 
 let socketpair ?(cloexec = false) domain kind protocol =
   get "socketpair" (Native.socketpair domain kind protocol cloexec)
 
-let bind = Sockaddr.call "bind" Native.bind
-let connect = Sockaddr.call "connect" Native.connect
+let bind fd = function
+  | ADDR_UNIX path ->
+      ignore (check ~argument:path "bind" (Native.bind fd path (String.length path) (-1)))
+  | ADDR_INET (address, port) ->
+      ignore (check "bind" (Native.bind fd address 4 (Sockaddr.check_port "bind" port)))
+
+let connect fd = function
+  | ADDR_UNIX path ->
+      ignore (check ~argument:path "connect" (Native.connect fd path (String.length path) (-1)))
+  | ADDR_INET (address, port) ->
+      ignore (check "connect" (Native.connect fd address 4 (Sockaddr.check_port "connect" port)))
+
 let listen fd backlog = ignore (check "listen" (Native.listen fd backlog))
 let accept ?(cloexec = false) fd = get "accept" (Native.accept fd cloexec)
 let getsockname fd = get "getsockname" (Native.socket_name fd false)

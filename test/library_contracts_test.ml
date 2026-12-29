@@ -62,6 +62,7 @@ type handle
 val open_h : len:int -> handle
 val use_h : handle -> bool
 val public_fn : int -> int
+module Nested : sig type t val use : t -> unit end
 |}
       {|
 type handle = int
@@ -69,6 +70,7 @@ let open_h ~len = len
 let use_h h = h > 0
 let secret_fn x = x + 1
 let public_fn x = secret_fn x
+module Nested = struct type t = int let use _ = () end
 |}
     in
     let _, _ = compile_cmi ~dir:cmi_dir ~stdlib_dir:stdlib ~modname:"Inferred_only"
@@ -92,6 +94,8 @@ val public_fn : int -> int
 val compute : rows:int -> int -> int
 (*@ r = compute rows x needs {} *)
 |};
+    Sys_util.write_file (Filename.concat pack_dir "sample.Nested.mlc")
+      "val use : Nested.t -> unit\n(*@ r = use h borrows {h} *)\n";
     let store =
       Library_contracts.validate_sidecar ~stdlib_dir:stdlib ~include_dirs:[]
         ~hidden_include_dirs:[] ~wrapping:Flat ~exports:[]
@@ -100,6 +104,7 @@ val compute : rows:int -> int -> int
       |> require
     in
     assert (Option.is_some (Library_contracts.find store "Sample.open_h"));
+    assert (Option.is_some (Library_contracts.find store "Sample.Nested.use"));
     assert (Option.is_some (Library_contracts.find store "Sample.public_fn"));
     assert (Option.is_some (Library_contracts.find store "Inferred_only.compute"));
 
@@ -116,6 +121,12 @@ val compute : rows:int -> int -> int
         expect_error filename res;
         expect_error needle res)
     in
+    check_bad "sample.Missing.mlc"
+      "val use : int -> unit\n(*@ r = use h borrows {h} *)\n"
+      "no exported signature";
+    check_bad "sample.Nested.mlc"
+      "val use : int -> unit\n(*@ r = use h borrows {h} *)\n"
+      "signature mismatch";
     check_bad "sample.mlc"
       "val missing_fn : int -> int\n(*@ r = missing_fn x ensures r = x *)\n"
       "does not exist";

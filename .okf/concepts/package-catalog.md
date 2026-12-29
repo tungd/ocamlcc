@@ -4,7 +4,9 @@ title: Native package catalog and workspace builder
 description: Pinned package metadata, verified vendoring, offline incremental compilation, and the Crunch integration.
 status: draft
 tags: [packages, supply-chain, build-cache, compatibility]
-generated: { by: codex/gpt-6, at: 2026-12-19T20:00:45Z }
+generated:
+  by: codex/gpt-6
+  at: 2026-12-29T05:57:02Z
 sources:
   - id: disk-plan
     resource: ../../docs/disk-usage-plan.md
@@ -16,12 +18,20 @@ sources:
     resource: packages/ports/arc-unix/unix.mli
   - id: open-result
     resource: lib/resource_analysis.ml
+  - id: handle-tests
+    resource: ../../tests/ocpkg/handle_contracts.py
+  - id: http2-tests
+    resource: ../../tests/ocpkg/http2_contracts.py
+  - id: library-evidence
+    resource: ../../lib/library_contracts.ml
   - id: locked-contracts
     resource: lib/ocpkg_format.ml
   - id: unix-buffering
     resource: packages/ports/arc-lwt-unix/lwt_io.ml
   - id: package-arithmetic
     resource: lib/pkg_bounds.mli
+  - id: package-callers
+    resource: ../../tests/ocpkg/package_callers.py
   - id: worker-slots
     resource: tests/worker_proofs.smt2
   - id: transport-words
@@ -111,10 +121,27 @@ shared by `arc-unix` and `arc-lwt-unix`. `Lwt_io.read_into` and
 `read_into_exactly` validate the whole destination before a refill and
 skip input for valid empty slices.[^unix-buffering]
 
-Third-party sources such as Eqaf use separate `.mlc` files. The lock records
+`Unix.socket` also acquires a descriptor on the nonnegative branch.
+`bind`, `connect`, `listen` and socket configuration borrow it. The
+`nghttp2` port returns a checked, non-null pointer in a session record.
+Calls that read or write frames borrow the session and `destroy` consumes
+it. A broken constructor or cleanup affects its importing callers.[^http2-tests]
+
+Third-party sources such as Eqaf, Curl and SQLite3 use separate `.mlc`
+files. `curl.Multi.mlc` targets the nested signature in `curl.cmi`.
+`Library_contracts` checks the installed signatures and keeps the typed
+body evidence for each width.[^library-evidence] The lock records
 an optional `contracts_pack` with its own digest. A pack-only edit leaves
 the source recipe identity unchanged.[^locked-contracts]
 
+An easy handle remains owned by the caller while the multi handle borrows
+it. `Sqlite3.prepare` opens a statement while borrowing the database.
+`finalize` consumes the statement. These proofs remain conditional on
+the named foreign functions, including through wrappers.[^handle-tests]
+
+[^handle-tests]: `tests/ocpkg/handle_contracts.py` exercises protected cleanup and conflicts.
+[^http2-tests]: `tests/ocpkg/http2_contracts.py` mutates the native checks and OCaml wrappers.
+[^library-evidence]: `lib/library_contracts.ml` validates submodules and imports typed evidence.
 [^unix-interface]: `packages/ports/arc-unix/unix.mli`
 [^open-result]: `lib/resource_analysis.ml` checks the typed branch on the native result.
 [^verification-plan]: `docs/verification-plan.md` covers package selection and verification.
@@ -126,7 +153,14 @@ the source recipe identity unchanged.[^locked-contracts]
 `ninja -j1 test_package_proofs` checks the package tool's typed offset,
 octal, tar padding and PAX boundary functions at both integer widths.
 The worker pipe uses the same checked advance for partial writes and
-incoming frame boundaries.[^package-arithmetic] Models check unsigned
+incoming frame boundaries.[^package-arithmetic] `ocpkg_package_callers`
+checks eight preconditions in the actual worker and archive code. The
+reader checks tar sizes against its existing extraction limit, bounds
+the octal accumulator and digit, and checks PAX indices before computing
+the end position. Weakening any of the tested guards makes the
+corresponding caller proof inconclusive.[^package-callers]
+
+Models check unsigned
 frame lengths and the distinction between a borrowed caller slot and a
 token acquired from the pool. Failure to create a pipe or fork a child returns the slot. The host
 test exhausts file descriptors in a subprocess and verifies both slots
@@ -142,6 +176,7 @@ round trip exercises the copy, LSQUIC reader and connector. The rest of
 the upstream protocol stack stays outside these proofs.[^lsquic-words]
 
 [^package-arithmetic]: `lib/pkg_bounds.mli` specifies the functions used by `Pkg_archive` and `Pkg_parallel`.
+[^package-callers]: `tests/ocpkg/package_callers.py` checks both widths and mutates three guards.
 [^worker-slots]: `tests/worker_proofs.smt2` and `test/pkg_parallel_test.ml`.
 [^transport-words]: `tests/transport_words.smt2` and `tests/transport_bounds.c`.
 [^lsquic-words]: `tests/lsquic_words.smt2` and `tests/lsquic_varint.c`.

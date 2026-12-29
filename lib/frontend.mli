@@ -17,6 +17,10 @@ val with_interface_env :
 
 val split_function_type : Env.t -> Types.type_expr -> Types.type_expr list * Types.type_expr
 
+val matches_cmi : symbol:string -> string -> bool
+(** Match a qualified value to the actual interface selected for the current
+    unit. Identical signatures from unrelated packages are not interchangeable. *)
+
 val iter_signature_slots : (Types.signature_item -> int option -> unit) -> Types.signature -> unit
 (** Traverse in declaration order and identify each item's runtime slot. *)
 

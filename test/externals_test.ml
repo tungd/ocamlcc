@@ -82,7 +82,7 @@ let declared_externals s =
   outside ();
   found
 
-let external_prefixes = [ "caml_"; "arc_unix_"; "unix_" ]
+let external_prefixes = [ "caml_"; "arc_unix_"; "arc_h2_"; "unix_" ]
 
 let () =
   let runtime, declarations =

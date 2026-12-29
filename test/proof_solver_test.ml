@@ -25,6 +25,13 @@ let () =
     (* Fingerprinting both binaries should reuse the package digest index.
        Replacing the solver must still invalidate the successful receipt. *)
     assert (Sys.file_exists (Filename.concat cache "stat-index"));
+    (* Older Z3 versions may not recognize the search option. A rejected
+       option can be removed before submitting the unchanged obligation. *)
+    assert (require (run {|
+case "$*" in
+  *rewriter.bv_sort_ac*) echo "ERROR: unknown parameter 'rewriter.bv_sort_ac'"; exit 110 ;;
+  *) echo unsat ;;
+esac|}) = (Proved,false));
     assert (require (run "echo unknown") = (Unknown "solver returned unknown",false));
     assert (require (run "echo unknown") = (Unknown "solver returned unknown",false));
     assert (Result.is_error (run "echo unsat; exit 7"));

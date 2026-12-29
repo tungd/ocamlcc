@@ -25,6 +25,9 @@ type entry = {
   origin : origin;
   needs_evidence : evidence option;
   value_evidence : evidence option;
+  cmi : string;
+  value_proof : Proof_check.imported option;
+  resource_proof : Resource_analysis.result option;
   body_caps : Capability_analysis.summary option;
   assumptions : string list;
 }
@@ -78,5 +81,5 @@ val load_package :
   (store, string) result
 
 val import : store -> Proof_check.t -> unit
-(** Supply the same capability evidence and resource signatures to explicit
+(** Supply the same capability evidence, resource signatures and value bodies to explicit
     proofs and automatic compiler diagnostics. *)

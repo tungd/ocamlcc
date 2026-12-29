@@ -44,7 +44,11 @@ def check(tool, tmp_path):
     assert all(o["status"] == "proved" for o in checked), checked
     assert {o["symbol"] for o in checked if o["kind"] == "resource"} == {
         "Unix.openfile", "Unix.close", "Unix.read", "Unix.write", "Unix.single_write",
-        "Unix.single_write_substring",
+        "Unix.single_write_substring", "Unix.set_nonblock", "Unix.clear_nonblock",
+        "Unix.set_close_on_exec", "Unix.clear_close_on_exec", "Unix.fstat", "Unix.fchmod",
+        "Unix.lseek", "Unix.ftruncate", "Unix.fsync", "Unix.lockf", "Unix.socket",
+        "Unix.bind", "Unix.connect", "Unix.listen", "Unix.getsockname", "Unix.getpeername", "Unix.shutdown",
+        "Unix.setsockopt", "Unix.setsockopt_int", "Unix.setsockopt_float",
     }, checked
     assert any(o["symbol"] == "Unix.gettimeofday" and o["kind"] == "needs"
                for o in checked), checked
@@ -69,6 +73,15 @@ val send : Unix.file_descr -> string -> int
 
 val send_closed : Unix.file_descr -> string -> int
 (*@ n = send_closed fd s closes {fd} *)
+
+val serve : unit -> unit
+(*@ u = serve arg borrows {} *)
+
+val connect : Unix.file_descr -> string -> bool
+(*@ r = connect fd path borrows {fd} *)
+
+val set_closed : Unix.file_descr -> unit
+(*@ u = set_closed fd closes {fd} *)
 """
     )
     (ws_arc / "src" / "main.ml").write_text(
@@ -78,6 +91,19 @@ let send fd s = Unix.single_write_substring fd s 0 (String.length s)
 let send_closed fd s =
   Unix.close fd;
   Unix.single_write_substring fd s 0 (String.length s)
+let serve () =
+  let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+    Unix.set_nonblock fd;
+    Unix.setsockopt fd Unix.SO_REUSEADDR true;
+    Unix.bind fd (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+    Unix.listen fd 16)
+let connect fd path =
+  try Unix.connect fd (Unix.ADDR_UNIX path); false
+  with Unix.Unix_error (Unix.EINPROGRESS, _, _) -> true
+let set_closed fd =
+  Unix.close fd;
+  Unix.set_nonblock fd
 let () = ignore (read_clock ())
 """
     )
@@ -106,6 +132,13 @@ let () = ignore (read_clock ())
     assert [(o["kind"], o["status"]) for o in borrowed] == [("resource", "proved")], borrowed
     closed = prove(ws_arc, tool, "Main.send_closed", cache=cache, fails=True)
     assert closed[0]["status"] == "conflict" and "use after close" in closed[0]["reason"], closed
+
+    serve, = prove(ws_arc, tool, "Main.serve", cache=cache)
+    assert serve["status"] == "proved", serve
+    connect, = prove(ws_arc, tool, "Main.connect", cache=cache)
+    assert connect["status"] == "proved", connect
+    late, = prove(ws_arc, tool, "Main.set_closed", cache=cache, fails=True)
+    assert late["status"] == "conflict" and "use after close" in late["reason"], late
 
     # 1b. Control: crunch-unix exports the exact same type `Unix.gettimeofday : unit -> float`
     #     with NO contract; it must never inherit arc-unix's inline clause.

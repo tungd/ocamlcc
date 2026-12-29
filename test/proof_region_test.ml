@@ -24,7 +24,8 @@ let lower_unit mli ml =
     let impl = match impl_res with Ok x -> x | Error e -> failwith e.Frontend.msg in
     List.map (fun (spec : Contracts.t) ->
       Proof_lower.check_signature spec impl.signature;
-      spec.name, Proof_lower.lower 63 spec impl) specs)
+      spec.name, (Proof_lower.lower 63 spec impl
+        |> List.map (function Proof_ir.Check c -> c | Use _ -> failwith "unexpected call"))) specs)
 
 let () =
   (* 1. Named region write with Array.disjoint + old() frame condition *)

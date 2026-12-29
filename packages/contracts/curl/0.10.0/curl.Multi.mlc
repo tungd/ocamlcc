@@ -1,0 +1,19 @@
+(* ocurl 0.10.0, Curl.Multi. Adding an easy handle leaves its cleanup to the caller. *)
+
+val create : unit -> Multi.mt
+(*@ r = create u opens {r} *)
+
+val cleanup : Multi.mt -> unit
+(*@ r = cleanup m closes {m} *)
+
+val add : Multi.mt -> t -> unit
+(*@ r = add m h borrows {m, h} *)
+
+val remove : Multi.mt -> t -> unit
+(*@ r = remove m h borrows {m, h} *)
+
+val perform : Multi.mt -> int
+(*@ r = perform m borrows {m} *)
+
+val remove_finished : Multi.mt -> (t * curlCode) option
+(*@ r = remove_finished m borrows {m} *)

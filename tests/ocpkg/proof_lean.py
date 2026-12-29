@@ -56,6 +56,22 @@ with tempfile.TemporaryDirectory(prefix="ocpkg-lean-") as tmp:
     feasibility = next(guarded.glob("*requires*.smt2"))
     assert "feasibility" in run(sys.executable, translator, feasibility, fails=True)
 
+    # Replay the caller's use of a checked postcondition as well as the
+    # separate precondition and helper obligations, including warm exports.
+    (root / "src" / "math.mli").write_text("""val ident : int -> int
+(*@ r = ident x requires x >= 0 ensures r = x *)
+val keep : int -> int
+(*@ r = keep x ensures r = x *)
+""")
+    impl.write_text("let ident x = x\nlet keep x = if x < 0 then x else ident x\n")
+    run(tool, "prove", "Math.keep", "--target", "embedded")
+    run(tool, "prove", "Math.keep", "--target", "embedded", "--export", "calls")
+    calls = root / "calls"
+    for pattern in ["Math_keep_call_requires*.smt2", "Math_ident_ensures*.smt2",
+                    "Math_keep_ensures*.smt2"]:
+        script, = calls.glob(pattern)
+        check(script)
+
     (root / "src" / "math.mli").write_text("""val first : int array -> int
 (*@ r = first a ensures Array.length a = 0 -> r = 0 *)
 """)

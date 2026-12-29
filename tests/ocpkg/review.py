@@ -35,13 +35,19 @@ def check(tool, root):
     diff = [tool, "diff", revision]
 
     interface.write_text("val next : int -> int\n(*@ r = next x\n    ensures r = x+1 *)\n")
-    implementation.write_text("let private_helper = 1\nlet next x = x + private_helper\n")
+    implementation.write_text("let private_helper = 1\nlet next x = x + 1\n")
     assert json.loads(run(root, [*diff, "--json"]))["changes"] == []
+
+    # Reading the unmodeled global keeps the public API but changes what can be checked.
+    implementation.write_text("let private_helper = 1\nlet next x = x + private_helper\n")
+    private = json.loads(run(root, [*diff, "--json"]))["changes"]
+    assert {c["kind"] for c in private} == {"verification"}, private
+    assert all(c["after"] == "unsupported" for c in private), private
 
     interface.write_text("val next : int -> int\n(*@ r = next x ensures r >= x *)\n")
     implementation.write_text("let next x = if x < 0 then raise Exit else x + 1\n")
     changes = json.loads(run(root, [*diff, "--json"]))["changes"]
-    assert {c["kind"] for c in changes} == {"contract", "raises"}, changes
+    assert {c["kind"] for c in changes} == {"contract", "raises", "verification"}, changes
     for change in changes:
         assert change["symbol"] == "Counter.next", change
         assert {"Total.count", "Main.n"} <= set(change["callers"]), change

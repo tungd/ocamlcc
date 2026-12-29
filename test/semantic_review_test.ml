@@ -37,7 +37,7 @@ let () =
         (if dir = root then "ensures true" else "ensures result >= 0");
       Semantic_index.record_effects index ~symbol:"Module.value" ~raises:(Some (dir = root))
         ~suspends:(if dir = root then None else Some false);
-      Ok index
+      Ok (index, [])
     in
     let report = get (Semantic_review.run ~root ~revision ~compact:false ~json:true ~inspect) in
     List.iter (includes report) ["\"changes\""; "\"symbol\":\"Module.value\""; "\"kind\":\"api\"";

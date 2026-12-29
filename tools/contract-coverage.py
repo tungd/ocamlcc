@@ -31,6 +31,7 @@ FIRST_PARTY_PORTS = {
     "jsonkit-ppx",
     "matrix",
     "mosaic_ui",
+    "nghttp2",
     "testcontainers",
     "testcontainers-postgres",
 }
@@ -201,7 +202,8 @@ def analyze(snapshot_path, index_path):
                 if f.is_file():
                     vals, syms = extract_contracts(f)
                     exported_values += vals
-                    unit = Path(dst).stem.capitalize()
+                    stem = Path(dst).stem
+                    unit = stem[:1].upper() + stem[1:]
                     for sym in syms:
                         inline_symbols.append(f"{unit}.{sym}")
 
@@ -212,7 +214,7 @@ def analyze(snapshot_path, index_path):
             if pack_dir.is_dir():
                 for mlc in sorted(pack_dir.glob("*.mlc")):
                     _, syms = extract_contracts(mlc)
-                    unit = mlc.stem.capitalize()
+                    unit = mlc.stem[:1].upper() + mlc.stem[1:]
                     for sym in syms:
                         sidecar_symbols.append(f"{unit}.{sym}")
 

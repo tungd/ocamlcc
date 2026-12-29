@@ -16,6 +16,12 @@ let rec split_function_type env ty =
       arg :: params, result
   | _ -> [], ty
 
+let matches_cmi ~symbol path =
+  let unit_name = String.sub symbol 0 (String.index symbol '.') in
+  match Load_path.find_normalized (unit_name ^ ".cmi") with
+  | actual -> Sys_util.realpath_or_self actual = Sys_util.realpath_or_self path
+  | exception Not_found -> false
+
 let iter_signature_slots visit signature =
   let rec iter slot = function
     | [] -> ()

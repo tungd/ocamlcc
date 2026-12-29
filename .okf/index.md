@@ -5,7 +5,8 @@ okf_version: "0.2"
 # OCamlCC knowledge bundle
 
 Start with the [roadmap](concepts/roadmap.md) for priorities and current
-evidence. See `docs/verification.md` for compiler diagnostics,
+evidence. See `docs/verification.md` for compiler diagnostics and helper calls,
+`docs/semantic-review.md` for proof changes and their callers,
 `docs/library-proofs.md` for Z3 checks of libraries, runtimes, the package
 tool and the HTTP connectors, and
 `docs/verification-plan.md` for capability checks, library contracts,

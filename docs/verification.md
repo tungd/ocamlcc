@@ -7,10 +7,10 @@ typed workspace and proof engine as the automatic compiler diagnostics.
 ## Compiler diagnostics
 
 Declare properties in `(*@ ... *)` comments after top-level `val`
-declarations in a [source interface](contracts.md). Checking applies to
-the declared properties in the root project. It does not infer a
-specification for an unannotated function or prove that every caller
-meets a precondition.
+declarations in a [source interface](contracts.md). The verifier checks
+declared properties and the preconditions of direct calls in the root
+project. A caller can have call-site checks without a contract of its own.
+This supplies no inferred guarantee about its return value.
 
 | Mode | Effect on `ocpkg check`, `build`, `run` and `test` |
 | --- | --- |
@@ -43,15 +43,16 @@ contract syntax alone. Direct file compilation sees the supplied units.
 `ocpkg` also resolves library evidence from the selected dependency graph.
 The compiler checks the original implementation after PPX expansion,
 before any runtime contract wrappers. A cached object does not suppress
-diagnostics. The build revisits the typed source for annotated modules,
-and follows workspace helpers for `needs` even if their signatures are unchanged.
+diagnostics. The build revisits annotated modules, follows workspace helpers
+for `needs` and looks for callers when an interface declares preconditions.
+A change to the helper's body can therefore affect an unchanged caller.
 
 Capability and descriptor checks run locally. For SMT obligations,
 [solver discovery](proof-solver.md) checks `OCC_Z3`, then `PATH` or a
 `z3` executable beside the compiler. A missing solver, failure
 or timeout produces `unknown` and leaves independent checks available.
-Automatic checks allow 10 seconds per solver request. Source with no
-contracts never starts a solver. The Linux CI job runs `ninja -j1 test test_proofs`
+Automatic checks allow 10 seconds per solver request. A workspace
+without value obligations never starts a solver. The Linux CI job runs `ninja -j1 test test_proofs`
 with Z3 installed.
 
 ### Cost of repeated checks
@@ -110,11 +111,72 @@ inspect the generated SMT-LIB or turn an unresolved goal into a Lean theorem.
 The cache reuses successful checks across unrelated edits. Selecting a
 different width or changing a relevant formula changes the proof key.
 
+## Verify a call
+
+A helper can establish facts for its callers. For example, put these
+declarations in `src/offset.mli` and their definitions in `src/offset.ml`.
+
+```ocaml
+val remaining : int -> int -> int
+(*@ r = remaining size used
+    requires 0 <= used <= size
+    ensures r = size - used *)
+
+val fits : int -> int -> int -> bool
+(*@ r = fits size used count
+    requires 0 <= used <= size
+    ensures r = (0 <= count && count <= size - used) *)
+```
+
+```ocaml
+let remaining size used = size - used
+let fits size used count = 0 <= count && count <= remaining size used
+```
+
+`ocpkg prove Offset.fits --json` first checks that the call meets
+`remaining`'s precondition on the branch that evaluates it. The verifier
+checks the helper's own implementation, introduces a fresh result and
+uses its guarantee on that branch. Selecting just the caller still checks
+the helper. Changing the helper to `size + used` blocks the caller's
+dependent proof, including after a cache hit. Weakening the guarantee can
+also leave a caller unable to prove its own contract. Such a counterexample
+can describe a result allowed by the weaker specification.
+
+An unannotated `let left size = Offset.remaining size 1` has a failing
+`call requires` check at the application. A guard such as
+`if size < 1 then 0 else Offset.remaining size 1` discharges it. The
+verifier uses the caller's typed arguments, local bindings and path
+conditions. The same checks apply inside nested structures.
+
+For a call in a larger function, the verifier can use a local argument
+or guard even when the enclosing code performs I/O. For example, if
+`reserve used capacity` requires only `capacity >= 0`, then
+`reserve used (Bytes.length buf)` meets it regardless of how the caller
+computed `used`. This check considers all values of the remaining arguments.
+An inconclusive result is `unsupported` and carries no witness because the
+enclosing code might exclude the model. It establishes no postcondition
+for the enclosing function. The [worker and archive reader](library-proofs.md#typed-ocaml)
+use this form of checking at both integer widths.
+
+The checker resolves fully supplied, positional calls by typed identity,
+including calls in the same unit, module aliases and selected package
+interfaces. Imported OCaml implementations supply proof obligations for
+the selected width. Explicit native declarations in a dependency can
+supply a conditional contract. The report carries those assumptions
+through callers. A missing body, a proof cycle or a failed prerequisite
+cannot justify using a postcondition. Indirect and partial applications
+do not get a callee summary. Using a guarantee about an array argument
+requires an explicit `writes {}` on the callee. The callee's `old` expressions
+refer to the array at the call, even if the caller wrote to it earlier.
+A proof cannot rely on one argument writing to an array before another
+argument reads it.
+
 ## Read the report
 
 Each JSON entry in `obligations` names a symbol, the canonical contract,
 target integer width, kind of check (`needs`, `resource`, `writes`, `bounds`,
-`region write`, `alias write`, `requires`, `ensures`, `implementation`),
+`region write`, `alias write`, `requires`, `call requires`, `call`, `ensures`,
+`implementation`),
 location, verdict, cache status, and a shared compact `summary` object (`symbol`,
 `fact`, `status`, `location`, `path`, `caller_count`, `test_count`). Top-level
 JSON output also includes `summary_stats` (`reused`, `computed`, `elapsed_ms`)
@@ -125,15 +187,16 @@ single-line summaries matching `ocpkg context`, `ocpkg impact`, and `ocpkg diff`
 Locations use one-based lines and zero-based byte columns. A counterexample
 includes input values as strings to preserve integer precision. Array models
 show lengths and observed indices and values. A payload is meaningful only
-for a present option. A loop-state witness can expose a weak invariant even
+for a present option. `via` identifies the direct callee for a call check.
+A loop-state witness can expose a weak invariant even
 if that particular state is unreachable from the initial call.
 
 | Status | Meaning |
 | --- | --- |
 | `proved` | Discharged statically (`needs`, `resource`, `writes` no-op) or by the SMT solver (`ensures`, `bounds`, `requires` consistency). |
-| `conditional` | Capability bound satisfied under explicit native/library assumptions listed in `assumptions`. |
+| `conditional` | A capability, resource or value proof relies on explicit native or library assumptions in `assumptions`. |
 | `conflict` | Static capability (`needs`) or descriptor ownership (`resource`) violation with call path / leak reason. |
-| `counterexample` | A model violates a safety check, assertion, region write, alias check, or postcondition. |
+| `counterexample` | A model violates a call precondition, safety check, assertion, region write, alias check or postcondition. |
 | `inconsistent` | The preconditions admit no modeled input. |
 | `unknown` | Unresolved dynamic/callback capability edge, solver timeout, or solver returned `unknown`. |
 | `unsupported` | The typed definition is outside the modeled scalar/array fragment. |
@@ -213,7 +276,7 @@ compiler settings for assertions.
   proof cache, compiler and runtime. [Compiler checks](verified-compilation.md)
   cover individual transformations with their own assumptions.
 
-Run `ninja ocpkg_capabilities ocpkg_library_contracts ocpkg_contract_coverage ocpkg_summary_cache ocpkg_resources ocpkg_memory_profile`
+Run `ninja -j1 ocpkg_capabilities ocpkg_library_contracts ocpkg_handle_contracts ocpkg_http2_contracts ocpkg_contract_coverage ocpkg_summary_cache ocpkg_resources ocpkg_memory_profile`
 for the non-SMT capability, cross-package contract, catalog coverage, summary
 cache, resource lifecycle, and ARC application memory-lifetime checks (`tools/contract-coverage.py`
 and `tools/memory-profile.py`). Run `ninja -j1 test_library_proofs` with Z3

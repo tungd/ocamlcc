@@ -23,7 +23,12 @@ module Cache = struct
     { shared; manifest; fingerprint; export }
 end
 
-type t = { solver : string; timeout_ms : int; cache : Cache.t option }
+type t = {
+  solver : string;
+  timeout_ms : int;
+  cache : Cache.t option;
+  mutable preserve_order : bool;
+}
 
 let default_timeout_ms = 10_000
 
@@ -58,7 +63,7 @@ let session ~root ~cache ~timeout_ms ~export =
               let+ index = Cache.create ~root ~cache ~solver ~export in
               Some index
         in
-        {solver; timeout_ms; cache})
+        {solver; timeout_ms; cache; preserve_order=true})
 
 let create ~root ~timeout_ms ~export =
   let* cache = Target.cache_dir () in
@@ -155,12 +160,29 @@ let run t inputs script =
   Sys_util.with_temp_dir "occ-solver-" (fun dir ->
     let file = Filename.concat dir "input.smt2" and log = Filename.concat dir "output" in
     Sys_util.write_file file script;
-    let args = [|t.solver;"-smt2";"-model";"-t:" ^ string_of_int t.timeout_ms;file|] in
-    let out = Unix.openfile log [Unix.O_WRONLY;Unix.O_CREAT;Unix.O_EXCL;Unix.O_CLOEXEC] 0o600 in
-    let pid = Fun.protect ~finally:(fun () -> Unix.close out) (fun () ->
-      Unix.create_process t.solver args Unix.stdin out out) in
-    let status = wait pid t.timeout_ms in
-    let output = String.trim (Sys_util.read_file log) in
+    (* Keep the source order of bit-vector sums. Sorting them can obscure
+       shared offset/length expressions when bit-blasting slice bounds.
+       This is a Z3 search option only, not part of the exported SMT-LIB. *)
+    let rec submit () =
+      let options = if t.preserve_order then ["rewriter.bv_sort_ac=false"] else [] in
+      let args = Array.of_list ([t.solver; "-smt2"; "-model"; "-t:" ^ string_of_int t.timeout_ms]
+                                @ options @ [file]) in
+      let out = Unix.openfile log [Unix.O_WRONLY;Unix.O_CREAT;Unix.O_TRUNC;Unix.O_CLOEXEC] 0o600 in
+      let pid = Fun.protect ~finally:(fun () -> Unix.close out) (fun () ->
+        Unix.create_process t.solver args Unix.stdin out out) in
+      let status = wait pid t.timeout_ms in
+      let output = String.trim (Sys_util.read_file log) in
+      match status with
+      | Some (Unix.WEXITED n) when n <> 0 && t.preserve_order &&
+          (String.starts_with ~prefix:"ERROR: unknown parameter 'rewriter.bv_sort_ac'" output ||
+           String.starts_with ~prefix:"ERROR: unknown parameter 'bv_sort_ac'" output) ->
+          (* The option was rejected before parsing the input. Use the
+             installed solver's defaults for the rest of this session. *)
+          t.preserve_order <- false;
+          submit ()
+      | _ -> status, output
+    in
+    let status, output = submit () in
     match status, output with
     | None, _ -> Ok (Unknown "solver timeout")
     | Some (Unix.WEXITED 0), "unsat" -> Ok Proved

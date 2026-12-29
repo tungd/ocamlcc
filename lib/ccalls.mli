@@ -16,8 +16,9 @@ type lowering =
 type access = Pure | Clock | Filesystem | Network
 
 (** What a call does to a descriptor or channel: its result is a new one, or
-    its first argument is used or closed. *)
-type handle = Opens | Borrows | Closes
+    its first argument is used or closed. Checked openers carry their arity.
+    Negative descriptors and null pointers are failure results. *)
+type handle = Opens | Borrows | Closes | Checked_fd of int | Checked_pointer of int
 
 val find_opt : string -> abi option
 (** The known ABI of a C external, if it is a registered [Call]. *)

@@ -126,7 +126,22 @@ let () =
     check "duplicate archive entry" [member "pkg/name" "a"; member "pkg/./name" "b"];
     check "tar parent is a file" [member "pkg/item" ""; member "pkg/item/child" ""];
     check "256 MiB" ["pkg/large", '0', "", 256 * 1024 * 1024 + 1];
+    let oversized = "21 path=pkg/main.ml\n" in
+    check "invalid PAX record length" ["extended", 'x', oversized, String.length oversized];
+    archive_file archive [member "pkg/ok" "contents"];
+    let bytes = Bytes.of_string (Sys_util.read_file archive) in
+    Bytes.set bytes 148 '8';
+    Sys_util.write_file archive (Bytes.to_string bytes);
+    reject "invalid octal field" (Pkg_archive.unpack ~archive ~root:(rel "pkg") ~into:dest);
     assert (not (Sys.file_exists (Filename.concat root "escape"))));
+  test "PAX overrides and padding at the last record boundary" (fun root ->
+    let archive = Filename.concat root "payload.tar" in
+    let records = "20 path=pkg/main.ml\n9 size=3\n" in
+    archive_file archive ["extended", 'x', records, String.length records;
+                          "ignored", '0', "abc", 0; member "pkg/next" "ok"];
+    let dir = require (Pkg_archive.unpack ~archive ~root:(rel "pkg") ~into:root) in
+    assert (Sys_util.read_file (Filename.concat dir "main.ml") = "abc");
+    assert (Sys_util.read_file (Filename.concat dir "next") = "ok"));
   test "digest mismatch, file cap and offline cache miss" (fun root ->
     let archive = { url = "https://example.test/pkg.tar"; digest = tree; root = rel "pkg" } in
     let cache = Filename.concat root "archives" in

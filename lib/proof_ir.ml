@@ -7,7 +7,12 @@ type obligation = {
   inputs : (string * string) list;
   smt : string;
   feasibility : bool;
+  callee : string option;
 }
+
+type step =
+  | Check of obligation
+  | Use of { symbol : string; spec : Contracts.t; loc : Location.t }
 
 type value =
   | Unit
@@ -33,7 +38,7 @@ type t = {
   regions : (string, region_state) Hashtbl.t;
   mutable region_order : string list;
   mutable guard : value;
-  mutable checks : obligation list;
+  mutable checks : step list;
 }
 
 exception Unsupported of Location.t * string
@@ -119,12 +124,12 @@ let rec merge t loc condition yes no =
       Optional (merge t loc condition a b, payload)
   | _ -> unsupported loc "conditional container result"
 
-let check ?(feasibility=false) t loc kind guard property =
+let check ?(feasibility=false) ?callee t loc kind guard property =
   let goal = sprintf "(assert (and %s (not %s)))\n" (scalar loc Bool guard) property in
   let smt = Buffer.contents t.program ^ (if feasibility then "; feasibility\n" else "") ^ goal in
-  t.checks <- {kind; loc; inputs=List.rev t.inputs; smt; feasibility} :: t.checks
+  t.checks <- Check {kind; loc; inputs=List.rev t.inputs; smt; feasibility; callee} :: t.checks
 
-let binary t loc ~checked guard op a b =
+let binary t loc ?require guard op a b =
   let int = scalar loc Int and boolean = scalar loc Bool in
   let apply s f a b = define t s (sprintf "(%s %s %s)" f a b) in
   match op with
@@ -143,16 +148,18 @@ let binary t loc ~checked guard op a b =
       let f = match op with
         | Add -> "bvadd" | Sub -> "bvsub" | Mul -> "bvmul" | Div -> "bvsdiv" | _ -> "bvsrem" in
       let result = apply Int f x y in
-      if op = Div || op = Mod then
-        check t loc (if checked then "contract division" else "division") guard
-          (sprintf "(distinct %s (_ bv0 %d))" y t.bits);
-      if checked && op <> Mod then begin
+      if op = Div || op = Mod then begin
+        let nonzero = sprintf "(distinct %s (_ bv0 %d))" y t.bits in
+        match require with
+        | None -> check t loc "division" guard nonzero
+        | Some require -> require "contract division" guard nonzero
+      end;
+      if op <> Mod then Option.iter (fun require ->
         (* One more bit suffices for a sum, difference or min_int / -1.
            Multiplication requires the entire double-width product. *)
         let extend v = sprintf "((_ sign_extend %d) %s)" (if op = Mul then t.bits else 1) v in
-        check t loc "contract overflow" guard
-          (sprintf "(= %s (%s %s %s))" (extend (int result)) f (extend x) (extend y))
-      end;
+        require "contract overflow" guard
+          (sprintf "(= %s (%s %s %s))" (extend (int result)) f (extend x) (extend y))) require;
       result
 
 let length loc = function
@@ -170,7 +177,7 @@ let primitive t loc guard name args =
     | name -> unsupported loc ("unmodeled primitive " ^ name) in
   match name, args with
   | "%boolnot", [v] -> negate t loc v
-  | "%negint", [v] -> binary t loc ~checked:false guard Sub (integer t loc 0) v
+  | "%negint", [v] -> binary t loc guard Sub (integer t loc 0) v
   | "%array_length", [v] -> length loc v
   | "%array_safe_get", [Vector (n, element, _region, name); index] ->
       let i = scalar loc Int index in
@@ -217,24 +224,23 @@ let primitive t loc guard name args =
               other.cur_data <- next_other
           | _ -> ()) t.region_order;
       Unit
-  | _, [a; b] -> binary t loc ~checked:false guard (op name) a b
+  | _, [a; b] -> binary t loc guard (op name) a b
   | _ -> unsupported loc ("unmodeled application " ^ name)
 
-let clause t (c : clause) =
-  let loc = c.loc in
+let formula t ~loc ~bindings ~require ~at_call guard expr =
   let select_element ~old guard arr_e idx_e =
     match arr_e, idx_e with
     | Vector (n, element, _region, name), idx ->
         let i = scalar loc Int idx in
-        check t loc "bounds" guard
+        require "bounds" guard
           (sprintf "(and (bvsge %s (_ bv0 %d)) (bvslt %s %s))" i t.bits i (scalar loc Int n));
         let rstate = Hashtbl.find t.regions name in
-        let data = if old then rstate.init_data else rstate.cur_data in
+        let data = if old && not at_call then rstate.init_data else rstate.cur_data in
         define t element (sprintf "(select %s %s)" data i)
     | _ -> unsupported loc "expected array and integer index"
   in
   let rec emit guard = function
-    | Var name -> List.assoc name t.bindings
+    | Var name -> List.assoc name bindings
     | Integer n -> integer t loc n
     | Boolean b -> bool b
     | Length x -> length loc (emit guard x)
@@ -248,7 +254,7 @@ let clause t (c : clause) =
     | Is_some x -> fst (option_parts loc (emit guard x))
     | Get x ->
         let present, payload = option_parts loc (emit guard x) in
-        check t loc "option access" guard (scalar loc Bool present);
+        require "option access" guard (scalar loc Bool present);
         (match payload with
          | Some value -> value
          | None ->
@@ -258,7 +264,7 @@ let clause t (c : clause) =
              | Option Int -> integer t loc 0
              | Option Bool -> bool false
              | _ -> unsupported loc "cannot infer absent payload type")
-    | Neg x -> binary t loc ~checked:true guard Sub (integer t loc 0) (emit guard x)
+    | Neg x -> binary t loc ~require guard Sub (integer t loc 0) (emit guard x)
     | Not x -> negate t loc (emit guard x)
     | Bin (op, a, b) ->
         let left = emit guard a in
@@ -266,8 +272,72 @@ let clause t (c : clause) =
           | And | Implies -> branch t guard left true
           | Or -> branch t guard left false
           | _ -> guard in
-        binary t loc ~checked:true guard op left (emit right_guard b)
-  in emit t.guard c.expr
+        binary t loc ~require guard op left (emit right_guard b)
+  in emit guard expr
+
+let clause t (c : clause) =
+  formula t ~loc:c.loc ~bindings:t.bindings ~require:(check t c.loc)
+    ~at_call:false t.guard c.expr
+
+let fresh_scalar t sort =
+  let name = fresh t in
+  bprintf t.program "(declare-const %s %s)\n" name (typ t sort);
+  Scalar (sort, name)
+
+let assume t loc path property =
+  bprintf t.program "(assert (=> %s %s))\n" (scalar loc Bool path) property
+
+let require_call t loc guard symbol (spec : Contracts.t) args =
+  let bind_arg (name, sort) value =
+    let v = match sort, value with
+      | (Int | Bool), Scalar (s, _) when sort = s -> value
+      | Unit, Unit -> value
+      | Option element, Optional (present, None) ->
+          Optional (present, Some (fresh_scalar t element))
+      | Option element, Optional (_, Some (Scalar (s, _))) when element = s -> value
+      | Array element, Vector (_, s, _, _) when element = s -> value
+      | _ -> unsupported loc ("unsupported argument to " ^ symbol)
+    in name, v
+  in
+  if List.length args <> List.length spec.args then unsupported loc "partial contract call";
+  let bindings = List.map2 bind_arg spec.args args in
+  let require = check ~callee:symbol t loc in
+  (* A requirement can only constrain later queries after being checked.
+     Never constrain the SAT query that checks the requirement itself. *)
+  bprintf t.program "; call %s %s\n" (String.escaped symbol) (String.escaped (canonical spec));
+  List.iter (fun (c : clause) ->
+    let v = formula t ~loc ~bindings ~require ~at_call:true guard c.expr in
+    let predicate = scalar loc Bool v in
+    require "call requires" guard predicate;
+    assume t loc guard predicate) spec.requires;
+  bindings
+
+let preconditions t loc symbol spec args =
+  ignore (require_call t loc t.guard symbol spec args)
+
+let call t loc guard symbol (spec : Contracts.t) args =
+  let bindings = require_call t loc guard symbol spec args in
+  if List.exists (function Vector _ -> true | _ -> false) args then begin
+    match spec.writes with
+    | Some {names=[]; _} -> ()
+    | _ -> unsupported loc "array calls need an explicit writes {} frame"
+  end;
+  t.checks <- Use {symbol; spec; loc} :: t.checks;
+  let result = match spec.returns with
+    | (Int | Bool) as sort -> fresh_scalar t sort
+    | Unit -> Unit
+    | Option element ->
+        let present = fresh_scalar t Bool in
+        Optional (present, Some (fresh_scalar t element))
+    | _ -> unsupported loc ("unsupported result from " ^ symbol)
+  in
+  let bindings = (spec.result, result) :: bindings in
+  (* Postcondition definedness, including guarded Option.get and arithmetic
+     safety, is established by the callee. Nothing holds off this path. *)
+  List.iter (fun (c : clause) ->
+    let v = formula t ~loc ~bindings ~require:(fun _ -> assume t loc) ~at_call:true guard c.expr in
+    assume t loc guard (scalar loc Bool v)) spec.ensures;
+  result
 
 let create ~bits spec =
   let t = {bits; spec; next=0; reads=0; program=Buffer.create 1024; inputs=[]; bindings=[];
@@ -278,11 +348,13 @@ let create ~bits spec =
   if spec.requires <> [] then check ~feasibility:true t spec.loc "requires" t.guard "false";
   t
 
+let steps t = List.rev t.checks
+
 let finish t result =
   t.bindings <- (t.spec.result, result) :: t.bindings;
   List.iter (fun (c : clause) ->
     check t c.loc "ensures" t.guard (scalar c.loc Bool (clause t c))) t.spec.ensures;
-  List.rev t.checks
+  steps t
 
 let arbitrary_int t label = input t label Int
 

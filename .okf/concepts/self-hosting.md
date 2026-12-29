@@ -6,7 +6,7 @@ tags: [bootstrap, self-hosting, compiler-libs, runtime]
 status: draft
 generated:
   by: codex/gpt-6
-  at: 2026-12-19T20:00:45Z
+  at: 2026-12-29T05:57:02Z
 sources:
   - id: compiler-stubs
     resource: ../bootstrap/stubs/compiler_stubs.c
@@ -135,11 +135,15 @@ executables.[^bootstrap-ocpkg]
 Run `ninja -j1 test_language_bootstrap` with Z3 installed or `OCC_Z3` set.
 It reruns the workspace diagnostics, semantic navigation, Git review,
 automated verification and executable contract tests against the self-hosted
-package tool. Its `stage_stdlib_proofs` step checks the
+package tool. The suite includes direct caller checks, edited helpers,
+imported value contracts, proof changes in Git review and resource
+contracts for Curl, SQLite3 and HTTP/2. Its `stage_stdlib_proofs` step checks the
 [standard library slice contracts](stdlib-compatibility.md) at 31 and 63 bits
 and checks that integer overflow and oversized copies produce counterexamples.
 The companion `stage_package_proofs` step checks [package worker and tar
 arithmetic](package-catalog.md#package-proofs) under both targets.
+`stage_package_callers` checks the implementations that call those helpers
+and compares their results after edits to the guards.
 A new cache must fingerprint the toolchain before checking
 the first unit. The proof solver shares the workspace digest index.
 

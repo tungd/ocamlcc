@@ -40,9 +40,13 @@ val close : file_descr -> unit
 val dup : ?cloexec:bool -> file_descr -> file_descr
 val dup2 : ?cloexec:bool -> file_descr -> file_descr -> unit
 val set_close_on_exec : file_descr -> unit
+(*@ r = set_close_on_exec fd borrows {fd} *)
 val clear_close_on_exec : file_descr -> unit
+(*@ r = clear_close_on_exec fd borrows {fd} *)
 val set_nonblock : file_descr -> unit
+(*@ r = set_nonblock fd borrows {fd} *)
 val clear_nonblock : file_descr -> unit
+(*@ r = clear_nonblock fd borrows {fd} *)
 val read : file_descr -> bytes -> int -> int -> int
 (*@ n = read fd buffer pos len borrows {fd} *)
 val write : file_descr -> bytes -> int -> int -> int
@@ -129,10 +133,12 @@ type access_permission = Access_permission.t = R_OK | W_OK | X_OK | F_OK
 val stat : string -> Stats.t
 val lstat : string -> Stats.t
 val fstat : File_descr.t -> Stats.t
+(*@ r = fstat fd borrows {fd} *)
 val utimes : string -> float -> float -> unit
 val umask : int -> int
 val chmod : string -> int -> unit
 val fchmod : File_descr.t -> int -> unit
+(*@ r = fchmod fd mode borrows {fd} *)
 val mkdir : string -> int -> unit
 val rmdir : string -> unit
 val unlink : string -> unit
@@ -154,9 +160,13 @@ end
 type lock_command = Lock_command.t = F_ULOCK | F_LOCK | F_TLOCK | F_TEST | F_RLOCK | F_TRLOCK
 
 val lseek : File_descr.t -> int -> Seek_command.t -> int
+(*@ r = lseek fd offset origin borrows {fd} *)
 val ftruncate : File_descr.t -> int -> unit
+(*@ r = ftruncate fd size borrows {fd} *)
 val fsync : File_descr.t -> unit
+(*@ r = fsync fd borrows {fd} *)
 val lockf : File_descr.t -> Lock_command.t -> int -> unit
+(*@ r = lockf fd command len borrows {fd} *)
 (** Lock relative to the current file offset. A zero length extends through
     future end-of-file. [F_LOCK] and [F_RLOCK] block the calling OS thread. *)
 
@@ -210,18 +220,28 @@ val inet_addr_loopback : inet_addr
 val inet_addr_of_string : string -> inet_addr
 val string_of_inet_addr : inet_addr -> string
 val socket : ?cloexec:bool -> Socket_domain.t -> Socket_type.t -> int -> File_descr.t
+(*@ fd = socket cloexec domain kind protocol opens {fd} *)
 val socketpair :
   ?cloexec:bool -> Socket_domain.t -> Socket_type.t -> int -> File_descr.t * File_descr.t
 val bind : File_descr.t -> Sockaddr.t -> unit
+(*@ r = bind fd address borrows {fd} *)
 val connect : File_descr.t -> Sockaddr.t -> unit
+(*@ r = connect fd address borrows {fd} *)
 val listen : File_descr.t -> int -> unit
+(*@ r = listen fd backlog borrows {fd} *)
 val accept : ?cloexec:bool -> File_descr.t -> File_descr.t * Sockaddr.t
 val getsockname : File_descr.t -> Sockaddr.t
+(*@ r = getsockname fd borrows {fd} *)
 val getpeername : File_descr.t -> Sockaddr.t
+(*@ r = getpeername fd borrows {fd} *)
 val shutdown : File_descr.t -> Shutdown_command.t -> unit
+(*@ r = shutdown fd command borrows {fd} *)
 val setsockopt : File_descr.t -> Socket_bool_option.t -> bool -> unit
+(*@ r = setsockopt fd opt enabled borrows {fd} *)
 val setsockopt_int : File_descr.t -> Socket_int_option.t -> int -> unit
+(*@ r = setsockopt_int fd opt value borrows {fd} *)
 val setsockopt_float : File_descr.t -> Socket_float_option.t -> float -> unit
+(*@ r = setsockopt_float fd opt seconds borrows {fd} *)
 
 module Wait_flag : sig
   type t = WNOHANG | WUNTRACED

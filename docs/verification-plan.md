@@ -9,10 +9,26 @@ in the compiler, `ocpkg`, runtime telemetry, and test suites:
 - Milestone 6: Application ARC memory-lifetime telemetry (`tools/memory-profile.py` over `runtime/arc.h` / `runtime/primitives.c`, `ocpkg_memory_profile`) and proof model extensions for named region writes, aliasing (`writes`, `Array.disjoint`, `old (Array.get ...)`), and descriptor/resource ownership transfer (`opens`/`borrows`/`closes` in `Resource_analysis`), tested in `test_host_proof_region_test`, `test_host_resource_analysis_test`, `test_host_contracts_test`, and `ocpkg_resources`.
 - [Compiler diagnostics](verification.md#compiler-diagnostics) now check declared properties during normal checks and builds. Missing Z3 produces an `unknown` finding for SMT obligations. Static capabilities, resource lifetimes and executable contracts remain available. Run `ninja ocpkg_verification` for the CLI tests and `ninja test_proofs` for the solver suite.
 
+## Composing and reviewing contracts
+
+- [Direct calls](verification.md#verify-a-call) check preconditions and reuse
+  postconditions with fresh results. `ocpkg_composition`, `ocpkg_call_sites`,
+  `ocpkg_imported_values` and `ocpkg_sidecar_values` cover selected callers,
+  edited helpers and native assumptions at both integer widths.
+  `ocpkg_package_callers` checks the worker and archive reader against
+  `Pkg_bounds` and weakens individual guards to exercise the diagnostics.
+- [Git review](semantic-review.md) compares verification results, witnesses,
+  assumptions and transitive impact. `ocpkg_proof_review` covers a broken
+  helper, a repair and a regression visible only with 31-bit integers.
+- [Library ownership](library-proofs.md#handle-contracts) covers Unix file
+  and socket descriptors, HTTP/2 sessions, Curl easy and multi handles and
+  SQLite statements. `ocpkg_handle_contracts` and `ocpkg_http2_contracts`
+  check protected use, premature close and leaks on exception paths.
+
 **Original roadmap proposal:** The sections below preserve the design rationale. Today,
 [interface contracts](contracts.md) cover module interfaces and sidecar packs,
 [proofs](verification.md) check scalar/region obligations and static capabilities/resources, and
-[semantic review](semantic-review.md) compares APIs, contracts, effects, and capabilities across revisions.
+[semantic review](semantic-review.md) compares APIs, contracts, verification results, effects and capabilities across revisions.
 
 A developer changes a helper used by a parser. All public types still
 match. Can the parser now touch the filesystem? Which call introduced the

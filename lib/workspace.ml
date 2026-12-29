@@ -831,10 +831,39 @@ let load_workspace_contracts tools ~vendor ~rewriters packs =
   in
   List.fold_left step (Ok Library_contracts.empty) packs
 
+(* A root without contracts can still call a library with preconditions.
+   Avoid staging and typing the dependency graph on ordinary builds that
+   have none. This is only a fast negative filter, not a contract parser. *)
+let has_requirements ~vendor packs =
+  let mentions path = Proof_diagnostics.may_have_requirements (read_file path) in
+  let has_pack recipe =
+    if recipe.contract_pack = None then false else
+    let dir = Pkg_vendor.contract_pack_path vendor recipe in
+    Array.exists (fun name -> Filename.check_suffix name ".mlc" &&
+      mentions (Filename.concat dir name)) (Sys.readdir dir)
+  in
+  let rec scan = function
+    | [] -> Ok false
+    | pack :: rest ->
+        let* found = match pack.source with
+          | Path_pkg pkg ->
+              let+ files, _ = collect_manifest_inputs ~root:pkg.path_root pkg.path_manifest in
+              List.exists (fun (_, path) -> Filename.check_suffix path ".mli" && mentions path) files
+          | Vendored recipe ->
+              let root = Pkg_vendor.path_for vendor recipe in
+              Ok (has_pack recipe || List.exists (fun item ->
+                Filename.check_suffix (Comp_input.name item) ".mli" &&
+                mentions (Rel_path.resolve ~root (Comp_input.source item))) recipe.files)
+        in
+        if found then Ok true else scan rest
+  in scan packs
+
 let verification_config tools (workspace : Pkg_project.t) ~rewriters packs mode =
   let imports check =
-    let+ store = load_workspace_contracts tools ~vendor:(Pkg_project.vendor_dir workspace)
-        ~rewriters packs in
+    let vendor = Pkg_project.vendor_dir workspace in
+    let* needed = if Proof_check.needs_imports check then Ok true else has_requirements ~vendor packs in
+    if not needed then Ok () else
+    let+ store = load_workspace_contracts tools ~vendor ~rewriters packs in
     Library_contracts.import store check
   in
   let solver () = Proof_solver.create ~root:workspace.root ~timeout_ms:Proof_solver.default_timeout_ms ~export:None in

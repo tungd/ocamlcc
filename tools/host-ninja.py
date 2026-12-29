@@ -21,7 +21,7 @@ TEST_ARGS = {
     "mutrec_closure_tail_test": ["$builddir/qbe/qbe"],
     "phi_split_test": ["$builddir/qbe/qbe"],
     "externals_test": ["$builddir/runtime.i", *map(str, sorted(Path("vendor/ocaml-stdlib/src").glob("*.ml"))),
-                       "packages/ports/arc-unix/unix.ml"],
+                       "packages/ports/arc-unix/unix.ml", "packages/ports/nghttp2/nghttp2.ml"],
     "ocpkg_format_test": ["packages/snapshots/default.snap"],
     "library_contracts_test": ["$builddir/bin/occ", "$builddir/qbe/qbe", "$builddir/stdlib/libocamlstdlib.a.opt"],
 }

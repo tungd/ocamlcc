@@ -20,7 +20,7 @@ an HTTP server. The regular `test_proofs` target keeps that fetch optional.
 
 | Target | Input | What Z3 checks |
 | --- | --- | --- |
-| `ocpkg_stdlib_proofs` | Typed [CamlinternalSlice](../stdlib/camlinternalSlice.ml) and its [interface](../stdlib/camlinternalSlice.mli) | Exact slice bounds, the smaller of the request and available data, and doubling capacity up to a limit. |
+| `ocpkg_stdlib_proofs` | Typed [CamlinternalSlice](../stdlib/camlinternalSlice.ml) and its [interface](../stdlib/camlinternalSlice.mli) | Exact slice bounds, nonempty HTTP/2 chunks, the smaller of the request and available data, and doubling capacity up to a limit. |
 | `ocpkg_package_proofs` | Typed [Pkg_bounds](../lib/pkg_bounds.ml) and its [interface](../lib/pkg_bounds.mli) | Worker and archive cursors, tar alignment, octal accumulation and PAX record ends. |
 | `test_runtime_words` | Selected C functions and allocation guards from the native and embedded runtimes and `arc-unix` | Integer tags, slice bounds, allocation sizes, shadow stack growth, tracing decisions, Unix byte counts, file offsets, error codes and embedded arithmetic. |
 | `test_transport_words` | [HTTP/2](../packages/ports/nghttp2/h2_bounds.h) and [HTTP/3](../packages/ports/webs-http3/h3_bounds.h) callback helpers | Header budgets, DATA ranges, write tails, timers and WebTransport heartbeat decoding. |
@@ -37,7 +37,9 @@ It also tries three changes in the temporary copy. Adding the offset to
 the length before checking the range can wrap. Selecting the larger copy
 length can exceed a buffer. Doubling a capacity before comparing it to the
 limit can wrap. Each change must yield a counterexample on each target.
-The `stage_stdlib_proofs` target repeats the test using the self-hosted
+The HTTP/2 write path uses `valid_nonempty`, which calls `valid`. Breaking
+the latter also blocks the caller proof on both targets. The
+`stage_stdlib_proofs` target repeats the test using the self-hosted
 Stage 2 package tool.
 
 Bulk operations, buffered channels, Marshal, domain-local storage,
@@ -53,9 +55,18 @@ in range. An incomplete frame leaves the buffer untouched. A successful
 write must also advance its offset. Mutations exercise a wrapping length,
 an extra padding block, an octal digit omitted from the overflow check and
 a rejected record ending exactly at the buffer boundary. The self-hosted
-target is `stage_package_proofs`. These checks cover the integer operations.
-The system calls, Marshal payloads and archive metadata parser have separate
-integration tests.
+target is `stage_package_proofs`.
+
+[The caller test](../tests/ocpkg/package_callers.py) checks the actual
+worker and archive sources at both widths. Eight preconditions cover
+partial writes, incoming frames, the archive byte count, alignment, octal
+digits and PAX record ends. In the worker, a byte-string length or a guard
+on the number of bytes available supplies the bound. The archive reader
+checks the digit range, accumulated value and header indices before the
+corresponding arithmetic. Weakening a guard in a temporary copy removes
+the proof even with a warm cache. Run `ocpkg_package_callers` or
+`stage_package_callers` through Ninja. System calls, Marshal payloads and
+archive parsing have separate integration tests.
 
 ### Integer operations in C
 
@@ -210,7 +221,9 @@ connection. It sends a request exactly at the body limit and another one
 byte over, then checks WebTransport heartbeat echoes using each of the
 four prefix widths. This optional test talks only to the loopback listener.
 
-The focused target also runs `ocpkg_library_contracts` and
+### Handle contracts
+
+`test_library_proofs` also runs `ocpkg_library_contracts` and
 `test_host_resource_analysis_test`. These use static analysis independently
 of Z3. The former checks [unix.mli](../packages/ports/arc-unix/unix.mli)
 against the implementation as a root package and exercises importing callers,
@@ -220,4 +233,27 @@ nonnegative branch. A different variable, an unchecked result or a test that
 rejects zero cannot establish the same ownership guarantee. Every returning
 path of an opener must transfer ownership. Returning an integer or a borrowed
 handle on a fallback path fails that check. Choosing one of two live
-descriptors to close cannot satisfy a promise to close both.
+descriptors to close cannot satisfy a promise to close both. A final
+argument bound by `function` has the same obligations as a named parameter.
+A loop can borrow a handle on each iteration. Its back edge must keep
+the live handles available for the next iteration.
+
+The same sign rule applies to `Unix.socket`. Operations such as `bind`,
+`connect`, `listen`, file positioning and socket configuration borrow the
+descriptor. [The HTTP/2 test](../tests/ocpkg/http2_contracts.py) checks the
+non-null pointer test in `Nghttp2.create`, the wrapper's handle field and
+its release by `destroy`. Mutating the constructor, borrow or destructor
+also changes the verdict for a protected caller. The analysis trusts
+the native resource roles in [Ccalls](../lib/ccalls.ml).
+
+[The handle tests](../tests/ocpkg/handle_contracts.py) load sparse third-party
+contracts offline. A Curl easy handle and a multi handle have independent
+owners. A transfer loop can borrow a captured multi handle while preserving
+ownership on the recursive call. A partial borrow consumed by
+`Option.iter` has a bounded lifetime. Returning the same partial
+application can leak the handle. `Sqlite3.prepare` borrows a database
+and creates an owned statement. `finalize` releases the statement.
+`db_close` can report a busy database, so the pack makes no unconditional
+close claim for it. The report lists the native operations assumed for
+these packages. The checks cover these ownership rules, leaving protocol
+ordering and the behavior of the foreign libraries outside the model.

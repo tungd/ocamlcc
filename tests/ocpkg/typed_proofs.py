@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-def check_module(source, ensures, mutations):
+def check_module(source, ensures, mutations, *, blocked=None):
     source = Path(__file__).resolve().parents[2] / source
     tool = Path(sys.argv[1]).resolve()
     original = source.read_text()
@@ -47,6 +47,9 @@ def check_module(source, ensures, mutations):
             failures = prove(target, broken, mutation=True)
             examples = {o["symbol"]: o["inputs"] for o in failures
                         if o["status"] == "counterexample" and o["int_bits"] == bits}
-            assert examples.keys() == post.keys(), failures
+            blocked_calls = {o["symbol"]: o["via"][0] for o in failures
+                             if o["kind"] == "call" and o["status"] == "blocked" and o["via"]}
+            assert blocked_calls == (blocked or {}), failures
+            assert examples.keys() == post.keys() - blocked_calls.keys(), failures
             print(f"Rejected mutations: {examples}")
             yield bits, examples

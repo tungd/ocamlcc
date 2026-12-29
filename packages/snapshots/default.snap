@@ -114,7 +114,7 @@ pkg arc-threads 0.1.0
 
 pkg arc-unix 0.1.0
   local ports/arc-unix
-  tree 32e4a88d4dfa3a19bd91a731b2ddc922d2651e2d9d76865c05acbf7cc0a06c00
+  tree ecfd4a01bfff456ad1f826b22b398dc986400ddeab3b0552bb8a7ffc3ec74f96
   wrapped false
   export Unix
   file unix.ml <= unix.ml
@@ -1608,7 +1608,7 @@ pkg compiler-libs-platform 5.5.0
 
 pkg nghttp2 0.1.0
   local ports/nghttp2
-  tree bb32b4c5939cbd9249d2b063eeaadfe8f9b3e4c53b43b02e4b22e81b2e368ab2
+  tree 6ca731d67d4641bfe6c7d81469c072b57289157d79e2ed3a631d4c39f463ed45
   pkg_config libnghttp2
   wrapped false
   export Nghttp2

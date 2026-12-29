@@ -33,7 +33,17 @@ The comments identify the obligation, cache key, and mapping from SMT symbols
 to source arguments. Export also works for cached proofs. Keep a separate
 directory for each review if older versions of the same obligation matter.
 
-To investigate one file, run `z3 -in -smt2`, then load the file using
+Calls introduce a fresh result and guarded assumptions in the caller's
+script. The exported files also include the callee checks reached during
+verification. Replaying the caller alone assumes the imported guarantee.
+The compiler passes `rewriter.bv_sort_ac=false` to Z3 to keep shared
+offset and length expressions in source order. This search option stays
+outside the SMT-LIB so other consumers can read the same formula. A solver
+that explicitly rejects the option receives the query with its defaults.
+Timeouts and inconclusive responses still produce `unknown`.
+
+To investigate one file, run `z3 rewriter.bv_sort_ac=false -in -smt2`,
+then load the file using
 `(include "proofs/FILE.smt2")` with the actual filename. For a satisfiable
 condition with a 31-bit input named `v0`, the following session inspects the
 witness and tests whether a nonnegative witness also exists.

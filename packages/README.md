@@ -66,15 +66,21 @@ and caller impact. [Review a revision](../docs/semantic-review.md) with
 to generate and solve obligations. The package command `ocpkg verify` checks
 the workspace lock and vendor tree.
 
-## Proposed library contracts
+## Library contracts
 
-The [catalog plan](../docs/verification-plan.md#library-contracts) keeps
-first-party contracts beside the declarations we maintain, such as
-[arc-unix/unix.mli](ports/arc-unix/unix.mli). Only third-party sources
-use separate `.mlc` files, including locally vendored code such as
-[Eqaf](ports/eqaf/README.md). The proposal covers matching those files to
-locked recipes, offline distribution and proof status. Current snapshots
-contain no such contract packs.
+First-party contracts live in [arc-unix/unix.mli](ports/arc-unix/unix.mli)
+and [nghttp2/nghttp2.mli](ports/nghttp2/nghttp2.mli). The
+[contract index](contracts/index) pins separate third-party packs for
+[Eqaf](contracts/eqaf/0.10/eqaf.mlc), [Curl](contracts/curl/0.10.0/curl.mlc),
+[Curl.Multi](contracts/curl/0.10.0/curl.Multi.mlc) and
+[SQLite3](contracts/sqlite3/5.4.2/sqlite3.mlc) to their source recipes.
+`ocpkg tidy` records matching packs in the lock. `ocpkg vendor` places
+them in `vendor/.contracts/`. `ocpkg verify` checks their digests. During
+typed inspection the declarations must match the compiled package
+interface, including nested modules. Native assumptions appear in
+[verification reports](../docs/verification.md#read-the-report).
+Run `python3 tools/contract-coverage.py` from the repository root to
+count annotated declarations. Proof status is reported separately.
 
 ## Editor setup
 

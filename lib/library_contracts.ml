@@ -27,6 +27,9 @@ type entry = {
   origin : origin;
   needs_evidence : evidence option;
   value_evidence : evidence option;
+  cmi : string;
+  value_proof : Proof_check.imported option;
+  resource_proof : Resource_analysis.result option;
   body_caps : Capability_analysis.summary option;
   assumptions : string list;
 }
@@ -145,7 +148,7 @@ let load_inline_only ~package ~wrapping ~exports ~cmi_dir ~mli_files =
                 | None -> []
               in
               Ok {
-                symbol; aliases; package; spec;
+                symbol; aliases; package; spec; cmi=cmi_path; value_proof=None; resource_proof=None;
                 origin = Inline { package; file = mli_path; line = loc_line spec.loc };
                 needs_evidence = Option.map (fun _ -> Declared) spec.needs;
                 value_evidence =
@@ -163,23 +166,35 @@ let validate_sidecar_file ~stdlib_dir ~include_dirs ~hidden_include_dirs ~wrappi
     ~package ~version ~pack_digest ~cmi_dir mlc_path =
   let source = read_file mlc_path in
   let* specs = Contracts.parse ~filename:mlc_path source in
-  let unit_mod = module_name_of_file mlc_path in
-  let loc1 = Location.{ loc_start = { Lexing.dummy_pos with pos_fname = mlc_path; pos_lnum = 1 };
-                       loc_end = { Lexing.dummy_pos with pos_fname = mlc_path; pos_lnum = 1 };
-                       loc_ghost = false } in
-  let* public_prefix, cmi_path, internal_unit, alias_prefix =
+  (* A sparse pack can describe a public submodule in its own file,
+     e.g. curl.Multi.mlc. Only the compilation unit has a CMI. *)
+  let parts = String.split_on_char '.' (module_name_of_file mlc_path) in
+  let unit_mod, nested = List.hd parts, List.tl parts in
+  let* public_prefix, cmi_path, _, alias_prefix =
     cmi_for_unit ~wrapping ~exports ~cmi_dir unit_mod
     |> Result.map_error (fun msg -> Printf.sprintf "%s:1:1: library contract: %s" mlc_path msg)
   in
+  let qualify prefix = String.concat "." (prefix :: nested) in
+  let public_prefix = qualify public_prefix and alias_prefix = Option.map qualify alias_prefix in
   let cmi = Cmi_format.read_cmi cmi_path in
+  let* signature = Result_list.fold_left (fun sg name ->
+    match List.find_map (function
+      | Types.Sig_module (id, _, {md_type=Mty_signature children; _}, _, Exported)
+        when Ident.name id = name -> Some children
+      | _ -> None) sg with
+    | Some sg -> Ok sg
+    | None -> Error (Printf.sprintf "%s:1:1: library contract: no exported signature for %s"
+        mlc_path public_prefix)) cmi.cmi_sign nested in
+  (* Type a wrapped member in its own alias environment, after the
+     export check. The consumer's load path stays unchanged. *)
   let dirs = cmi_dir :: include_dirs @ [stdlib_dir] in
-  let hidden = Filename.concat cmi_dir "private" :: hidden_include_dirs in
-  let open_modules = match wrapping with
-    | Wrapped wrap when unit_mod <> wrap -> [wrap ^ "__"]
-    | _ -> []
+  let private_dir = Filename.concat cmi_dir "private" in
+  let dirs, hidden, open_modules = match wrapping with
+    | Wrapped wrap when unit_mod <> wrap ->
+        private_dir :: dirs, hidden_include_dirs, [wrap ^ "__"]
+    | _ -> dirs, private_dir :: hidden_include_dirs, []
   in
   let no_alias_deps = open_modules <> [] in
-  let _ = internal_unit, loc1 in
   let find_sidecar_val sg name =
     List.find_map (function
       | Types.Sig_value (id, vd, _) when Ident.name id = name -> Some vd
@@ -195,11 +210,11 @@ let validate_sidecar_file ~stdlib_dir ~include_dirs ~hidden_include_dirs ~wrappi
         in
         let typed = Typemod.type_interface opened_env parsetree in
         let find_actual_val name fallback_vd =
-          let lid = Option.get (Longident.unflatten [cmi.cmi_name; name]) in
+          let lid = Option.get (Longident.unflatten (cmi.cmi_name :: nested @ [name])) in
           try snd (Env.find_value_by_name lid base_env) with Not_found -> fallback_vd
         in
         Result_list.map (fun (spec : Contracts.t) ->
-          match find_exported_value cmi.cmi_sign spec.name with
+          match find_exported_value signature spec.name with
           | `Missing ->
               error_at spec.loc "%s.%s does not exist in compiled interface %s"
                 public_prefix spec.name (Filename.basename cmi_path)
@@ -225,7 +240,7 @@ let validate_sidecar_file ~stdlib_dir ~include_dirs ~hidden_include_dirs ~wrappi
                       | None -> []
                     in
                     Ok {
-                      symbol; aliases; package; spec;
+                      symbol; aliases; package; spec; cmi=cmi_path; value_proof=None; resource_proof=None;
                       origin = Sidecar { package; version; pack_digest; file = mlc_path; line = loc_line spec.loc };
                       needs_evidence = Option.map (fun _ -> Declared) spec.needs;
                       value_evidence =
@@ -290,7 +305,15 @@ let capability_imports store =
         let names = e.symbol :: e.aliases in
         List.map (fun canonical -> canonical, e.symbol, summary) names) store
 
-let verify_entry_against_bodies ~wrapping ~package cap_results impl_tbl e =
+let resource_imports store add =
+  List.iter (fun e ->
+    match Resource_analysis.signature_of_contract e.spec, e.resource_proof with
+    | Some signature, Some proof ->
+        List.iter (fun canonical -> add ~canonical ~cmi:e.cmi ~proof signature)
+          (e.symbol :: e.aliases)
+    | _ -> ()) store
+
+let verify_entry_against_bodies ~package cap_results resources bodies e =
   let spec = e.spec in
   let target_mods = e.symbol :: e.aliases in
   let cap_summary = List.find_map (Capability_analysis.find cap_results) target_mods in
@@ -332,29 +355,45 @@ let verify_entry_against_bodies ~wrapping ~package cap_results impl_tbl e =
         else
           Some Proved, Some s, []
   in
-  let value_evidence =
-    if spec.requires = [] && spec.ensures = [] && spec.writes = None then e.value_evidence
-    else
-      let unit_of_sym sym = match String.index_opt sym '.' with
-        | Some i -> String.sub sym 0 i
-        | None -> sym
-      in
-      let impl_mod =
-        match wrapping, e.aliases with
-        | Wrapped _, alias :: _ -> unit_of_sym alias
-        | _ -> unit_of_sym e.symbol
-      in
-      match Hashtbl.find_opt impl_tbl impl_mod with
-      | None -> Some (Unsupported ("missing implementation unit " ^ impl_mod))
-      | Some (impl : Typedtree.implementation) ->
-          try
-            Proof_lower.check_signature spec impl.signature;
-            ignore (Proof_lower.lower 63 spec impl);
-            Some Declared
-          with Proof_ir.Unsupported (_, reason) ->
-            Some (Unsupported reason)
+  let value_proof = Hashtbl.find_opt bodies e.symbol in
+  let value_evidence = match e.value_evidence, value_proof with
+    | None, _ -> None
+    | Some _, None -> Some (Unsupported ("missing implementation for " ^ e.symbol))
+    | Some _, Some (Proof_check.External assumption) -> Some (Assumed assumption)
+    | Some _, Some (Bodies {native=Error (_, reason); _}) -> Some (Unsupported reason)
+    | Some _, Some (Bodies {native=Ok _; _}) -> Some Declared
   in
-  { e with needs_evidence; value_evidence; body_caps; assumptions = extra_assumptions }
+  let resource_proof = Option.map (fun _ ->
+    match List.find_map (Resource_analysis.find resources) target_mods with
+    | Some r -> r
+    | None -> Resource_analysis.{ status="unsupported"; paths=[]; assumptions=[];
+        reason="missing resource implementation for " ^ e.symbol })
+      (Resource_analysis.signature_of_contract spec) in
+  let value_assumptions = match value_evidence with Some (Assumed reason) -> [reason] | _ -> [] in
+  let resource_assumptions = match resource_proof with Some r -> r.assumptions | None -> [] in
+  let assumptions = List.sort_uniq String.compare
+      (extra_assumptions @ value_assumptions @ resource_assumptions) in
+  { e with needs_evidence; value_evidence; value_proof; resource_proof; body_caps; assumptions }
+
+(* Only a declared native primitive has an explicit external boundary.
+   A failed proof, a missing body, or unsupported OCaml is not an axiom. *)
+let imported_values ~resolve (impl : Typedtree.implementation) e =
+  let lower bits = Proof_lower.checked ~resolve bits e.spec impl in
+  let external_name =
+    try
+      Proof_lower.check_signature e.spec impl.signature;
+      List.find_map (function
+        | Types.Sig_value (id, {val_kind=Val_prim p; _}, Exported)
+            when Ident.name id = e.spec.name && not (String.starts_with ~prefix:"%" p.prim_name) ->
+            Some p.prim_name
+        | _ -> None) impl.structure.str_type
+    with Proof_ir.Unsupported _ -> None
+  in
+  match external_name with
+  | Some name ->
+      Proof_check.External (Printf.sprintf "%s %s (%s -> native %s)"
+        e.package e.symbol (origin_string e.origin) name)
+  | None -> Proof_check.Bodies {native=lower 63; embedded=lower 31}
 
 let load_package ~tools ~scope ~wrapping ~exports ?rewriter ?(imports = empty)
     ~package ~version ?pack_digest ?pack_dir ~cmi_dir ~sources () =
@@ -373,9 +412,32 @@ let load_package ~tools ~scope ~wrapping ~exports ?rewriter ?(imports = empty)
     let cap = Capability_analysis.create () in
     List.iter (fun (canonical, display, summary) ->
       Capability_analysis.add_import cap ~canonical ~display summary) (capability_imports imports);
-    let impl_tbl = Hashtbl.create 16 in
+    let resources = Resource_analysis.create () in
+    resource_imports imports (Resource_analysis.add_import resources);
+    let declarations = List.filter_map (fun e ->
+      Option.map (fun s -> e, s) (Resource_analysis.signature_of_contract e.spec)) combined in
+    List.iter (fun (e, signature) ->
+      List.iter (fun canonical -> Resource_analysis.add_signature resources ~canonical signature)
+        (e.symbol :: e.aliases)) declarations;
+    let bodies = Hashtbl.create 8 in
+    let lookup name =
+      match find combined name with
+      | Some e -> Some (e.symbol, e.spec)
+      | None ->
+          match find imports name with
+          | Some e when Frontend.matches_cmi ~symbol:name e.cmi -> Some (e.symbol, e.spec)
+          | _ -> None
+    in
     let implementation ~modname (impl : Typedtree.implementation) =
-      Hashtbl.replace impl_tbl modname impl;
+      (* Keep the two target encodings, not entire dependency typed trees
+         or a verdict computed at the host width. *)
+      if declarations <> [] then
+        Resource_analysis.add_implementation resources ~modname impl.structure impl.signature;
+      let resolve = Proof_lower.resolver ~modname ~lookup impl in
+      List.iter (fun e ->
+        let local = modname ^ "." ^ e.spec.name in
+        if e.value_evidence <> None && (e.symbol = local || List.mem local e.aliases) then
+          Hashtbl.replace bodies e.symbol (imported_values ~resolve impl e)) combined;
       Capability_analysis.add_implementation cap ~modname impl.structure impl.signature
     in
     let+ () =
@@ -384,7 +446,8 @@ let load_package ~tools ~scope ~wrapping ~exports ?rewriter ?(imports = empty)
           ~rewrite:Fun.id ~interface:(fun ~modname:_ _ -> ()) ~implementation ())
     in
     let cap_results = Capability_analysis.solve ~fingerprints:false cap in
-    List.map (verify_entry_against_bodies ~wrapping ~package cap_results impl_tbl) combined
+    let resources = Resource_analysis.solve resources in
+    List.map (verify_entry_against_bodies ~package cap_results resources bodies) combined
 
 let entry_json e =
   let open Tool_json in
@@ -395,6 +458,8 @@ let entry_json e =
     "contract", string (Contracts.canonical e.spec);
     "needs_evidence", Option.fold ~none:"null" ~some:(fun ev -> string (evidence_string ev)) e.needs_evidence;
     "value_evidence", Option.fold ~none:"null" ~some:(fun ev -> string (evidence_string ev)) e.value_evidence;
+    "resource_evidence", Option.fold ~none:"null"
+      ~some:(fun r -> string r.Resource_analysis.status) e.resource_proof;
     "capabilities", Option.fold ~none:"null" ~some:Capability_analysis.summary_json e.body_caps;
     "assumptions", list string e.assumptions;
   ]
@@ -403,8 +468,14 @@ let import store check =
   List.iter (fun (canonical, display, summary) ->
     Proof_check.import_capability check ~canonical ~display summary)
     (capability_imports store);
+  resource_imports store (Proof_check.import_resource check);
   List.iter (fun (e : entry) ->
-    Option.iter (fun signature ->
-      List.iter (fun canonical -> Proof_check.import_resource check ~canonical signature)
-        (e.symbol :: e.aliases)) (Resource_analysis.signature_of_contract e.spec))
+    if e.value_evidence <> None then begin
+      let evidence = match e.value_proof with
+        | Some proof -> proof
+        | None ->
+            let missing = Error (e.spec.loc, "missing implementation for " ^ e.symbol) in
+            Proof_check.Bodies {native=missing; embedded=missing} in
+      Proof_check.import_value check ~symbol:e.symbol ~aliases:e.aliases ~cmi:e.cmi e.spec evidence
+    end)
     (entries store)

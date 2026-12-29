@@ -436,14 +436,14 @@ rule dist_bundle
   description = PACKAGE occ toolchain
   pool = console
 
-build dist: dist_bundle tools/dist.sh packages/snapshots/default.snap packages/ports vendor/qbe/LICENSE vendor/ocaml-stdlib/LICENSE | toolchain
+build dist: dist_bundle tools/dist.sh packages/snapshots/default.snap packages/ports vendor/qbe/LICENSE vendor/ocaml-stdlib/LICENSE | toolchain contract_packs
 
 rule install_toolchain
   command = sh tools/dist.sh --install "$${DESTDIR:-}$${PREFIX:-/usr/local}"
   description = INSTALL occ toolchain
   pool = console
 
-build install: install_toolchain tools/dist.sh | toolchain
+build install: install_toolchain tools/dist.sh | toolchain contract_packs
 
 rule run_ocpkg_test
   command = sh $in $builddir/bin/ocpkg
@@ -510,8 +510,14 @@ build $builddir/transport_bounds: cc_link tests/transport_bounds.c | transport_h
 build test_transport_bounds: run $builddir/transport_bounds
 build $builddir/asan/transport_bounds: cc_link_asan tests/transport_bounds.c | transport_headers
 build asan_transport_bounds: run $builddir/asan/transport_bounds
-build test_package_proofs: phony ocpkg_package_proofs test_worker_proofs test_transport_words test_transport_bounds
-build test_library_proofs: phony ocpkg_stdlib_proofs test_runtime_words test_transfer_proofs test_package_proofs ocpkg_library_contracts test_host_resource_analysis_test
+build package_callers: phony lib/pkg_bounds.ml lib/pkg_bounds.mli lib/pkg_archive.ml lib/pkg_parallel.ml packages/snapshots/default.snap
+build ocpkg_package_callers: check_workspace tests/ocpkg/package_callers.py | toolchain package_callers
+build test_package_proofs: phony ocpkg_package_proofs ocpkg_package_callers test_worker_proofs test_transport_words test_transport_bounds
+build contract_packs: phony packages/contracts/index packages/contracts/eqaf/0.10/eqaf.mlc $
+  packages/contracts/curl/0.10.0/curl.mlc packages/contracts/curl/0.10.0/curl.Multi.mlc $
+  packages/contracts/sqlite3/5.4.2/sqlite3.mlc
+build http2_port: phony packages/ports/nghttp2/nghttp2.ml packages/ports/nghttp2/nghttp2.mli
+build test_library_proofs: phony ocpkg_stdlib_proofs test_runtime_words test_transfer_proofs test_package_proofs ocpkg_library_contracts ocpkg_handle_contracts ocpkg_http2_contracts test_host_resource_analysis_test
 
 # Optional upstream source check. The ordinary Z3 suite stays offline.
 lsquic_dir = $builddir/webs-http3/lsquic/src/liblsquic
@@ -530,12 +536,20 @@ rule check_bootstrap_workspace
   command = $test_path python3 $in $builddir/bootstrap/stage2/ocpkg
   description = CHECK Stage 2 $in
 
-build test_language_bootstrap: phony stage_check stage_queries stage_review stage_prove stage_stdlib_proofs stage_package_proofs stage_contracts stage_verification
+build test_language_bootstrap: phony stage_check stage_queries stage_review stage_prove stage_composition stage_proof_review stage_imported_values stage_sidecar_values stage_call_sites stage_handle_contracts stage_http2_contracts stage_stdlib_proofs stage_package_proofs stage_package_callers stage_contracts stage_verification
 build stage_check: check_bootstrap_workspace tests/ocpkg/check.py | bootstrap_ocpkg
 build stage_queries: check_bootstrap_workspace tests/ocpkg/queries.py | bootstrap_ocpkg
 build stage_review: check_bootstrap_workspace tests/ocpkg/review.py | bootstrap_ocpkg
 build stage_prove: check_bootstrap_workspace tests/ocpkg/prove.py | bootstrap_ocpkg
+build stage_proof_review: check_bootstrap_workspace tests/ocpkg/proof_review.py | bootstrap_ocpkg
+build stage_composition: check_bootstrap_workspace tests/ocpkg/composition.py | bootstrap_ocpkg lib/pkg_bounds.ml lib/pkg_bounds.mli
+build stage_sidecar_values: check_bootstrap_workspace tests/ocpkg/sidecar_values.py | bootstrap_ocpkg tools/package_source.py
+build stage_imported_values: check_bootstrap_workspace tests/ocpkg/imported_values.py | bootstrap_ocpkg
+build stage_handle_contracts: check_bootstrap_workspace tests/ocpkg/handle_contracts.py | bootstrap_ocpkg packages/snapshots/default.snap contract_packs
+build stage_http2_contracts: check_bootstrap_workspace tests/ocpkg/http2_contracts.py | bootstrap_ocpkg http2_port
+build stage_call_sites: check_bootstrap_workspace tests/ocpkg/call_sites.py | bootstrap_ocpkg
 build stage_stdlib_proofs: check_bootstrap_workspace tests/ocpkg/stdlib_proofs.py | bootstrap_ocpkg tests/ocpkg/typed_proofs.py stdlib/camlinternalSlice.ml stdlib/camlinternalSlice.mli
+build stage_package_callers: check_bootstrap_workspace tests/ocpkg/package_callers.py | bootstrap_ocpkg package_callers
 build stage_package_proofs: check_bootstrap_workspace tests/ocpkg/pkg_proofs.py | bootstrap_ocpkg tests/ocpkg/typed_proofs.py lib/pkg_bounds.ml lib/pkg_bounds.mli
 build stage_verification: check_bootstrap_workspace tests/ocpkg/verification.py | bootstrap_ocpkg
 build stage_contracts: run_script tests/ocpkg/contracts.sh | bootstrap_ocpkg
@@ -543,17 +557,24 @@ build stage_contracts: run_script tests/ocpkg/contracts.sh | bootstrap_ocpkg
   label = Stage 2 executable contracts
 
 build test_lean: phony test_bounds_lean ocpkg_proof_lean
-build test_proofs: phony ocpkg_prove ocpkg_verification test_host_proof_solver_test test_host_sccp_validation_test test_host_bounds_test test_ownership_proofs test_bounds_proofs test_library_proofs
+build test_proofs: phony ocpkg_prove ocpkg_composition ocpkg_proof_review ocpkg_imported_values ocpkg_sidecar_values ocpkg_call_sites ocpkg_verification test_host_proof_solver_test test_host_sccp_validation_test test_host_bounds_test test_ownership_proofs test_bounds_proofs test_library_proofs
 build ocpkg_prove: check_workspace tests/ocpkg/prove.py | toolchain
+build ocpkg_proof_review: check_workspace tests/ocpkg/proof_review.py | toolchain
+build ocpkg_composition: check_workspace tests/ocpkg/composition.py | toolchain lib/pkg_bounds.ml lib/pkg_bounds.mli
+build ocpkg_sidecar_values: check_workspace tests/ocpkg/sidecar_values.py | toolchain tools/package_source.py
+build ocpkg_imported_values: check_workspace tests/ocpkg/imported_values.py | toolchain
+build ocpkg_handle_contracts: check_workspace tests/ocpkg/handle_contracts.py | toolchain packages/snapshots/default.snap contract_packs
+build ocpkg_http2_contracts: check_workspace tests/ocpkg/http2_contracts.py | toolchain http2_port
+build ocpkg_call_sites: check_workspace tests/ocpkg/call_sites.py | toolchain
 build ocpkg_verification: check_workspace tests/ocpkg/verification.py | toolchain
 build ocpkg_capabilities: check_workspace tests/ocpkg/capabilities.py | toolchain
-build ocpkg_library_contracts: check_workspace tests/ocpkg/library_contracts.py | toolchain $arc_unix/unix.ml $arc_unix/unix.mli packages/snapshots/default.snap packages/contracts/index packages/contracts/eqaf/0.10/eqaf.mlc
-build ocpkg_contract_coverage: check_rules tests/ocpkg/contract_coverage.py | tools/contract-coverage.py packages/snapshots/default.snap packages/contracts/index packages/contracts/eqaf/0.10/eqaf.mlc
+build ocpkg_library_contracts: check_workspace tests/ocpkg/library_contracts.py | toolchain $arc_unix/unix.ml $arc_unix/unix.mli packages/snapshots/default.snap contract_packs
+build ocpkg_contract_coverage: check_rules tests/ocpkg/contract_coverage.py | tools/contract-coverage.py packages/snapshots/default.snap contract_packs
 build ocpkg_memory_profile: check_rules tests/ocpkg/memory_profile.py | toolchain tools/memory-profile.py
 build ocpkg_resources: check_workspace tests/ocpkg/resources.py | toolchain
 build ocpkg_summary_cache: check_workspace tests/ocpkg/summary_cache.py | toolchain
 build ocpkg_review: check_workspace tests/ocpkg/review.py | toolchain
-build ocpkg_test: phony ocpkg_verification ocpkg_review ocpkg_capabilities ocpkg_library_contracts ocpkg_contract_coverage ocpkg_memory_profile ocpkg_resources ocpkg_summary_cache ocpkg_contracts ocpkg_check ocpkg_queries ocpkg_ppx ocpkg_ppx_jsont ocpkg_merlin ocpkg_pkg_config ocpkg_network_packages ocpkg_native_cli ocpkg_workspace_incremental ocpkg_wrapped_packages ocpkg_publish ocpkg_native_library ocpkg_arc_unix ocpkg_arc_lwt_unix ocpkg_threads ocpkg_parallel_progress ocpkg_debug_release ocpkg_domainslib ocpkg_saturn_ws_deque ocpkg_tree_sitter ocpkg_sqlite3_callbacks ocpkg_path_packages ocpkg_worktree_reuse
+build ocpkg_test: phony ocpkg_verification ocpkg_review ocpkg_capabilities ocpkg_library_contracts ocpkg_handle_contracts ocpkg_http2_contracts ocpkg_contract_coverage ocpkg_memory_profile ocpkg_resources ocpkg_summary_cache ocpkg_contracts ocpkg_check ocpkg_queries ocpkg_ppx ocpkg_ppx_jsont ocpkg_merlin ocpkg_pkg_config ocpkg_network_packages ocpkg_native_cli ocpkg_workspace_incremental ocpkg_wrapped_packages ocpkg_publish ocpkg_native_library ocpkg_arc_unix ocpkg_arc_lwt_unix ocpkg_threads ocpkg_parallel_progress ocpkg_debug_release ocpkg_domainslib ocpkg_saturn_ws_deque ocpkg_tree_sitter ocpkg_sqlite3_callbacks ocpkg_path_packages ocpkg_worktree_reuse
 
 rule run_ocpkg_package_smoke
   command = sh tests/ocpkg/package_smoke.sh $builddir/bin/ocpkg $package $extra_packages

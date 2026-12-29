@@ -34,7 +34,7 @@ type abi = {
 
 type lowering = Call of abi | Alias of string | Described
 type access = Pure | Clock | Filesystem | Network
-type handle = Opens | Borrows | Closes
+type handle = Opens | Borrows | Closes | Checked_fd of int | Checked_pointer of int
 
 type entry = {
   lowering : lowering;
@@ -214,9 +214,12 @@ let table =
      "arc_unix_setsockopt_timeout"; "arc_unix_shutdown"; "arc_unix_socket";
      "arc_unix_socket_name"; "arc_unix_socketpair"]
   in
+  let h2_borrows =
+    ["arc_h2_step"; "arc_h2_submit"; "arc_h2_consume"; "arc_h2_chunk"; "arc_h2_borrow";
+     "arc_h2_finish"; "arc_h2_trailers"; "arc_h2_reset"; "arc_h2_goaway"] in
   List.iter describe
-    [unix_filesystem; unix_clock; unix_network;
-     ["arc_unix_read"; "arc_unix_write"; "arc_unix_close"]];
+    [h2_borrows; ["arc_h2_create"; "arc_h2_destroy"]; unix_filesystem; unix_clock; unix_network;
+     ["arc_unix_read"; "arc_unix_write"; "arc_unix_close"; "arc_unix_set_cloexec"; "arc_unix_set_nonblock"]];
 
   access Filesystem unix_filesystem;
   access Filesystem
@@ -236,11 +239,21 @@ let table =
      "caml_int64_of_string"; "caml_nativeint_of_string"; "caml_obj_tag"; "caml_obj_dup";
      "caml_obj_field"; "caml_obj_set_field"; "caml_classify_float"; "caml_fresh_oo_id"];
 
-  (* [arc_unix_openfile] returns a negative error or a descriptor, so
-     [Resource_analysis] tracks it through the caller's test instead. *)
-  handle Opens ["caml_ml_open_descriptor_in"; "caml_ml_open_descriptor_out"; "arc_unix_socket"];
+  (* [arc_unix_openfile] and [arc_unix_socket] return a negative error
+     or a descriptor. Track ownership through the typed sign test. *)
+  handle (Checked_fd 3) ["arc_unix_openfile"];
+  handle (Checked_fd 4) ["arc_unix_socket"];
+  handle (Checked_pointer 5) ["arc_h2_create"];
+  handle Closes ["arc_h2_destroy"];
+  handle Borrows h2_borrows;
+  handle Opens ["caml_ml_open_descriptor_in"; "caml_ml_open_descriptor_out"];
   handle Borrows
-    ["arc_unix_read"; "arc_unix_write"; "caml_ml_input_char"; "caml_ml_input"; "caml_ml_output";
+    ["arc_unix_read"; "arc_unix_write"; "arc_unix_set_cloexec"; "arc_unix_set_nonblock";
+     "arc_unix_fstat"; "arc_unix_fchmod"; "arc_unix_lseek"; "arc_unix_ftruncate"; "arc_unix_fsync";
+     "arc_unix_lockf"; "arc_unix_bind"; "arc_unix_connect"; "arc_unix_listen";
+     "arc_unix_socket_name"; "arc_unix_shutdown";
+     "arc_unix_setsockopt_bool"; "arc_unix_setsockopt_int"; "arc_unix_setsockopt_timeout";
+     "caml_ml_input_char"; "caml_ml_input"; "caml_ml_output";
      "caml_ml_output_char"; "caml_ml_flush"];
   handle Closes ["arc_unix_close"; "caml_ml_close_channel"];
   entries

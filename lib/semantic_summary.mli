@@ -10,5 +10,6 @@ type t = {
   test_count : int;
 }
 
+val format_loc : Location.t -> string
 val format_compact : t -> string
 val to_json : t -> string

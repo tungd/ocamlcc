@@ -23,8 +23,9 @@ external goaway_raw : nativeint -> int = "arc_h2_goaway"
 
 let create ?fd ?(max_headers=16384) ?(max_streams=128) ?(stream_window=262144)
     ?(connection_window=4194304) ?(max_frame=16384) role =
+  let direct = Option.is_some fd in
   let descriptor = Option.value ~default:(-1) fd in
-  if (Option.is_some fd && (descriptor < 0 || descriptor > 0x7fffffff)) ||
+  if (direct && (descriptor < 0 || descriptor > 0x7fffffff)) ||
      max_headers <= 0 || max_headers > 0x7fffffff ||
      max_streams < 0 || max_streams > 0x7fffffff ||
      connection_window < 0 || connection_window > 0x7fffffff ||
@@ -32,8 +33,7 @@ let create ?fd ?(max_headers=16384) ?(max_streams=128) ?(stream_window=262144)
   then invalid_arg "Nghttp2.create";
   let handle = create_raw (role = Client) descriptor max_headers max_frame
       (max_streams, stream_window, connection_window) in
-  if handle = 0n then failwith "Cannot initialize HTTP/2";
-  { handle; direct = Option.is_some fd }
+  if handle = 0n then failwith "Cannot initialize HTTP/2" else { handle; direct }
 
 let handle t = if t.handle = 0n then invalid_arg "Closed HTTP/2 session" else t.handle
 let destroy t =
@@ -64,7 +64,7 @@ let write t id bytes =
   if bytes = "" then invalid_arg "Nghttp2.write";
   chunk (handle t) id bytes 0 (String.length bytes)
 let write_slice t id bytes off len =
-  if len = 0 || not (CamlinternalSlice.valid off len (Bytes.length bytes)) then
+  if not (CamlinternalSlice.valid_nonempty off len (Bytes.length bytes)) then
     invalid_arg "Nghttp2.write_slice";
   chunk (handle t) id (Bytes.unsafe_to_string bytes) off len
 let unsafe_borrow t id address length =
