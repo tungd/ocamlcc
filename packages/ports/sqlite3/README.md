@@ -4,10 +4,12 @@ Vendored from sqlite3 5.4.2 (MIT/CC0): sqlite3.ml/mli with the C binding
 layer (sqlite3_stubs.c) ported to the ARC runtime.
 
 ARC adaptations in the stub:
-- db/stmt/backup handles are ARC_CUSTOM_FOREIGN boxed pointers; the
-  upstream custom_operations GC finalizers are dropped — closing goes
-  through the explicit close/finalize API (unclosed handles live until
-  process exit).
+- Database and statement wrappers use unscanned ARC blocks. Each statement
+  owns its SQL and keeps its database wrapper alive so `prepare_tail` and
+  `recompile` still work after `finalize`. Explicitly finalize statements
+  and close databases to release the SQLite resources.
+- Column getters copy borrowed SQLite buffers and transfer the resulting
+  value to the caller once. The copy survives stepping or finalizing.
 - OCaml closures held long-term (user SQL functions, collations,
   aggregate accumulators) are retained manually with arc_retain_val
   instead of global roots.

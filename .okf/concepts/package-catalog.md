@@ -260,6 +260,13 @@ both callback forms against the system SQLite library.
 It also covers failed and empty SQL preparation, preparation of remaining
 SQL, and normal execution after a preparation error.
 
+Column getters copy SQLite buffers and transfer one owned result to the
+caller. The statement owns an unscanned wrapper with its SQL and retains
+the database wrapper. Finalizing a cursor releases its SQLite resources.
+The same handle still supports preparing the tail and recompiling until
+the database closes. The regression reads rows repeatedly and checks the
+live ARC block count after the statements and connections have closed.
+
 # WebAuthn dependency overlay
 
 The default catalog provides Mirage Crypto 2.4.1, including EC and the Unix
