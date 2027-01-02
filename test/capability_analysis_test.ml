@@ -362,4 +362,32 @@ let () =
   let fp_pure = fp_of "apply ignore" in
   let fp_fs = fp_of "ignore (apply Sys.getcwd)" in
   if fp_pure = fp_fs then
-    failwith "capability fingerprint collided for pure vs filesystem external callback"
+    failwith "capability fingerprint collided for pure vs filesystem external callback";
+
+  (* 9. Pure String.contains, higher-order List.fold_left, and direct external primitives. *)
+  let res = run_multi [ "StdlibHo", {|
+      external rewinddir : int -> unit = "arc_unix_rewinddir"
+      let has_nul s = String.contains s '\000'
+      let sum xs = List.fold_left (fun acc x -> acc + x) 0 xs
+      let any_exists ps = List.fold_left (fun acc p -> acc || Sys.file_exists p) false ps
+      let opaque_fold f xs = List.fold_left f 0 xs
+      let calls_ext h = rewinddir h
+    |} ] in
+  (match Capability_analysis.find res "StdlibHo.has_nul" with
+   | Some { capabilities = []; unknowns = []; _ } -> ()
+   | _ -> failwith "expected String.contains to be pure and closed");
+  (match Capability_analysis.find res "StdlibHo.sum" with
+   | Some { capabilities = []; unknowns = []; _ } -> ()
+   | _ -> failwith "expected pure List.fold_left to be closed");
+  (match Capability_analysis.find res "StdlibHo.any_exists" with
+   | Some { capabilities = [Contracts.Filesystem, _]; unknowns = []; _ } -> ()
+   | _ -> failwith "expected filesystem List.fold_left to report filesystem");
+  (match Capability_analysis.find res "StdlibHo.opaque_fold" with
+   | Some s when s.unknowns <> [] -> ()
+   | _ -> failwith "expected opaque List.fold_left to remain incomplete");
+  (match Capability_analysis.find res "StdlibHo.rewinddir" with
+   | Some { capabilities = [Contracts.Filesystem, _]; unknowns = []; _ } -> ()
+   | _ -> failwith "expected direct external primitive rewinddir to report filesystem");
+  (match Capability_analysis.find res "StdlibHo.calls_ext" with
+   | Some { capabilities = [Contracts.Filesystem, _]; unknowns = []; _ } -> ()
+   | _ -> failwith "expected caller of rewinddir to report filesystem")

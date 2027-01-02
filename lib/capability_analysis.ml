@@ -103,6 +103,7 @@ module Seed = struct
   type outcome =
     | Cap of Contracts.capability
     | Pure
+    | Higher_order of (int * int) list
     | Unknown of string
 
   let table_of pairs =
@@ -179,6 +180,10 @@ module Seed = struct
         "Stdlib__String.trim"; "Stdlib__String.equal";
         "Stdlib__String.compare"; "Stdlib__String.split_on_char";
         "Stdlib__String.index_opt"; "Stdlib__String.rindex_opt";
+        "Stdlib__String.contains"; "Stdlib__String.contains_from";
+        "Stdlib__String.rcontains_from"; "Stdlib__String.index";
+        "Stdlib__String.rindex";
+        "Stdlib__Float.is_finite"; "Stdlib__Float.min"; "Stdlib__Float.max";
         "Stdlib__List.length"; "Stdlib__List.hd"; "Stdlib__List.tl";
         "Stdlib__List.nth"; "Stdlib__List.nth_opt"; "Stdlib__List.rev";
         "Stdlib__List.append"; "Stdlib__List.rev_append";
@@ -192,7 +197,18 @@ module Seed = struct
         "Stdlib__Fun.id"; "Stdlib__Fun.const" ]
       |> List.map (fun s -> s, Pure)
     in
-    table_of (fs @ clock @ pure)
+    let higher_order =
+      ([ "Stdlib__List.fold_left"; "Stdlib__List.fold_right"; "Stdlib__Array.fold_left" ]
+       |> List.map (fun s -> s, Higher_order [(0, 2)]))
+      @
+      ([ "Stdlib__List.map"; "Stdlib__List.iter"; "Stdlib__List.filter";
+         "Stdlib__List.exists"; "Stdlib__List.for_all"; "Stdlib__List.find_opt";
+         "Stdlib__Option.iter"; "Stdlib__Option.map";
+         "Stdlib__Array.iter"; "Stdlib__Array.map";
+         "Stdlib__Array.exists"; "Stdlib__Array.for_all" ]
+       |> List.map (fun s -> s, Higher_order [(0, 1)]))
+    in
+    table_of (fs @ clock @ pure @ higher_order)
 
   let classify_external canonical display =
     match Hashtbl.find_opt ext_table canonical with
@@ -485,6 +501,7 @@ let analyze_structure t ~modname structure =
                 (match Seed.classify_primitive prim with
                  | Cap cap -> add_cap current cap [display]
                  | Pure -> ()
+                 | Higher_order _ -> add_unknown current ("unmodeled primitive " ^ prim) [display]
                  | Unknown reason -> add_unknown current reason [display]);
                 Non_fun
           in
@@ -684,6 +701,13 @@ let analyze_structure t ~modname structure =
         in
         let items = Hashtbl.fold (fun k v acc -> (k, v) :: acc) members [] in
         env', (if items = [] then None else Some items)
+    | Tstr_primitive { val_id; val_name; val_val = { val_kind = Val_prim p; val_type; _ }; _ } ->
+        let canonical = prefix ^ "." ^ val_name.txt in
+        let arity = declared_arity val_type in
+        let node = new_node t ~canonical ~display:canonical ~public:true ~arity in
+        node.alias <- Some (Prim_ref { display = canonical; prim = p.prim_name; remaining = max 1 arity; captured = [] });
+        register_ident val_id node;
+        env, Some [val_name.txt, Node_ref { id = node.id; remaining = arity; captured = [] }]
     | Tstr_primitive _ | Tstr_type _ | Tstr_typext _ | Tstr_exception _
     | Tstr_modtype _ | Tstr_open _ | Tstr_class _ | Tstr_class_type _
     | Tstr_attribute _ -> env, None
@@ -807,6 +831,7 @@ let solve ?(fingerprints = true) t =
         (match Seed.classify_primitive prim with
          | Cap cap -> record_cap id cap [display]
          | Pure -> ()
+         | Higher_order _ -> record_unknown id ("unmodeled primitive " ^ prim) [display]
          | Unknown reason -> record_unknown id reason [display])
     | Sym_ref { canonical; display; _ } ->
         (match Hashtbl.find_opt t.by_symbol canonical with
@@ -818,6 +843,7 @@ let solve ?(fingerprints = true) t =
                  match Seed.classify_external canonical display with
                  | Cap cap -> record_cap id cap [display]
                  | Pure -> ()
+                 | Higher_order _ -> record_unknown id ("unmodeled external " ^ display) [display]
                  | Unknown reason -> record_unknown id reason [display])
     | Param { id = pid; name } -> record_unknown id (callback_reason pid name) [name]
     | Unknown_callable desc -> record_unknown id ("unresolved alias (" ^ desc ^ ")") []
@@ -841,6 +867,11 @@ let solve ?(fingerprints = true) t =
       | `Ext (Cap cap, display) ->
           record_cap id cap [display]
       | `Ext (Pure, _) -> ()
+      | `Ext (Higher_order cbs, display) ->
+          (match edge with
+           | Sym_edge { args = Some actuals; _ }
+             when List.for_all (fun (idx, _) -> idx < List.length actuals) cbs -> ()
+           | _ -> record_unknown id ("unmodeled external " ^ display) [display])
       | `Ext (Unknown reason, display) ->
           record_unknown id reason [display]) node.edges
   done;
@@ -880,6 +911,20 @@ let solve ?(fingerprints = true) t =
       let node = Hashtbl.find t.nodes id in
       List.iter (fun edge ->
         match resolve_edge node edge with
+        | `Ext (Higher_order cbs, _) ->
+            (match edge with
+             | Sym_edge { args = Some actuals; _ } ->
+                 List.iter (fun (idx, n) ->
+                   if idx < List.length actuals then
+                     let rec collect_param = function
+                       | Param { id = Some pid; name } ->
+                           if add_invoked id pid name n then inv_dirty := true;
+                           record_unknown id (callback_reason (Some pid) name) [name]
+                       | Multi xs -> List.iter collect_param xs
+                       | _ -> ()
+                     in
+                     collect_param (List.nth actuals idx)) cbs
+             | _ -> ())
         | `Ext _ | `Imported _ -> ()
         | `Node (callee_id, callee_display, args_opt) ->
             let callee = Hashtbl.find t.nodes callee_id in
@@ -929,6 +974,7 @@ let solve ?(fingerprints = true) t =
                  match Seed.classify_external canonical display with
                  | Cap cap -> record_cap id cap [display]
                  | Pure -> ()
+                 | Higher_order _ -> record_unknown id ("unmodeled external " ^ display) [display]
                  | Unknown reason -> record_unknown id reason [display])
     | Prim_ref { display; prim; remaining; _ } ->
         if n > remaining then record_unknown id "unresolved over-applied return" [display];
@@ -937,6 +983,7 @@ let solve ?(fingerprints = true) t =
         (match Seed.classify_primitive prim with
          | Cap cap -> record_cap id cap [display]
          | Pure -> ()
+         | Higher_order _ -> record_unknown id ("unmodeled primitive " ^ prim) [display]
          | Unknown reason -> record_unknown id reason [display])
     | Param { id = pid; name } ->
         record_unknown id (callback_reason pid name) [name]
@@ -961,6 +1008,14 @@ let solve ?(fingerprints = true) t =
         | _ -> ()) node.edges;
       List.filter_map (fun edge ->
         match resolve_edge node edge with
+        | `Ext (Higher_order cbs, _) ->
+            (match edge with
+             | Sym_edge { args = Some actuals; _ }
+               when List.for_all (fun (idx, _) -> idx < List.length actuals) cbs ->
+                 List.iter (fun (idx, call_arity) ->
+                   call_value id call_arity (List.nth actuals idx)) cbs
+             | _ -> ());
+            None
         | `Ext _ | `Imported _ -> None
         | `Node (callee_id, _, args_opt) ->
             let callee = Hashtbl.find t.nodes callee_id in
@@ -1107,6 +1162,7 @@ let solve ?(fingerprints = true) t =
             let tag = match outcome with
               | Cap c -> "cap:" ^ Contracts.capability_name c
               | Pure -> "pure"
+              | Higher_order _ -> "higher_order"
               | Unknown r -> "unk:" ^ r
             in
             Printf.bprintf buf "E:%s=%s\n" display tag) (n.edges @ alias_edges n);

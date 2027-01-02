@@ -49,10 +49,19 @@ def check(tool, tmp_path):
         "Unix.lseek", "Unix.ftruncate", "Unix.fsync", "Unix.lockf", "Unix.socket",
         "Unix.bind", "Unix.connect", "Unix.listen", "Unix.getsockname", "Unix.getpeername", "Unix.shutdown",
         "Unix.setsockopt", "Unix.setsockopt_int", "Unix.setsockopt_float",
+        "Unix.isatty", "Unix.tcgetattr", "Unix.tcsetattr", "Unix.tcflush",
     }, checked
     assert any(o["symbol"] == "Unix.gettimeofday" and o["kind"] == "needs"
                for o in checked), checked
-    print("arc-unix: descriptor and clock contracts proved")
+    needs_syms = {o["symbol"] for o in checked if o["kind"] == "needs"}
+    assert {"Unix.gettimeofday", "Unix.time", "Unix.localtime", "Unix.mktime",
+            "Unix.gethostname", "Unix.socketpair", "Unix.accept",
+            "Unix.stat", "Unix.lstat", "Unix.utimes", "Unix.chmod", "Unix.mkdir",
+            "Unix.rmdir", "Unix.unlink", "Unix.rename", "Unix.access", "Unix.realpath",
+            "Unix.symlink", "Unix.readlink", "Unix.link", "Unix.truncate",
+            "Unix.chdir", "Unix.getcwd", "Unix.opendir", "Unix.readdir",
+            "Unix.rewinddir", "Unix.closedir"} <= needs_syms, needs_syms
+    print("arc-unix: descriptor, filesystem, network and clock contracts proved")
 
     # 1a. First-party inline contract in arc-unix (`Unix.gettimeofday` -> `needs {clock}`):
     ws_arc = tmp_path / "ws_arc"

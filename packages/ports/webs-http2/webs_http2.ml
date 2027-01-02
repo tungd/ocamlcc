@@ -24,14 +24,17 @@ module Stream = struct
     writable : Fiber.Condition.t;
     cancel : Fiber.Cancel.t;
     changed : Fiber.Condition.t;
+    max_body_bytes : int;
+    reject : unit -> Response.t;
     mutable input : input;
     mutable pending : bool;
     send_timeout_ms : int option;
   }
 
-  let create ~make_body ~native ~writable ~send_timeout_ms id = {
+  let create ~make_body ~native ~writable ~send_timeout_ms ~max_body_bytes ~reject id = {
     send_timeout_ms;
     id; native; writable; cancel = Fiber.Cancel.create (); changed = Fiber.Condition.create ();
+    max_body_bytes; reject;
     input = (match make_body with
       | Some make -> Streaming (Upload.create make)
       | None -> Reading (Single ""));
@@ -54,12 +57,12 @@ module Stream = struct
 
   let consume t size = submitted t (Native.consume t.native t.id size)
 
-  let receive t limit chunk =
+  let receive t chunk =
     match t.input with
     | Reading buffer ->
         let size = String.length chunk in
         let previous = match buffer with Single text -> String.length text | Fragmented b -> Buffer.length b in
-        if not (CamlinternalSlice.valid previous size limit) then t.input <- Too_large
+        if not (CamlinternalSlice.valid previous size t.max_body_bytes) then t.input <- Too_large
         else begin
           (match buffer with
            | Single "" -> t.input <- Reading (Single chunk)
@@ -67,9 +70,9 @@ module Stream = struct
                let body = Buffer.create (previous + size) in
                Buffer.add_string body first; Buffer.add_string body chunk;
                t.input <- Reading (Fragmented body)
-           | Fragmented body -> Buffer.add_string body chunk);
-          consume t size
+           | Fragmented body -> Buffer.add_string body chunk)
         end;
+        consume t size;
         Fiber.Condition.signal t.changed
     | Streaming upload ->
         if chunk <> "" then Queue.add chunk upload.chunks;
@@ -91,7 +94,7 @@ module Stream = struct
     match t.input with
     | Reading _ -> await ~timeout_ms t; read_body t timeout_ms
     | Complete body -> t.input <- Handled; Ok body
-    | Too_large -> Error 413
+    | Too_large -> Error t.reject
     | Streaming _ | Discarding | Handled -> raise Closed
 
   let rec next_chunk t upload () =
@@ -176,6 +179,7 @@ module Connection = struct
     mutable tasks : int;
     finished : Fiber.Condition.t;
     max_body_bytes : int;
+    body_limit : Request.t -> int * (unit -> Response.t);
     body_timeout_ms : int;
     send_timeout_ms : int option;
     fixed : ?content_type:string -> string -> Body.t;
@@ -215,7 +219,7 @@ module Connection = struct
           response
       | _ ->
           match Stream.read_body stream t.body_timeout_ms with
-          | Error status -> Response.empty status
+          | Error reject -> reject ()
           | Ok content ->
               let content_type = Headers.find Headers.content_type (Request.headers request) in
               dispatch (t.fixed ?content_type content)
@@ -255,8 +259,13 @@ module Connection = struct
     let request = try decode headers with Failure _ | Invalid_argument _ -> Error (Response.empty 400) in
     (* Classify before dispatching DATA and END from the same read. *)
     let make_body = match request with Ok r -> t.stream r | Error _ -> None in
+    let max_body_bytes, reject = match request with
+      | Ok r -> t.body_limit r
+      | Error _ -> 0, fun () -> Response.empty 413
+    in
     let stream = Stream.create ~make_body ~native:t.native
-        ~writable:t.writable ~send_timeout_ms:t.send_timeout_ms id in
+        ~writable:t.writable ~send_timeout_ms:t.send_timeout_ms
+        ~max_body_bytes ~reject id in
     Hashtbl.add t.streams id stream;
     t.tasks <- t.tasks + 1;
     let finish () = t.tasks <- t.tasks - 1; Fiber.Condition.signal t.finished in
@@ -281,7 +290,7 @@ module Connection = struct
       | Request id -> start t id
       | Data (id, chunk) ->
           update id (fun stream ->
-            try Stream.receive stream t.max_body_bytes chunk with Stream.Closed -> Stream.reset stream)
+            try Stream.receive stream chunk with Stream.Closed -> Stream.reset stream)
       | End id -> update id Stream.end_input
       | Closed id -> update id Stream.close; Hashtbl.remove t.streams id
       | Drained id -> update id Stream.drained)
@@ -290,14 +299,18 @@ end
 let serve ?max_headers ?stream_window ?connection_window ?max_frame
     ?(body_timeout_ms=8000) ?send_timeout_ms ?(preface_consumed=false)
     ?drain ?write ?(fixed=Body.of_string) ?(stream=fun _ -> None)
-    ?(write_body=Output.body) ~cancel ~max_body_bytes fd handler =
+    ?(write_body=Output.body) ?body_limit ~cancel ~max_body_bytes fd handler =
   if max_body_bytes < 0 then invalid_arg "Negative HTTP/2 body limit";
+  let body_limit = match body_limit with
+    | Some f -> f
+    | None -> fun _ -> max_body_bytes, fun () -> Response.empty 413
+  in
   let descriptor = Unix.File_descr.to_int fd in
   let direct = match write with None -> Some descriptor | Some _ -> None in
   let native = Native.create ?fd:direct ?max_headers ?stream_window ?connection_window ?max_frame Server in
   let writable = Fiber.Condition.create () in
   let t = Connection.{ native; writable; streams = Hashtbl.create 16; headers = None;
-    tasks = 0; finished = Fiber.Condition.create (); max_body_bytes; body_timeout_ms;
+    tasks = 0; finished = Fiber.Condition.create (); max_body_bytes; body_limit; body_timeout_ms;
     send_timeout_ms; fixed; stream; write_body; handler } in
   let closing = ref false in
   let protect run =

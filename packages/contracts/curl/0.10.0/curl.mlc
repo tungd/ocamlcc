@@ -53,3 +53,174 @@ val set_writefunction : t -> (string -> int) -> unit
 
 val set_postfields : t -> string -> unit
 (*@ r = set_postfields h value borrows {h} *)
+
+val pause : t -> pauseOption list -> unit
+(*@ r = pause h opts borrows {h} *)
+
+val get_headers : t -> headerOrigin list -> request:int -> (string * string) list
+(*@ r = get_headers h origins request borrows {h} *)
+
+val set_writefunction2 : t -> (string -> write_result) -> unit
+(*@ r = set_writefunction2 h fn borrows {h} *)
+
+val set_writefunction_buf : t -> (bigstring -> write_result) -> unit
+(*@ r = set_writefunction_buf h fn borrows {h} *)
+
+val set_readfunction : t -> (int -> string) -> unit
+(*@ r = set_readfunction h fn borrows {h} *)
+
+val set_readfunction2 : t -> (int -> read_result) -> unit
+(*@ r = set_readfunction2 h fn borrows {h} *)
+
+val set_headerfunction : t -> (string -> int) -> unit
+(*@ r = set_headerfunction h fn borrows {h} *)
+
+val set_progressfunction : t -> (float -> float -> float -> float -> bool) -> unit
+(*@ r = set_progressfunction h fn borrows {h} *)
+
+val set_xferinfofunction : t -> (int64 -> int64 -> int64 -> int64 -> bool) -> unit
+(*@ r = set_xferinfofunction h fn borrows {h} *)
+
+val set_prereqfunction : t -> (string -> string -> int -> int -> bool) -> unit
+(*@ r = set_prereqfunction h fn borrows {h} *)
+
+val set_infilesize : t -> int -> unit
+(*@ r = set_infilesize h value borrows {h} *)
+
+val set_proxy : t -> string -> unit
+(*@ r = set_proxy h value borrows {h} *)
+
+val set_proxyport : t -> int -> unit
+(*@ r = set_proxyport h value borrows {h} *)
+
+val set_httpproxytunnel : t -> bool -> unit
+(*@ r = set_httpproxytunnel h value borrows {h} *)
+
+val set_verbose : t -> bool -> unit
+(*@ r = set_verbose h value borrows {h} *)
+
+val set_header : t -> bool -> unit
+(*@ r = set_header h value borrows {h} *)
+
+val set_noprogress : t -> bool -> unit
+(*@ r = set_noprogress h value borrows {h} *)
+
+val set_nobody : t -> bool -> unit
+(*@ r = set_nobody h value borrows {h} *)
+
+val set_failonerror : t -> bool -> unit
+(*@ r = set_failonerror h value borrows {h} *)
+
+val set_upload : t -> bool -> unit
+(*@ r = set_upload h value borrows {h} *)
+
+val set_post : t -> bool -> unit
+(*@ r = set_post h value borrows {h} *)
+
+val set_encoding : t -> curlEncoding -> unit
+(*@ r = set_encoding h value borrows {h} *)
+
+val set_put : t -> bool -> unit
+(*@ r = set_put h value borrows {h} *)
+
+val set_userpwd : t -> string -> unit
+(*@ r = set_userpwd h value borrows {h} *)
+
+val set_range : t -> string -> unit
+(*@ r = set_range h value borrows {h} *)
+
+val set_errorbuffer : t -> string ref -> unit
+(*@ r = set_errorbuffer h value borrows {h} *)
+
+val set_postfieldsize : t -> int -> unit
+(*@ r = set_postfieldsize h value borrows {h} *)
+
+val set_referer : t -> string -> unit
+(*@ r = set_referer h value borrows {h} *)
+
+val set_useragent : t -> string -> unit
+(*@ r = set_useragent h value borrows {h} *)
+
+val set_cookie : t -> string -> unit
+(*@ r = set_cookie h value borrows {h} *)
+
+val set_httppost : t -> curlHTTPPost list -> unit
+(*@ r = set_httppost h value borrows {h} *)
+
+val set_sslcert : t -> string -> unit
+(*@ r = set_sslcert h value borrows {h} *)
+
+val set_sslkey : t -> string -> unit
+(*@ r = set_sslkey h value borrows {h} *)
+
+val set_cainfo : t -> string -> unit
+(*@ r = set_cainfo h value borrows {h} *)
+
+val set_capath : t -> string -> unit
+(*@ r = set_capath h value borrows {h} *)
+
+val set_maxredirs : t -> int -> unit
+(*@ r = set_maxredirs h value borrows {h} *)
+
+val set_httpget : t -> bool -> unit
+(*@ r = set_httpget h value borrows {h} *)
+
+val set_httpversion : t -> curlHTTPVersion -> unit
+(*@ r = set_httpversion h value borrows {h} *)
+
+val set_timeoutms : t -> int -> unit
+(*@ r = set_timeoutms h value borrows {h} *)
+
+val set_connecttimeoutms : t -> int -> unit
+(*@ r = set_connecttimeoutms h value borrows {h} *)
+
+val set_copypostfields : t -> string -> unit
+(*@ r = set_copypostfields h value borrows {h} *)
+
+val set_tcpnodelay : t -> bool -> unit
+(*@ r = set_tcpnodelay h value borrows {h} *)
+
+val set_username : t -> string -> unit
+(*@ r = set_username h value borrows {h} *)
+
+val set_password : t -> string -> unit
+(*@ r = set_password h value borrows {h} *)
+
+val set_mimepost : t -> curlMIMEPart list -> unit
+(*@ r = set_mimepost h value borrows {h} *)
+
+val set_buffersize : t -> int -> unit
+(*@ r = set_buffersize h value borrows {h} *)
+
+val set_aws_sigv4 : t -> string -> unit
+(*@ r = set_aws_sigv4 h value borrows {h} *)
+
+val set_noproxy : t -> string -> unit
+(*@ r = set_noproxy h value borrows {h} *)
+
+val get_effectiveurl : t -> string
+(*@ r = get_effectiveurl h borrows {h} *)
+
+val get_redirecturl : t -> string
+(*@ r = get_redirecturl h borrows {h} *)
+
+val get_httpcode : t -> int
+(*@ r = get_httpcode h borrows {h} *)
+
+val get_totaltime : t -> float
+(*@ r = get_totaltime h borrows {h} *)
+
+val get_contenttype : t -> string
+(*@ r = get_contenttype h borrows {h} *)
+
+val get_sizedownload : t -> float
+(*@ r = get_sizedownload h borrows {h} *)
+
+val get_sizeupload : t -> float
+(*@ r = get_sizeupload h borrows {h} *)
+
+val get_oserrno : t -> int
+(*@ r = get_oserrno h borrows {h} *)
+
+val get_http_version : t -> curlHTTPVersion
+(*@ r = get_http_version h borrows {h} *)

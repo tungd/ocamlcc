@@ -17,3 +17,33 @@ val perform : Multi.mt -> int
 
 val remove_finished : Multi.mt -> (t * curlCode) option
 (*@ r = remove_finished m borrows {m} *)
+
+val wait : ?timeout_ms:int -> ?extra_fds:Multi.waitfd list -> Multi.mt -> bool
+(*@ r = wait timeout_ms extra_fds m borrows {m} *)
+
+val poll : ?timeout_ms:int -> ?extra_fds:Multi.waitfd list -> Multi.mt -> bool
+(*@ r = poll timeout_ms extra_fds m borrows {m} *)
+
+val timeout : Multi.mt -> int
+(*@ r = timeout m borrows {m} *)
+
+val action_all : Multi.mt -> int
+(*@ r = action_all m borrows {m} *)
+
+val action_timeout : Multi.mt -> unit
+(*@ r = action_timeout m borrows {m} *)
+
+val action : Multi.mt -> Unix.file_descr -> Multi.fd_status -> int
+(*@ r = action m fd status borrows {m} *)
+
+val setopt : Multi.mt -> Multi.curlMultiOption -> unit
+(*@ r = setopt m opt borrows {m} *)
+
+val set_socket_function : Multi.mt -> (Unix.file_descr -> Multi.poll -> unit) -> unit
+(*@ r = set_socket_function m fn borrows {m} *)
+
+val set_timer_function : Multi.mt -> (int -> unit) -> unit
+(*@ r = set_timer_function m fn borrows {m} *)
+
+val set_closesocket_function : Multi.mt -> (Unix.file_descr -> unit) -> unit
+(*@ r = set_closesocket_function m fn borrows {m} *)

@@ -57,7 +57,9 @@ val gettimeofday : unit -> float
 (*@ r = gettimeofday u
     needs {clock} *)
 val time : unit -> float
+(*@ r = time u needs {clock} *)
 val gethostname : unit -> string
+(*@ r = gethostname u needs {network} *)
 
 type tm = {
   tm_sec : int;
@@ -72,7 +74,9 @@ type tm = {
 }
 
 val localtime : float -> tm
+(*@ r = localtime t needs {clock} *)
 val mktime : tm -> float * tm
+(*@ r = mktime tm needs {clock} *)
 
 module Open_flag : sig
   type t =
@@ -131,20 +135,30 @@ end
 type access_permission = Access_permission.t = R_OK | W_OK | X_OK | F_OK
 
 val stat : string -> Stats.t
+(*@ r = stat path needs {filesystem} *)
 val lstat : string -> Stats.t
+(*@ r = lstat path needs {filesystem} *)
 val fstat : File_descr.t -> Stats.t
 (*@ r = fstat fd borrows {fd} *)
 val utimes : string -> float -> float -> unit
+(*@ r = utimes path atime mtime needs {filesystem} *)
 val umask : int -> int
 val chmod : string -> int -> unit
+(*@ r = chmod path perm needs {filesystem} *)
 val fchmod : File_descr.t -> int -> unit
 (*@ r = fchmod fd mode borrows {fd} *)
 val mkdir : string -> int -> unit
+(*@ r = mkdir path perm needs {filesystem} *)
 val rmdir : string -> unit
+(*@ r = rmdir path needs {filesystem} *)
 val unlink : string -> unit
+(*@ r = unlink path needs {filesystem} *)
 val rename : string -> string -> unit
+(*@ r = rename src dst needs {filesystem} *)
 val access : string -> Access_permission.t list -> unit
+(*@ r = access path perms needs {filesystem} *)
 val realpath : string -> string
+(*@ r = realpath path needs {filesystem} *)
 val getuid : unit -> int
 
 module Seek_command : sig
@@ -223,6 +237,7 @@ val socket : ?cloexec:bool -> Socket_domain.t -> Socket_type.t -> int -> File_de
 (*@ fd = socket cloexec domain kind protocol opens {fd} *)
 val socketpair :
   ?cloexec:bool -> Socket_domain.t -> Socket_type.t -> int -> File_descr.t * File_descr.t
+(*@ r = socketpair cloexec domain kind protocol needs {network} *)
 val bind : File_descr.t -> Sockaddr.t -> unit
 (*@ r = bind fd address borrows {fd} *)
 val connect : File_descr.t -> Sockaddr.t -> unit
@@ -230,6 +245,7 @@ val connect : File_descr.t -> Sockaddr.t -> unit
 val listen : File_descr.t -> int -> unit
 (*@ r = listen fd backlog borrows {fd} *)
 val accept : ?cloexec:bool -> File_descr.t -> File_descr.t * Sockaddr.t
+(*@ r = accept cloexec fd needs {network} *)
 val getsockname : File_descr.t -> Sockaddr.t
 (*@ r = getsockname fd borrows {fd} *)
 val getpeername : File_descr.t -> Sockaddr.t
@@ -325,6 +341,7 @@ type file_perm = int
 (** Permissions of a file. *)
 
 val symlink : ?to_dir:bool -> string -> string -> unit
+(*@ r = symlink to_dir target link needs {filesystem} *)
 (** [symlink ~to_dir target link] creates [link] as a symbolic link to
     [target]. On POSIX [~to_dir] is ignored. *)
 
@@ -333,21 +350,26 @@ val has_symlink : unit -> bool
     POSIX systems. *)
 
 val readlink : string -> string
+(*@ r = readlink path needs {filesystem} *)
 (** [readlink path] is the path stored in the symbolic link [path]. *)
 
 val link : ?follow:bool -> string -> string -> unit
+(*@ r = link follow source target needs {filesystem} *)
 (** [link ?follow source target] creates a hard link named [target] to
     [source]. With [~follow:true] a [source] symbolic link is followed;
     with [~follow:false] the link refers to the symbolic link itself.
     Without [follow] the platform default is used. *)
 
 val truncate : string -> int -> unit
+(*@ r = truncate path length needs {filesystem} *)
 (** [truncate path length] truncates the file [path] to [length] bytes. *)
 
 val chdir : string -> unit
+(*@ r = chdir path needs {filesystem} *)
 (** Change the current working directory. *)
 
 val getcwd : unit -> string
+(*@ r = getcwd u needs {filesystem} *)
 (** Return the current working directory. *)
 
 val getenv : string -> string
@@ -363,17 +385,21 @@ type dir_handle
 (** Handle on an open directory. *)
 
 val opendir : string -> dir_handle
+(*@ r = opendir path needs {filesystem} *)
 (** [opendir path] opens the directory [path] for reading. *)
 
 val readdir : dir_handle -> string
+(*@ r = readdir handle needs {filesystem} *)
 (** [readdir handle] is the next entry in [handle].
     @raise End_of_file when the end of the directory has been
     reached. *)
 
 val rewinddir : dir_handle -> unit
+(*@ r = rewinddir handle needs {filesystem} *)
 (** Reposition the descriptor to the beginning of the directory. *)
 
 val closedir : dir_handle -> unit
+(*@ r = closedir handle needs {filesystem} *)
 (** Close a directory descriptor. *)
 
 (** {1 Polling} *)
@@ -393,6 +419,7 @@ val single_write_substring : file_descr -> string -> int -> int -> int
     write. Returns the number of bytes written. *)
 
 val isatty : file_descr -> bool
+(*@ r = isatty fd borrows {fd} *)
 (** Whether the descriptor refers to a terminal. *)
 
 (** {1 User database} *)
@@ -478,9 +505,12 @@ type terminal_io = {
 }
 
 val tcgetattr : file_descr -> terminal_io
+(*@ r = tcgetattr fd borrows {fd} *)
 
 val tcsetattr : file_descr -> setattr_when -> terminal_io -> unit
+(*@ r = tcsetattr fd when_ termios borrows {fd} *)
 
 type flush_queue = TCIFLUSH | TCOFLUSH | TCIOFLUSH
 
 val tcflush : file_descr -> flush_queue -> unit
+(*@ r = tcflush fd queue borrows {fd} *)

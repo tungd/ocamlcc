@@ -18,17 +18,21 @@ let () =
   (match Webs_http2.serve ~cancel:stopped ~max_body_bytes:(-1) server handler with
    | exception Invalid_argument _ -> ()
    | () -> failwith "accepted a negative HTTP/2 body limit");
+  let body_limit req =
+    if Request.path req = ["upload"] then (2, fun () -> Response.text 413 "too big")
+    else (4, fun () -> Response.empty 413)
+  in
   let task = Fiber.spawn (fun () ->
-      Webs_http2.serve ~cancel ~max_body_bytes:4 server handler) in
+      Webs_http2.serve ~body_limit ~cancel ~max_body_bytes:4 server handler) in
   Fun.protect ~finally:(fun () ->
     Fiber.Cancel.cancel cancel;
     Fiber.await task;
     Nghttp2.destroy peer;
     Unix.close client;
     Unix.close server) (fun () ->
-    let post first last =
+    let post ?(path = "/") first last =
       let id = Nghttp2.request peer [":method","POST"; ":scheme","http"; ":authority","example.org";
-        ":path","/"; "cookie","a=1"; "cookie","b=2"] in
+        ":path",path; "cookie","a=1"; "cookie","b=2"] in
       assert (Nghttp2.write peer id first >= 0);
       let blocked, events = Nghttp2.flush peer in
       assert (not blocked && List.mem (Nghttp2.Drained id) events);
@@ -38,11 +42,15 @@ let () =
     in
     let big = post "lar" "ge" in
     let small = post "te" "st" in
+    let custom = post ~path:"/upload" "a" "bc" in
     let buf = Bytes.create 4096 in
     let rec loop seen =
       ignore (Nghttp2.flush peer);
-      if List.mem (Nghttp2.End small) seen && List.mem (Nghttp2.End big) seen then begin
+      if List.mem (Nghttp2.End small) seen && List.mem (Nghttp2.End big) seen
+         && List.mem (Nghttp2.End custom) seen then begin
         assert (List.mem (Nghttp2.Header (big,":status","413")) seen);
+        assert (List.mem (Nghttp2.Header (custom,":status","413")) seen);
+        assert (List.mem (Nghttp2.Data (custom,"too big")) seen);
         let cookies = List.filter_map (function
           | Nghttp2.Header (_, "set-cookie", v) -> Some v | _ -> None) (List.rev seen) in
         assert (cookies = ["v=1"; "v=2"]);

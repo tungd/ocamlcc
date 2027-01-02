@@ -78,3 +78,87 @@ val bind_text : stmt -> int -> string -> Rc.t
 
 val bind_double : stmt -> int -> float -> Rc.t
 (*@ r = bind_double stmt index data borrows {stmt} *)
+
+val errcode : db -> Rc.t
+(*@ r = errcode db borrows {db} *)
+
+val extended_errcode_int : db -> int
+(*@ r = extended_errcode_int db borrows {db} *)
+
+val enable_load_extension : db -> bool -> bool
+(*@ r = enable_load_extension db onoff borrows {db} *)
+
+val exec : db -> ?cb:(row -> headers -> unit) -> string -> Rc.t
+(*@ r = exec db cb sql borrows {db} *)
+
+val exec_no_headers : db -> cb:(row -> unit) -> string -> Rc.t
+(*@ r = exec_no_headers db cb sql borrows {db} *)
+
+val exec_not_null : db -> cb:(row_not_null -> headers -> unit) -> string -> Rc.t
+(*@ r = exec_not_null db cb sql borrows {db} *)
+
+val exec_not_null_no_headers : db -> cb:(row_not_null -> unit) -> string -> Rc.t
+(*@ r = exec_not_null_no_headers db cb sql borrows {db} *)
+
+val delete_function : db -> string -> unit
+(*@ r = delete_function db name borrows {db} *)
+
+val delete_collation : db -> string -> unit
+(*@ r = delete_collation db name borrows {db} *)
+
+val recompile : stmt -> unit
+(*@ r = recompile stmt borrows {stmt} *)
+
+val column_is_null : stmt -> int -> bool
+(*@ r = column_is_null stmt index borrows {stmt} *)
+
+val column_bool : stmt -> int -> bool
+(*@ r = column_bool stmt index borrows {stmt} *)
+
+val column_nativeint : stmt -> int -> nativeint
+(*@ r = column_nativeint stmt index borrows {stmt} *)
+
+val column_int32 : stmt -> int -> int32
+(*@ r = column_int32 stmt index borrows {stmt} *)
+
+val bind_bool : stmt -> int -> bool -> Rc.t
+(*@ r = bind_bool stmt index data borrows {stmt} *)
+
+val bind_nativeint : stmt -> int -> nativeint -> Rc.t
+(*@ r = bind_nativeint stmt index data borrows {stmt} *)
+
+val bind_int32 : stmt -> int -> int32 -> Rc.t
+(*@ r = bind_int32 stmt index data borrows {stmt} *)
+
+val bind_values : stmt -> Data.t list -> Rc.t
+(*@ r = bind_values stmt lst borrows {stmt} *)
+
+val bind_name : stmt -> string -> Data.t -> Rc.t
+(*@ r = bind_name stmt name data borrows {stmt} *)
+
+val bind_names : stmt -> (string * Data.t) list -> Rc.t
+(*@ r = bind_names stmt lst borrows {stmt} *)
+
+val bind_parameter_count : stmt -> int
+(*@ r = bind_parameter_count stmt borrows {stmt} *)
+
+val bind_parameter_index : stmt -> string -> int
+(*@ r = bind_parameter_index stmt name borrows {stmt} *)
+
+val iter : stmt -> f:(Data.t array -> unit) -> Rc.t
+(*@ r = iter stmt f borrows {stmt} *)
+
+val fold : stmt -> f:('a -> Data.t array -> 'a) -> init:'a -> Rc.t * 'a
+(*@ r = fold stmt f init borrows {stmt} *)
+
+val row_blobs : stmt -> string array
+(*@ r = row_blobs stmt borrows {stmt} *)
+
+val row_names : stmt -> headers
+(*@ r = row_names stmt borrows {stmt} *)
+
+val row_decltypes : stmt -> string option array
+(*@ r = row_decltypes stmt borrows {stmt} *)
+
+val row_data : stmt -> Data.t array
+(*@ r = row_data stmt borrows {stmt} *)

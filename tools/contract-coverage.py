@@ -34,6 +34,8 @@ FIRST_PARTY_PORTS = {
     "nghttp2",
     "testcontainers",
     "testcontainers-postgres",
+    "webs-http2",
+    "webs-http3",
 }
 
 VAL_DECL_RE = re.compile(r"^\s*val\s+([a-z_][A-Za-z0-9_']*|[(][^)]+[)])\s*:", re.MULTILINE)
