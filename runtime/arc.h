@@ -127,6 +127,8 @@ int64_t arc_reuse_hits(void);
 int64_t ocamlcc_arc_live(int64_t unit);
 int64_t ocamlcc_arc_reuse(int64_t unit);
 int64_t ocamlcc_arc_collect(int64_t unit);
+int64_t ocamlcc_arc_collect_slice(int64_t budget_val);
+int64_t ocamlcc_arc_sched_slice(int64_t unit);
 int64_t ocamlcc_arc_slab_count(int64_t unit);
 int64_t ocamlcc_arc_live_bytes(int64_t unit);
 int64_t ocamlcc_arc_cycle_roots(int64_t unit);

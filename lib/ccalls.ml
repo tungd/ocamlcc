@@ -142,7 +142,8 @@ let table =
 
   add ~immediate:true 0 ["ocamlcc_finalizers_due"];
   add ~immediate:true 1
-    ["ocamlcc_arc_is_shared"; "caml_sys_convert_signal_number"; "caml_sys_rev_convert_signal_number";
+    ["ocamlcc_arc_is_shared"; "ocamlcc_arc_collect_slice"; "ocamlcc_arc_sched_slice";
+     "caml_sys_convert_signal_number"; "caml_sys_rev_convert_signal_number";
      "ocamlcc_fiber_is_done"; "ocamlcc_fiber_is_main"; "ocamlcc_fiber_sched_set"; "ocamlcc_dls_set";
      "ocamlcc_monotonic_ns"; "ocamlcc_set_at_exit_fn"; "ocamlcc_caml_install_lookup";
      "ocamlcc_lexing_install_engine"; "ocamlcc_raw_fd_isatty"; "ocamlcc_stdio_flush";
@@ -219,7 +220,8 @@ let table =
      "arc_h2_finish"; "arc_h2_trailers"; "arc_h2_reset"; "arc_h2_goaway"] in
   List.iter describe
     [h2_borrows; ["arc_h2_create"; "arc_h2_destroy"]; unix_filesystem; unix_clock; unix_network;
-     ["arc_unix_read"; "arc_unix_write"; "arc_unix_close"; "arc_unix_set_cloexec"; "arc_unix_set_nonblock"]];
+     ["arc_unix_read"; "arc_unix_write"; "arc_unix_close"; "arc_unix_set_cloexec"; "arc_unix_set_nonblock";
+      "arc_unix_isatty"; "arc_unix_tcgetattr"; "arc_unix_tcsetattr"; "arc_unix_tcflush"]];
 
   access Filesystem unix_filesystem;
   access Filesystem
@@ -253,6 +255,7 @@ let table =
      "arc_unix_lockf"; "arc_unix_bind"; "arc_unix_connect"; "arc_unix_listen";
      "arc_unix_socket_name"; "arc_unix_shutdown";
      "arc_unix_setsockopt_bool"; "arc_unix_setsockopt_int"; "arc_unix_setsockopt_timeout";
+     "arc_unix_isatty"; "arc_unix_tcgetattr"; "arc_unix_tcsetattr"; "arc_unix_tcflush";
      "caml_ml_input_char"; "caml_ml_input"; "caml_ml_output";
      "caml_ml_output_char"; "caml_ml_flush"];
   handle Closes ["arc_unix_close"; "caml_ml_close_channel"];

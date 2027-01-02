@@ -502,6 +502,8 @@ ARC_PRIVATE void cc_unqueue_slab(SlabPage *s);
 ARC_PRIVATE void cc_large_root_add(ArcHeader *hdr);
 ARC_PRIVATE void cc_large_root_remove(ArcHeader *hdr);
 ARC_PRIVATE int64_t collect_cycles(int discover_finalizers);
+ARC_PRIVATE int64_t collect_cycles_slice(int discover_finalizers, size_t node_budget);
+ARC_PRIVATE int cc_has_buffered_work(void);
 
 ARC_PRIVATE void weak_targets_insert(int64_t val);
 ARC_PRIVATE void clear_weak_target(ArcHeader *hdr);
@@ -752,6 +754,7 @@ typedef struct Finalizer {
     int64_t value; /* ordinary target, or a one-slot weak array for last callbacks */
     int64_t callback;
     int last;
+    uint32_t seen_gen; /* trial generation that accounted for this pin */
 } Finalizer;
 static inline ArcHeader *finalizer_target(Finalizer *f)
 {

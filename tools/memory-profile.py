@@ -289,6 +289,82 @@ def format_text(report):
     return "\n".join(lines)
 
 
+def parse_kv(line):
+    fields = {}
+    for tok in line.split()[1:]:
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            fields[k] = v
+    return fields
+
+
+def run_pause_latency(args):
+    occ = Path(args.occ).resolve()
+    if not occ.is_file():
+        raise SystemExit(f"Missing occ binary: {occ}")
+    src = ROOT / "tests/arc_pause_latency.ml"
+    if not src.is_file():
+        raise SystemExit(f"Missing pause latency source: {src}")
+    with tempfile.TemporaryDirectory(prefix="occ-pause-latency-") as tmp:
+        tmp_path = Path(tmp)
+        exe = tmp_path / "arc_pause_latency.exe"
+        compile_env = dict(os.environ, OCPKG_CACHE=str(tmp_path / "cache"), OCPKG_JOBS="1")
+        subprocess.run(
+            [str(occ), "build", str(src), "-o", str(exe)],
+            cwd=tmp_path,
+            env=compile_env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        runs = []
+        for _ in range(args.runs):
+            res = subprocess.run(
+                [str(exe)],
+                cwd=tmp_path,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            entry = {}
+            for line in res.stdout.splitlines():
+                if line.startswith(("SUMMARY ", "FIBER_PAUSE_US ", "SLICE_PAUSE_US ", "MEMORY ", "FINALIZERS ")):
+                    tag = line.split()[0].lower()
+                    entry[tag] = parse_kv(line)
+            runs.append(entry)
+        return {
+            "kind": "server_pause_latency",
+            "target": f"{platform.system().lower()}-{platform.machine()}",
+            "allocator": "arc_slab_default",
+            "runs": args.runs,
+            "samples": runs,
+            "spread": {
+                "fiber_pause_p50_us": spread_summary([int(r["fiber_pause_us"]["p50"]) for r in runs]),
+                "fiber_pause_p95_us": spread_summary([int(r["fiber_pause_us"]["p95"]) for r in runs]),
+                "fiber_pause_p99_us": spread_summary([int(r["fiber_pause_us"]["p99"]) for r in runs]),
+                "fiber_pause_max_us": spread_summary([int(r["fiber_pause_us"]["max"]) for r in runs]),
+                "slice_pause_p50_us": spread_summary([int(r["slice_pause_us"]["p50"]) for r in runs]),
+                "slice_pause_p95_us": spread_summary([int(r["slice_pause_us"]["p95"]) for r in runs]),
+                "slice_pause_p99_us": spread_summary([int(r["slice_pause_us"]["p99"]) for r in runs]),
+                "slice_pause_max_us": spread_summary([int(r["slice_pause_us"]["max"]) for r in runs]),
+                "peak_rss_bytes": spread_summary([int(r["memory"]["peak_rss"]) for r in runs]),
+                "live_delta_objects": spread_summary([int(r["memory"]["live_delta"]) for r in runs]),
+            },
+        }
+
+
+def format_pause_latency(report):
+    sp = report["spread"]
+    return "\n".join([
+        f"kind: {report['kind']} target={report['target']} allocator={report['allocator']} runs={report['runs']}",
+        f"fiber_pause_us: p50={sp['fiber_pause_p50_us']['median']} p95={sp['fiber_pause_p95_us']['median']} "
+        f"p99={sp['fiber_pause_p99_us']['median']} max={sp['fiber_pause_max_us']['median']}",
+        f"slice_pause_us: p50={sp['slice_pause_p50_us']['median']} p95={sp['slice_pause_p95_us']['median']} "
+        f"p99={sp['slice_pause_p99_us']['median']} max={sp['slice_pause_max_us']['median']}",
+        f"peak_rss_bytes={sp['peak_rss_bytes']['median']} live_delta_objects={sp['live_delta_objects']['median']}",
+    ])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--occ", default=str(DEFAULT_OCC))
@@ -296,8 +372,14 @@ def main():
     parser.add_argument("--iterations", type=int, default=32)
     parser.add_argument("--buf-kb", type=int, default=128)
     parser.add_argument("--workloads", nargs="+", choices=ALL_WORKLOADS, default=list(ALL_WORKLOADS))
+    parser.add_argument("--pause-latency", action="store_true",
+                        help="Run hosted-server fiber/cycle/finalizer pause-latency benchmark")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    if args.pause_latency:
+        report = run_pause_latency(args)
+        print(json.dumps(report, indent=2) if args.json else format_pause_latency(report))
+        return
     report = run_suite(args)
     if args.json:
         print(json.dumps(report, indent=2))

@@ -1087,6 +1087,7 @@ ArcMemoryStats arc_memory_stats(void)
 Finalizer *finalizers; /* newest first, protected by g_cc_lock */
 static Finalizer *last_finalizers; /* protected by g_weak_lock */
 static Finalizer *pending_finalizers; /* owned by the active dispatcher */
+static Finalizer *pending_finalizers_tail; /* O(1) append tail */
 /* READY publishes a nonempty queue from a callback that released dispatch.
  * A taker may deliver those registrations without a successful new trial. */
 enum DispatchState { DISPATCH_IDLE, DISPATCH_ACTIVE, DISPATCH_READY };
@@ -1119,11 +1120,16 @@ void append_pending(Finalizer *ready)
 {
     if (ready == NULL)
         return;
-    /* Exceptions may have left earlier callbacks pending. */
-    Finalizer **end = &pending_finalizers;
-    while (*end != NULL)
-        end = &(*end)->next;
-    *end = ready;
+    Finalizer *tail = ready;
+    while (tail->next != NULL)
+        tail = tail->next;
+    if (pending_finalizers == NULL) {
+        pending_finalizers = ready;
+        pending_finalizers_tail = tail;
+    } else {
+        pending_finalizers_tail->next = ready;
+        pending_finalizers_tail = tail;
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1260,9 +1266,10 @@ int64_t caml_gc_minor(int64_t ignored)
 
 int64_t caml_gc_major_slice(int64_t n_val)
 {
-    (void)n_val;
-    (void)collect_cycles(0);
-    return tag_int(0);
+    int64_t n = n_val >> 1;
+    size_t budget = (n > 0) ? (size_t)n : 256u;
+    (void)collect_cycles_slice(0, budget);
+    return tag_int(cc_has_buffered_work() ? 1 : 0);
 }
 
 /* Weak clearing is synchronized with ARC destruction and in-place reuse.
@@ -1319,6 +1326,10 @@ int64_t ocamlcc_finalizers_due(void)
                    (state == DISPATCH_IDLE && finalizer_budget_due()));
 }
 
+#define OCAMLCC_AUTO_CYCLE_BUDGET   256u
+#define OCAMLCC_AUTO_FINALIZER_MAX  16u
+#define OCAMLCC_AUTO_FINALIZER_NS   250000ull
+
 static int64_t run_finalizers(int automatic)
 {
     if (ocamlcc_get_exn() != 0)
@@ -1332,8 +1343,10 @@ static int64_t run_finalizers(int automatic)
      * inside the mutator gate. Enter before trying a collection so that a
      * competing mutator causes the trial to skip instead of waiting on it. */
     int entered = prior == DISPATCH_READY ? arc_mutator_enter() : 0;
-    int due = !automatic || (has_finalizers() && finalizer_budget_due());
-    int collected = due && collect_cycles(1) >= 0;
+    int skip_trial = automatic && prior == DISPATCH_READY && pending_finalizers != NULL;
+    int due = !skip_trial && (!automatic || (has_finalizers() && finalizer_budget_due()));
+    size_t budget = automatic ? OCAMLCC_AUTO_CYCLE_BUDGET : 0u;
+    int collected = due && collect_cycles_slice(1, budget) >= 0;
     if (!collected && prior != DISPATCH_READY) {
         atomic_store_explicit(&finalizer_dispatch, DISPATCH_IDLE, memory_order_release);
         return 1;
@@ -1343,11 +1356,16 @@ static int64_t run_finalizers(int automatic)
     if (collected) {
         atomic_fetch_add_explicit(&g_gc_collections, 1, memory_order_relaxed);
         claim_last_finalizers();
+        atomic_store_explicit(&last_finalizer_poll, allocation_progress(), memory_order_release);
     }
     Fiber *fiber = arc_fiber_current();
+    uint64_t drained = 0;
+    uint64_t t0 = automatic ? pal_monotonic_ns() : 0u;
     while (pending_finalizers != NULL) {
         Finalizer *f = pending_finalizers;
         pending_finalizers = f->next;
+        if (pending_finalizers == NULL)
+            pending_finalizers_tail = NULL;
         /* Transfer the registration's callback and, for Gc.finalise,
          * its pin on the target to the unary function. */
         fiber->owns_finalizer_dispatch = 1;
@@ -1358,6 +1376,7 @@ static int64_t run_finalizers(int automatic)
         arc_release(f);
         atomic_fetch_sub_explicit(&ocamlcc_poll_pending, OCAMLCC_POLL_FINALIZER_STEP,
                                   memory_order_relaxed);
+        drained++;
         int raised = ocamlcc_get_exn() != 0;
         /* A caller can skip its TLS check until an automatic callback
          * propagates an exception, even if that callback was the last one. */
@@ -1374,9 +1393,11 @@ static int64_t run_finalizers(int automatic)
         fiber->owns_finalizer_dispatch = 0;
         if (raised)
             break;
+        if (automatic && pending_finalizers != NULL &&
+            (drained >= OCAMLCC_AUTO_FINALIZER_MAX ||
+             (pal_monotonic_ns() - t0) >= OCAMLCC_AUTO_FINALIZER_NS))
+            break;
     }
-    if (collected)
-        atomic_store_explicit(&last_finalizer_poll, allocation_progress(), memory_order_release);
     arc_mutator_leave(entered);
     atomic_store_explicit(&finalizer_dispatch,
                           pending_finalizers != NULL ? DISPATCH_READY : DISPATCH_IDLE,
@@ -1436,6 +1457,7 @@ static int64_t register_finalizer(int64_t fn, int64_t v, int last)
     arc_retain_val(fn);
     f->callback = fn;
     f->last = last;
+    f->seen_gen = 0u;
     atomic_fetch_add_explicit(&ocamlcc_poll_pending, OCAMLCC_POLL_FINALIZER_STEP,
                               memory_order_relaxed);
     if (last) {

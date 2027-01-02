@@ -12,6 +12,7 @@ external raw_can_yield : unit -> unit = "ocamlcc_fiber_can_yield"
 external raw_sched_get : unit -> 's option = "ocamlcc_fiber_sched_get"
 external raw_sched_set : 's option -> unit = "ocamlcc_fiber_sched_set"
 external raw_monotonic_ns : unit -> int = "ocamlcc_monotonic_ns"
+external raw_arc_sched_slice : unit -> int = "ocamlcc_arc_sched_slice"
 external raw_poller_unwatch : int -> int -> int -> unit = "ocamlcc_poller_unwatch_waiter"
 external raw_poller_wait : int array -> int -> int = "ocamlcc_poller_wait"
 external raw_poller_wait_adding : int array -> int -> int array -> int -> int =
@@ -402,6 +403,7 @@ let poll_watches (s : Scheduler.t) timeout_ms =
 
 let sched_poll (s : Scheduler.t) timeout_ms =
   s.steps_since_poll <- 0;
+  ignore (raw_arc_sched_slice ());
   drain_timers s;
   let removed_io = drop_io s Wait.cancellation in
   let removed_conditions = drop_conditions s Wait.cancellation in
