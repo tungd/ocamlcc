@@ -5,8 +5,8 @@ description: Static Perceus reference counting with reuse analysis, zero-leak er
 tags: [arc, memory, allocator, perceus, phase-2]
 status: stable
 generated:
-  by: codex/gpt-6
-  at: 2026-12-19T20:00:45Z
+  by: antigravity/1
+  at: 2027-01-03T01:40:00Z
 sources:
   - id: design-doc
     resource: ../docs/design.md
@@ -597,6 +597,37 @@ compiler and runtime. Times are milliseconds per roughly 2 MiB payload.
 On both profiles, CSI and colon parser allocation went from 45.06 to
 31.06 and from 52.56 to 46.56 words per event. All benchmark binaries
 matched the stock parser fixture output.
+
+## Bounded incremental cycle slices and finalizer draining
+
+Commit `9a5edbe` adds bounded incremental collection and automatic finalizer
+draining for hosted servers so large buffered cycle-root and finalizer bursts
+do not stall cooperative fibers:
+
+- `collect_cycles_slice(discover_finalizers, node_budget)` pops roots
+  round-robin across shards (`cc_pop_shard_root`, advancing
+  `g_cc_shard_cursor`) and clears dead nodes reached from a partial batch
+  under shard locks (`cc_forget_candidate_locked`), leaving unvisited roots
+  with their bitmap bits and `CC_BUFFERED` intact. Full explicit collections
+  (`collect_cycles` / `Gc.full_major`) still pass `node_budget = 0`.
+- Bounded finalizer discovery (`finalizers_mark_bounded`) uses a `seen_gen`
+  generation counter in `Finalizer`'s existing 4-byte padding to seed a
+  rotating window of candidate finalizers and close over every finalizer
+  whose target entered the trial map without double-discounting pins.
+- `g_cc_waiting` is cleared immediately after unlocking shards and `g_cc_lock`,
+  before releasing outgoing edges and freeing dead objects, shrinking the
+  FFI mutator-gate stop window.
+- `pending_finalizers_tail` makes `append_pending` $O(1)$. Automatic polls
+  (`run_finalizers(1)`) skip redundant trials while `DISPATCH_READY` has queued
+  callbacks and cap each drain slice at 16 callbacks or 250 µs
+  (`pal_monotonic_ns()`).
+- `caml_gc_major_slice` and `ocamlcc_arc_collect_slice` run bounded slices;
+  `stdlib/stdlib__fiber.ml` calls `ocamlcc_arc_sched_slice()` in `sched_poll`,
+  gated behind relaxed loads (`g_cc_queued_slabs < 4 && g_cc_large_roots < 256`).
+- Verified in `test_arc_pause_latency`, `asan_arc_pause_latency`,
+  `tsan_cc_reserved_race`, `tsan_mt_ffi`, `tests/finalizer_lifecycle.ml`, and
+  `tools/memory-profile.py --pause-latency` (before/after pause numbers in
+  `docs/runtime-performance.md`).
 
 [^arc-analysis]: `lib/arc_analysis.mli` exposes immutable program facts and ARC queries.
 [^arc-check]: `docs/arc-validation.md` lists the rules and assumptions.

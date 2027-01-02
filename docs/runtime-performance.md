@@ -677,3 +677,32 @@ Sequential benchmarks after `b39da14` ([`runtime-samples-broad-float.csv`](runti
 
 - **`lexifi_g2pp`** dropped **2.03× in wall time** (`8.420 s` → **`4.146 s`**) and **2.00× in CPU time** (`8.300 s` → **`4.144 s`**) from `e389b49`, shrinking the gap vs stock from `+257.25%` to **`+85.31%`** CPU (**4.26× faster** cumulatively vs the `30eb24f` `17.668 s` baseline).
 - **Parallel scaling (`parallel-scaling-float.csv`)**: `raw_domain_binarytrees` (`depth=17`) ran `0.245 s / 0.244 s` (1d) → `0.133 s / 0.250 s` (`1.84×`, 2d) → `0.074 s / 0.252 s` (`3.30×`, 4d) → **`0.048 s / 0.276 s` (`5.07×`)** at 8d (vs stock `0.105 s` → `0.025 s`, `4.19×`); `domainslib_spectralnorm` (`n=2000`) scaled `1d 0.184 s / 0.183 s` → `2d 0.141 s / 0.186 s` (`1.31×`) → `4d 0.075 s / 0.195 s` (`2.44×`) → **`8d 0.045 s` (`4.12×`, `0.229 s` CPU vs stock `0.052 s`, `0.358 s` CPU)**.
+
+## 2027-01-03 hosted ARC cycle-collection and finalizer pause latency
+
+Commit `9a5edbe` bounded hosted ARC cycle collection and automatic finalizer draining to eliminate multi-millisecond fiber scheduling stalls:
+
+- `collect_cycles_slice(discover_finalizers, node_budget)` processes buffered roots round-robin across shards via `cc_pop_shard_root`, clears dead nodes reached from a partial batch under shard locks (`cc_forget_candidate_locked`), bounds finalizer discovery (`finalizers_mark_bounded` with `seen_gen` in `Finalizer` padding), releases `g_cc_waiting` before freeing dead nodes and dropping outgoing edges, and exposes `ocamlcc_arc_collect_slice` / `ocamlcc_arc_sched_slice`.
+- `run_finalizers(1)` maintains an `O(1)` `pending_finalizers_tail`, skips redundant cycle trials when `DISPATCH_READY` has queued callbacks, and caps automatic finalizer drains at 16 callbacks or 250 µs (`pal_monotonic_ns()`).
+- `stdlib/stdlib__fiber.ml` invokes `ocamlcc_arc_sched_slice()` in `sched_poll` (single relaxed atomic fast path returning immediately when `g_cc_queued_slabs < 4 && g_cc_large_roots < 256`).
+
+Reproduce with:
+
+```sh
+ninja -j1 test_arc_pause_latency asan_arc_pause_latency
+python3 tools/memory-profile.py --pause-latency --runs 3
+```
+
+### Before / after pause latency (Apple M4 Pro, macOS, Darwin ARM64)
+
+| Workload | Metric | Before (`737ae38`) | After (`9a5edbe`) | Change |
+| --- | --- | ---: | ---: | ---: |
+| Isolated 16,384 pair cycles (32,768 roots, 65,536 reclaimed) | `Gc.major_slice 0` max pause | 3,790 µs (1 sweep) | **18 µs** (256 slices, p50=9, p95=10, p99=14 µs) | **210× lower** |
+| Server burst (`16 4 512 32 16 2048`, 3 runs) | `FIBER_PAUSE_US` p50 / p95 / p99 / max | 59–81 / 4,142–4,263 / 4,142–4,263 / 4,376–4,440 µs | **63–78 / 1,850–1,913 / 1,850–1,913 / 2,186–2,351 µs** (`memory-profile.py` median: 66 / 1,794 / 1,794 / 2,148 µs) | **2.2×–2.4× lower p95/p99** |
+| Server burst (`16 4 512 32 16 2048`, 3 runs) | `SLICE_PAUSE_US` p50 / p95 / p99 / max | 106–109 / 401–406 / 427–444 / 450–467 µs | **36–38 / 51–52 / 52–53 / 53–75 µs** (`memory-profile.py` median: 37 / 49 / 49 / 51 µs) | **8.4×–8.8× lower p99** |
+| Server burst (`16 4 512 32 16 2048`) | Wall elapsed / Peak RSS / Final roots | 15–16 ms / 5,668,864 B / 0 | **7 ms / 7,421,952–7,454,720 B / 0** (`live_delta=2`) | **2.2× faster**, zero leaks |
+| Heavy burst (`16 4 1024 64 32 4096`, 3 runs) | `FIBER_PAUSE_US` p95 / p99 / max | 7,178–7,473 / 7,178–7,473 / 7,281–7,749 µs | **4,197–4,430 / 4,197–4,430 / 5,360–5,829 µs** | **1.7× lower p95/p99** |
+| Heavy burst (`16 4 1024 64 32 4096`, 3 runs) | `SLICE_PAUSE_US` p50 / p95 / p99 / max | 128–131 / 541–560 / 714–796 / 778–948 µs | **61–64 / 69–72 / 339–345 / 636–656 µs** | **2.1×–2.3× lower p99** |
+| Heavy burst (`16 4 1024 64 32 4096`) | Wall elapsed / Peak RSS / Final roots | 28–29 ms / 10,813,440 B / 0 | **20–21 ms / 13,910,016 B / 0** (`live_delta=2`) | Zero leaks |
+
+All regression checks passed on the new runtime: `test_runtime_words`, `test_host`, `test_cycle_collect`, `test_fiber_test`, `test_fiber_wait`, `test_mt_ffi`, `test_stdlib_runtime`, `tests/finalizer_lifecycle.ml`, `asan_stdlib_runtime`, `asan_cycle_collect`, `asan_fiber_test`, `asan_mt_ffi`, `tsan_cc_reserved_race`, `tsan_mt_ffi`, `test_arc_pause_latency`, and `asan_arc_pause_latency` (note: in `AFTER HEAVY`, `roots_mid=76,884` remained queued during the burst because slices stayed bounded rather than triggering an unbounded full sweep).

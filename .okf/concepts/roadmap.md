@@ -5,8 +5,8 @@ description: Priorities for safety, token efficiency, predictable memory and dis
 tags: [roadmap, tooling, formal-verification, runtime]
 status: stable
 generated:
-  by: codex/gpt-6
-  at: 2026-12-29T04:02:35Z
+  by: antigravity/1
+  at: 2027-01-03T01:40:00Z
 sources:
   - id: disk-plan
     resource: ../../docs/disk-usage-plan.md
@@ -85,11 +85,13 @@ goals to specific changes and regression cases.[^verification-plan]
   and static descriptor/resource ownership transfer (`opens`/`borrows`/`closes`
   in `Resource_analysis`).
 - **Adoption.** Inline contracts live in first-party `.mli` files (including
-  `arc-unix/unix.mli` and `nghttp2/nghttp2.mli`). Sparse third-party `.mlc`
-  packs for Eqaf, Curl and SQLite3 ship via `packages/contracts/index`
-  and `vendor/.contracts/<pkg>/`, validated against `.cmi` signatures without
+  `arc-unix/unix.mli` [57 clauses] and `nghttp2/nghttp2.mli` [15/15]). Sparse
+  third-party `.mlc` packs for Eqaf (1), Curl (91, `r2`) and SQLite3 (59, `r3`;
+  `db_close` kept unannotated) ship via `packages/contracts/index` and
+  `vendor/.contracts/<pkg>/`, validated against `.cmi` signatures without
   entering compiler search paths, with catalog coverage reported by
-  `tools/contract-coverage.py`.
+  `tools/contract-coverage.py` (223 clauses total: `inline=72`, `sidecar=151`).
+  `webs-http2` and `webs-http3` are classified as `first-party`.
 - **Token efficiency.** Implemented shared compact summaries (`--compact` and
   JSON `"summary"`, `Semantic_summary`) across `context`, `impact`, `diff`, and
   `prove`, plus per-definition summary caching (`Summary_cache`, line-independent
@@ -244,9 +246,17 @@ records those milestones separately from the development priorities above.
 2. Linux and macOS use the normal OS-backed runtime by default. The Linux
    archive probe exercises host-provided startup and platform services for
    the planned embedded profile. [Runtime profiles](platform-abstraction-layer.md#runtime-profiles)
-3. ARC now reserves its cycle trial table from the number of buffered roots.
-   Collection and finalizer latency in hosted applications remains open.
-   [Trial table sizing](perceus-arc.md#trial-table-sizing)
+3. ARC now reserves its cycle trial table from the number of buffered roots
+   and bounds hosted cycle trials and automatic finalizer drains via
+   `collect_cycles_slice`, `ocamlcc_arc_collect_slice`,
+   `ocamlcc_arc_sched_slice` (in `Fiber` `sched_poll`), and 16-callback /
+   250 µs automatic finalizer caps (`9a5edbe`). On isolated 32,768-root
+   cycles, `Gc.major_slice 0` max pause dropped from 3,790 µs to 18 µs
+   (210×); on `tests/arc_pause_latency.ml`, `SLICE_PAUSE_US` p99 dropped
+   from 427–444 µs to 49–53 µs (8.4×) and `FIBER_PAUSE_US` p95/p99 from
+   4,142–4,263 µs to 1,794–1,913 µs with zero leaks under ASan/UBSan and TSan.
+   [Trial table sizing](perceus-arc.md#trial-table-sizing),
+   [Bounded slices](perceus-arc.md#bounded-incremental-cycle-slices-and-finalizer-draining).
 4. QBE is now embedded in-process inside `occ` (`libqbe.a` + `Qbe_embed`),
    so a standalone `occ` binary compiles `.ml` directly to target assembly
    without an external `qbe` subprocess (`--qbe <path>` remains an override).
@@ -340,7 +350,9 @@ Audit against PR #1 (`fix/ci-regressions` `0d9533a`, rebased and merged onto `ma
 | `ports/nghttp2-atlas` (`eb0330c`) | Conflicts in 6 files (`build.ninja`, `packages/ports/nghttp2/{nghttp2.ml,nghttp2_stubs.c}`, `packages/snapshots/default.snap`, `test/ocpkg_format_test.ml`, `tests/ocpkg/nghttp2_smoke.ml`) | **Superseded.** All commits (`f76ae63`, `e9b0a57`, `eb0330c`) are already landed and hardened on `main` (with `h2_bounds.h`, `CamlinternalSlice.valid`, and Z3 transport proofs). Safe to retire. |
 | `ports/webs-http2-atlas` (`c62ce36`) | Conflicts in 8 files (above 6 + `packages/ports/webs-http2/webs_http2.ml`, `tests/ocpkg/webs-http2_smoke.ml`) | **Superseded.** Both commits (`145f139`, `c62ce36`) are already landed and hardened on `main` (`CamlinternalSlice.valid`, negative `max_body_bytes` guard, two-chunk `Drained` smoke). Safe to retire. |
 | `ports/atlas-ci` (`a357592`) | Conflicts in 18 files (`.okf/*`, `build.ninja`, `host.ninja`, `lib/{ccalls,codegen_expr}.ml`, `packages/ports/{arc-lwt-unix,nghttp2}/*`, `packages/snapshots/default.snap`, `runtime/{arc.c,arc_internal.h,signals.inc}`, `test/{arc_inline,ocpkg_format}_test.ml`, `tests/ocpkg/nghttp2_smoke.ml`) | **Superseded.** `fe35d19` (`Sys.signal`, `bisect_ppx`, `cdp`, `testcontainers`, `yojson`, `ppx_deriving`, `arc-lwt-unix`) and `a357592` (compact ARC drops on exception paths) are already landed and superseded on `main` (`ocamlcc_poll_pending`, unified inline-atomic ARC). Wait until `school-atlas` bumps `build/arc/ocamlcc.rev` off `a357592` before deleting `origin/ports/atlas-ci`. |
-| `../../std23/school-atlas-nghttp2` (`refactor/webs-http2`, `65325e0`) | 2 unique commits (`f69a1b7`, `65325e0`) ahead of and 34 behind `school-atlas` `origin/main` (`8cd3e22`); conflicts in 6 files (`.okf/{architecture/native-postgresql-runtime,deployment/buildbot-ci,log}.md`, `build/arc/ocamlcc.rev`, `build/arc/toolchain-ports/ocpkg.lock` [modify/delete], `ocpkg.lock`) | **Remaining work.** `school-atlas` `origin/main` still pins `build/arc/ocamlcc.rev` to `a357592` and keeps local `platform/arc/http2.ml`. Rebase `refactor/webs-http2` onto `school-atlas` `origin/main`, bump `build/arc/ocamlcc.rev` to `main` (`02c05c7` or newer), and refresh `ocpkg.lock` for `webs-http2` + hardened `nghttp2`. |
+| `../../std23/school-atlas-nghttp2` (`refactor/webs-http2`, `3710c47`) | Rebased onto `school-atlas` `main` (`4b3666b`); 2 commits ahead (`ce48dd4`, `3710c47`) | **Unified & verified locally.** Retired local `platform/arc/http2.{ml,mli}` and `build/arc/toolchain-ports/{ocpkg.mod,ocpkg.lock}`, wired `platform/arc/webs_fiber.ml` to `ocamlcc` `main`'s shared `Webs_http2.serve` with `~body_limit` (preserving `561e372`'s per-request limits and custom 413 body), bumped `build/arc/ocamlcc.rev` to `a0d9c43`, and refreshed `ocpkg.lock`. Native build + 16/16 non-DB tests passed (`http2`, `webs-fiber`, `fiber-socket`, `json`, `application`, `process-capture`, `platform-*`, `analytics-journey`, `domain`, `google-auth`, `report-*`, `printable-material`); DB tests `postgresql`/`migration-postgres`/`database-http` are `NOT_RUN` (no local Postgres daemon). |
+
+Multi-arch GHCR toolchain publishing (`a0d9c43`): `.github/workflows/docker.yml` now builds natively on `ubuntu-24.04` (`linux/amd64`) and `ubuntu-24.04-arm` (`linux/arm64`) without QEMU, tests each arch as non-root with `tests/installed_driver.sh`, pushes per-arch digests, and merges `:debian12-<sha>` / `:debian12-latest` manifest lists via `docker buildx imagetools create`. Verified locally on `linux/arm64` Docker (`ocamlcc:smoke-arm64`, exit 0).
 
 [^semantic-tooling]: `docs/semantic-tooling.md`
 [^semantic-review]: `docs/semantic-review.md`
